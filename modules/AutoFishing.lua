@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v7.1 (Capability-Safe & Full Engine Fix)
+-- QUANTUMBLOXHUB Module: Auto Fishing v7.2 (Zero Plugin-Error & Full Engine Fix)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -44,13 +44,13 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	-- ========================================================================
-	-- 1. CAPABILITY-SAFE INPUT & TOOL ENGINE
+	-- 1. PURE LOCALSCRIPT SIGNAL & TOOL ENGINE (100% Bebas Plugin Capability)
 	-- ========================================================================
 	local vim = nil
 	pcall(function() vim = game:GetService("VirtualInputManager") end)
 
-	local hasFireSignal = (type(firesignal) == "function")
 	local hasGetConns = (type(getconnections) == "function")
+	local isLClosure = (type(islclosure) == "function") and islclosure or function() return true end
 
 	local function GetGuiInset()
 		local ok, inset = pcall(function() return GuiService:GetGuiInset() end)
@@ -120,41 +120,18 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 	end
 
-	-- Hanya menembak koneksi milik LocalScript di PlayerGui (bebas error Plugin capability)
-	local function FireGuiButtonSafe(btn, isHeld)
-		if not IsSafePlayerGuiObj(btn) then return end
+	-- Hanya menjalankan fungsi Lua milik LocalScript (mengabaikan CoreScript/Plugin C-closure)
+	local function InvokeLocalSignal(sig, ...)
+		if not (sig and hasGetConns) then return end
+		local args = { ... }
 		pcall(function()
-			if not btn:IsA("GuiButton") then return end
-			local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
-			local sigs = isHeld
-				and { btn.MouseButton1Down }
-				or { btn.MouseButton1Up, btn.MouseButton1Click, btn.Activated }
-
-			for _, sig in ipairs(sigs) do
-				if hasGetConns then
-					for _, conn in ipairs(getconnections(sig)) do
-						if conn.Enabled and conn.Function then
-							task.spawn(conn.Function, pos.X, pos.Y)
-						end
-					end
-				elseif hasFireSignal then
-					pcall(firesignal, sig)
+			for _, conn in ipairs(getconnections(sig)) do
+				if conn.Enabled and conn.Function and isLClosure(conn.Function) then
+					task.spawn(function()
+						pcall(conn.Function, unpack(args))
+					end)
 				end
 			end
-		end)
-	end
-
-	-- Kirim Virtual Touch + Mouse Event dengan kompensasi GuiInset
-	local function SendEnginePress(normX, normY, isDown)
-		if not vim then return end
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-			local inset = GetGuiInset()
-			local px = (normX * vp.X) + inset.X
-			local py = (normY * vp.Y) + inset.Y
-			vim:SendTouchEvent(99, isDown and 0 or 2, px, py)
-			vim:SendMouseButtonEvent(px, py, 0, isDown, game, 1)
 		end)
 	end
 
@@ -165,19 +142,63 @@ function Module.Mount(container, Theme, rootGui)
 			local nx = fallbackNormX or Config.SpotX
 			local ny = fallbackNormY or Config.SpotY
 
+			-- 1. Trigger langsung ke GuiButton di PlayerGui (CAST / Minigame Overlay)
 			if IsSafePlayerGuiObj(targetBtn) and targetBtn:IsA("GuiObject") then
 				local absPos = targetBtn.AbsolutePosition
 				local absSize = targetBtn.AbsoluteSize
-				nx = math.clamp((absPos.X + absSize.X * 0.5) / math.max(vp.X, 1), 0.02, 0.98)
-				ny = math.clamp((absPos.Y + absSize.Y * 0.5) / math.max(vp.Y, 1), 0.02, 0.98)
-				FireGuiButtonSafe(targetBtn, isHeld)
+				local cx = absPos.X + absSize.X * 0.5
+				local cy = absPos.Y + absSize.Y * 0.5
+				nx = math.clamp(cx / math.max(vp.X, 1), 0.02, 0.98)
+				ny = math.clamp(cy / math.max(vp.Y, 1), 0.02, 0.98)
+
+				if targetBtn:IsA("GuiButton") then
+					if isHeld then
+						InvokeLocalSignal(targetBtn.MouseButton1Down, cx, cy)
+					else
+						InvokeLocalSignal(targetBtn.MouseButton1Up, cx, cy)
+						InvokeLocalSignal(targetBtn.MouseButton1Click)
+						InvokeLocalSignal(targetBtn.Activated)
+					end
+				end
+
+				local mockInput = {
+					UserInputType = Enum.UserInputType.MouseButton1,
+					UserInputState = isHeld and Enum.UserInputState.Begin or Enum.UserInputState.End,
+					Position = Vector3.new(cx, cy, 0),
+					Delta = Vector3.zero,
+					KeyCode = Enum.KeyCode.Unknown
+				}
+				if isHeld then
+					InvokeLocalSignal(targetBtn.InputBegan, mockInput)
+				else
+					InvokeLocalSignal(targetBtn.InputEnded, mockInput)
+				end
 			end
 
-			SendEnginePress(nx, ny, isHeld)
+			-- 2. Trigger listener LocalScript pada UserInputService (untuk "Click & Hold Anywhere!")
+			local globalInput = {
+				UserInputType = Enum.UserInputType.MouseButton1,
+				UserInputState = isHeld and Enum.UserInputState.Begin or Enum.UserInputState.End,
+				Position = Vector3.new(nx * vp.X, ny * vp.Y, 0),
+				Delta = Vector3.zero,
+				KeyCode = Enum.KeyCode.Unknown
+			}
+			if isHeld then
+				InvokeLocalSignal(UIS.InputBegan, globalInput, false)
+			else
+				InvokeLocalSignal(UIS.InputEnded, globalInput, false)
+			end
 
+			-- 3. Trigger Tool Joran secara langsung
 			local rod = GetEquippedRod()
 			if rod then
 				if isHeld then rod:Activate() else rod:Deactivate() end
+			end
+
+			-- 4. Fallback VirtualInputManager MouseButton (tanpa SendTouchEvent)
+			if vim then
+				local inset = GetGuiInset()
+				vim:SendMouseButtonEvent((nx * vp.X) + inset.X, (ny * vp.Y) + inset.Y, 0, isHeld, game, 1)
 			end
 		end)
 	end
@@ -429,7 +450,7 @@ function Module.Mount(container, Theme, rootGui)
 	PhaseLbl.Size = UDim2.new(1, -24, 0, 18)
 	PhaseLbl.Position = UDim2.fromOffset(18, 6)
 	PhaseLbl.BackgroundTransparency = 1
-	PhaseLbl.Text = "IDLE  ·  Capability-Safe Ready"
+	PhaseLbl.Text = "IDLE  ·  Zero Plugin-Error Ready"
 	PhaseLbl.TextColor3 = Theme.Text
 	PhaseLbl.Font = Enum.Font.GothamBold
 	PhaseLbl.TextSize = 11
@@ -439,7 +460,7 @@ function Module.Mount(container, Theme, rootGui)
 	DiagLbl.Size = UDim2.new(1, -24, 0, 14)
 	DiagLbl.Position = UDim2.fromOffset(18, 25)
 	DiagLbl.BackgroundTransparency = 1
-	DiagLbl.Text = "Engine v7.1  ·  Safe Touch + GuiButton + Rod"
+	DiagLbl.Text = "Engine v7.2  ·  LocalScript Signal + Rod"
 	DiagLbl.TextColor3 = Theme.Accent
 	DiagLbl.Font = Enum.Font.Gotham
 	DiagLbl.TextSize = 10
@@ -554,7 +575,7 @@ function Module.Mount(container, Theme, rootGui)
 	LogLbl.Size = UDim2.new(1, -16, 1, -8)
 	LogLbl.Position = UDim2.fromOffset(8, 4)
 	LogLbl.BackgroundTransparency = 1
-	LogLbl.Text = "[SYSTEM] v7.1 siap. Bug Plugin Capability telah diperbaiki."
+	LogLbl.Text = "[SYSTEM] v7.2 siap. SendTouchEvent dihapus (bebas Plugin error)."
 	LogLbl.TextColor3 = Theme.SubText
 	LogLbl.Font = Enum.Font.Code
 	LogLbl.TextSize = 10
@@ -583,7 +604,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 4. MAIN FISHING ENGINE LOOP (CAST + PERFECT CAST + MINIGAME)
+	-- 4. MAIN FISHING ENGINE LOOP
 	-- ========================================================================
 	local lastBeat, lastProg = os.clock(), os.clock()
 
@@ -617,7 +638,6 @@ function Module.Mount(container, Theme, rootGui)
 
 				local miniNow = ScanMinigameReal()
 				if not miniNow then
-					-- FASE 1: Pasang Joran & Arahkan Karakter ke Titik Air
 					PhaseLbl.Text = "AIMING  ·  Mengunci Arah Air"
 					Stripe.BackgroundColor3 = Theme.Accent
 					lastBeat = os.clock()
@@ -626,7 +646,6 @@ function Module.Mount(container, Theme, rootGui)
 					FaceCharacterToSpot()
 					if not WaitMs(Config.ResumeMs, g) then return end
 
-					-- FASE 2: Tahan Cast & Baca Meter Perfect Cast
 					PhaseLbl.Text = "CASTING  ·  Mengisi Power Meter"
 					Stripe.BackgroundColor3 = Color3.fromRGB(251, 191, 36)
 					ScanActionButtons()
@@ -688,7 +707,6 @@ function Module.Mount(container, Theme, rootGui)
 						Log("PERFECT CAST berhasil!")
 					end
 
-					-- FASE 3: Menunggu Ikan Menyambar
 					PhaseLbl.Text = "WAITING  ·  Menunggu Gigitan"
 					Stripe.BackgroundColor3 = Theme.Accent
 					local biteT0 = os.clock()
@@ -718,7 +736,6 @@ function Module.Mount(container, Theme, rootGui)
 					end
 				end
 
-				-- FASE 4: MINIGAME OTOMATIS (Zona Hijau Mengejar Garis Emas)
 				PhaseLbl.Text = "MINIGAME  ·  Menarik Ikan"
 				Stripe.BackgroundColor3 = Theme.Success
 				Log("Minigame aktif! Mengontrol zona hijau...")
@@ -770,7 +787,6 @@ function Module.Mount(container, Theme, rootGui)
 
 				ReleaseAll()
 
-				-- FASE 5: Selesai & Reset
 				PhaseLbl.Text = "CAUGHT  ·  Siklus Selesai"
 				ProgFill.Size = UDim2.new(1, 0, 1, 0)
 				Stats.Rounds = Stats.Rounds + 1
@@ -788,7 +804,7 @@ function Module.Mount(container, Theme, rootGui)
 		end
 
 		ReleaseAll()
-		PhaseLbl.Text = "IDLE  ·  Capability-Safe Ready"
+		PhaseLbl.Text = "IDLE  ·  Zero Plugin-Error Ready"
 		Stripe.BackgroundColor3 = Theme.SubText
 	end
 
@@ -818,7 +834,7 @@ function Module.Mount(container, Theme, rootGui)
 		lastBeat, lastProg = os.clock(), os.clock()
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Danger }):Play()
-		Log("Auto Fishing v7.1 berjalan.")
+		Log("Auto Fishing v7.2 berjalan.")
 		table.insert(Threads, task.spawn(function() RunCycle(g) end))
 	end
 
