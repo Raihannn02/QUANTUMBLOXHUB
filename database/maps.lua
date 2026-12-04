@@ -1,6 +1,5 @@
--- QUANTUMBLOXHUB: Client-Side Map Database & PlaceId Inspector
+-- QUANTUMBLOXHUB: Client-Side Map & UI Structure Inspector
 local Players = game:GetService("Players")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local MarketplaceService = game:GetService("MarketplaceService")
 
 local MapDatabase = {}
@@ -8,11 +7,14 @@ local MapDatabase = {}
 MapDatabase.Profiles = {
 	OwnAWorld = {
 		MapName = "Own A World",
-		DefaultHoldMs = 1100,
+		DefaultHoldMs = 1050,
 		TargetFill = 0.88,
-		Keywords = {
-			Remotes = { "fish", "rod", "cast", "reel", "bite", "hook", "catch", "bait", "bobber", "net" },
-			Guis = { "fish", "cast", "reel", "minigame", "rod", "hud", "main" }
+		UIKeywords = {
+			CastButton = "cast",
+			ReelBanner = "reel in",
+			PerfectText = "perfect cast",
+			MinigamePrompt = "click & hold anywhere",
+			CatchModal = "catch landed"
 		}
 	}
 }
@@ -35,31 +37,10 @@ function MapDatabase.BuildClientMap(customPlaceId)
 		GameId = gameId,
 		Name = resolvedName,
 		Profile = profile,
-		Remotes = {},
 		ScreenGuis = {},
-		CharacterGuis = {}
+		CharacterBillboards = {}
 	}
 
-	-- 1. Pemetaan RemoteEvent / RemoteFunction di ReplicatedStorage
-	pcall(function()
-		for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-			if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-				local lowerName = string.lower(obj.Name)
-				for _, kw in ipairs(profile.Keywords.Remotes) do
-					if string.find(lowerName, kw, 1, true) then
-						table.insert(mapped.Remotes, {
-							Name = obj.Name,
-							Class = obj.ClassName,
-							Path = obj:GetFullName()
-						})
-						break
-					end
-				end
-			end
-		end
-	end)
-
-	-- 2. Pemetaan Layer UI di PlayerGui
 	pcall(function()
 		local lp = Players.LocalPlayer
 		local pg = lp and lp:FindFirstChild("PlayerGui")
@@ -72,14 +53,13 @@ function MapDatabase.BuildClientMap(customPlaceId)
 		end
 	end)
 
-	-- 3. Pemetaan BillboardGui / SurfaceGui pada Character
 	pcall(function()
 		local lp = Players.LocalPlayer
 		local char = lp and lp.Character
 		if char then
 			for _, obj in ipairs(char:GetDescendants()) do
 				if obj:IsA("BillboardGui") or obj:IsA("SurfaceGui") then
-					table.insert(mapped.CharacterGuis, obj.Name)
+					table.insert(mapped.CharacterBillboards, obj.Name)
 				end
 			end
 		end
