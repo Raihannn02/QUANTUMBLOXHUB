@@ -67,16 +67,30 @@ function Module.Mount(container, Theme, rootGui)
 		MinigameTimeoutMs = 45000,-- Batas maksimal durasi minigame
 		PostCatchDelayMs = 850,   -- Jeda aman setelah tangkapan terkonfirmasi
 		LatencyLeadMs = 28,       -- Kompensasi latensi rilis Perfect Cast
-		RodHotbarSlot = 3,        -- Slot default Fishing Rod di hotbar kustom (1-9)
+		RodHotbarSlot = 2,        -- Slot Fishing di QuickBar Own A World (1=Fist, 2=Fishing)
 		PerfectCastEnabled = true,
 		CastDir = "Right",
 		SpotNX = nil,             -- Spot lemparan (normalisasi 0-1 terhadap viewport), diisi via tombol Set Spot
 		SpotNY = nil
 	}
 
+	-- Nama elemen UI asli Own A World (hasil inspeksi); dapat di-override dari database map
+	local Names = {
+		QuickBar = "QuickBar",
+		CastMeter = "CastMeter",
+		FishingInput = "FishingInput",
+		CatchInput = "CatchInput",
+		ReelPanel = "ReelPanel",
+		ReelZone = "ReelZone",
+		FishNeedle = "FishNeedle"
+	}
+
 	-- Override default dari database map (maps.lua) bila tersedia
 	do
 		local fp = MapData.Fishing
+		if type(fp) == "table" and type(fp.Names) == "table" then
+			for k, v in pairs(fp.Names) do Names[k] = v end
+		end
 		if type(fp) == "table" then
 			Config.HoldCastMs = tonumber(fp.DefaultHoldMs) or Config.HoldCastMs
 			Config.ChargeMaxMs = tonumber(fp.ChargeMaxMs) or Config.ChargeMaxMs
@@ -448,6 +462,18 @@ function Module.Mount(container, Theme, rootGui)
 		LastFullScanT = 0
 	}
 
+	-- Layer input klik fullscreen milik game (PlayerGui.FishingInput.CatchInput)
+	local function GetCatchInputList()
+		local list = {}
+		pcall(function()
+			local pg = GetPlayerGui()
+			local fi = pg and pg:FindFirstChild(Names.FishingInput)
+			local ci = fi and fi:FindFirstChild(Names.CatchInput, true)
+			if ci and ci:IsA("GuiButton") then table.insert(list, ci) end
+		end)
+		return list
+	end
+
 	local function CleanText(str)
 		local s = tostring(str or "")
 		s = string.gsub(s, "<[^>]+>", "")
@@ -465,11 +491,61 @@ function Module.Mount(container, Theme, rootGui)
 		return (hrp ~= nil) and (hum ~= nil and hum.Health > 0)
 	end
 
+	-- Own A World: SproutHud.QuickBar berisi ImageButton slot (kiri->kanan) + frame "Brackets" kuning penanda slot terpilih
+	function RodController.GetQuickSlots()
+		local slots, brackets = {}, nil
+		pcall(function()
+			local pg = GetPlayerGui()
+			local qb = pg and pg:FindFirstChild(Names.QuickBar, true)
+			if not (qb and qb:IsA("GuiObject")) then return end
+			for _, d in ipairs(qb:GetDescendants()) do
+				if d:IsA("ImageButton") and d.Name ~= "InventoryButton" and d.AbsoluteSize.X >= 28 and d.AbsoluteSize.X <= 95 then
+					table.insert(slots, d)
+				elseif d.Name == "Brackets" and d:IsA("GuiObject") then
+					brackets = d
+				end
+			end
+			table.sort(slots, function(a, b) return a.AbsolutePosition.X < b.AbsolutePosition.X end)
+		end)
+		return slots, brackets
+	end
+
+	function RodController.IsSlotSelected(slotNum)
+		local slots, brackets = RodController.GetQuickSlots()
+		local btn = slots[tonumber(slotNum) or Config.RodHotbarSlot]
+		if not (btn and brackets and brackets.Visible) then return nil end
+		local bx = brackets.AbsolutePosition.X + brackets.AbsoluteSize.X * 0.5
+		local sx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+		return math.abs(bx - sx) < btn.AbsoluteSize.X * 0.6
+	end
+
 	function RodController.SelectHotbarSlot(slotNum)
 		local slotStr = tostring(slotNum or Config.RodHotbarSlot)
-		-- 1. Coba klik tombol slot pada Custom Hotbar di bagian bawah layar (Y > 85%)
 		local clickedSlot = false
+
+		-- 0. Klik slot berdasarkan urutan di QuickBar (akurat untuk Own A World)
 		pcall(function()
+			local slots = RodController.GetQuickSlots()
+			local btn = slots[tonumber(slotNum or Config.RodHotbarSlot)]
+			if not btn then return end
+			local cx = btn.AbsolutePosition.X + btn.AbsoluteSize.X * 0.5
+			local cy = btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5
+			InvokeSafeConnections(btn.MouseButton1Click)
+			InvokeSafeConnections(btn.Activated)
+			if ExecutorCaps.Platform == "Mobile" then
+				MobileInputAdapter.Hold(cx, cy, btn, nil, 5)
+				task.wait(0.05)
+				MobileInputAdapter.Release(cx, cy, btn, nil, 5)
+			else
+				WindowsInputAdapter.Hold(cx, cy, btn, nil)
+				task.wait(0.05)
+				WindowsInputAdapter.Release(cx, cy, btn, nil)
+			end
+			clickedSlot = true
+		end)
+
+		-- 1. Fallback: cari label angka slot pada hotbar kustom (Y > 85%)
+		if not clickedSlot then pcall(function()
 			local pg = GetPlayerGui()
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
@@ -504,11 +580,11 @@ function Module.Mount(container, Theme, rootGui)
 					end
 				end
 			end
-		end)
+		end) end
 
-		-- 2. Fallback tombol keyboard angka (KeyCode.Three = 0x33) di Windows
+		-- 2. Fallback tombol keyboard angka di Windows
 		if not clickedSlot and ExecutorCaps.Platform == "Windows" then
-			local keyCodeByte = 0x30 + (tonumber(slotNum) or 3)
+			local keyCodeByte = 0x30 + (tonumber(slotNum) or Config.RodHotbarSlot)
 			if ExecutorCaps.HasKeyPress then
 				pcall(function()
 					keypress(keyCodeByte)
@@ -517,7 +593,8 @@ function Module.Mount(container, Theme, rootGui)
 				end)
 			elseif ExecutorCaps.HasVIM then
 				pcall(function()
-					local enumKey = Enum.KeyCode["Three"]
+					local keyNames = { "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine" }
+					local enumKey = Enum.KeyCode[keyNames[tonumber(slotNum) or Config.RodHotbarSlot] or "Two"]
 					if enumKey then
 						ExecutorCaps.VIM:SendKeyEvent(true, enumKey, false, game)
 						task.wait(0.05)
@@ -555,10 +632,11 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		-- Own A World menggunakan Custom Hotbar (tanpa instance Tool)
-		if forceSelectSlot then
+		-- Own A World menggunakan Custom Hotbar (tanpa instance Tool): pilih slot hanya jika belum terpilih
+		local selected = RodController.IsSlotSelected(Config.RodHotbarSlot)
+		if selected == false or (selected == nil and forceSelectSlot) then
 			RodController.SelectHotbarSlot(Config.RodHotbarSlot)
-			task.wait(0.15)
+			task.wait(0.2)
 		end
 
 		return true
@@ -594,7 +672,8 @@ function Module.Mount(container, Theme, rootGui)
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 
 			for _, desc in ipairs(pg:GetDescendants()) do
-				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
+				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc)
+						and not desc:FindFirstAncestor("Chat") then
 					local txt = CleanText(desc.Text)
 					if txt == "cast" then
 						local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
@@ -623,7 +702,8 @@ function Module.Mount(container, Theme, rootGui)
 		for _, root in ipairs(roots) do
 			local ok, found, fullText = pcall(function()
 				for _, desc in ipairs(root:GetDescendants()) do
-					if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
+					if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc)
+						and not desc:FindFirstAncestor("Chat") then
 						local clean = CleanText(desc.Text)
 						if string.find(clean, keywordLower, 1, true) then
 							return true, desc.Text
@@ -669,11 +749,7 @@ function Module.Mount(container, Theme, rootGui)
 
 							if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
 								greenTarget = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
-								-- Zona hijau menyala terang saat power masuk area Perfect
-								local c = (ch:IsA("ImageLabel") and ch.ImageColor3) or ch.BackgroundColor3
-								if c.G >= 0.6 and c.R <= 0.75 and c.B <= 0.75 then
-									zoneLit = true
-								end
+								zoneLit = true -- zona hijau ditemukan (meter valid walau fill masih 0)
 							elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
 								local r = math.clamp(chH / h, 0, 1)
 								if not detectedFill or r > detectedFill then
@@ -683,7 +759,7 @@ function Module.Mount(container, Theme, rootGui)
 						end
 					end
 				end
-				return detectedFill, greenTarget, zoneLit
+				return detectedFill or (zoneLit and 0 or nil), greenTarget, zoneLit
 			end)
 			if ok and ratio ~= nil then
 				return ratio, target, lit
@@ -694,6 +770,19 @@ function Module.Mount(container, Theme, rootGui)
 		if UICache.PowerMeter then
 			local r, t, l = parseBar(UICache.PowerMeter)
 			if r ~= nil then return true, r, t, l end
+		end
+
+		-- Cari langsung berdasarkan nama elemen asli (PlayerGui...Dialogs.CastMeter)
+		do
+			local pgx = GetPlayerGui()
+			local cm = pgx and pgx:FindFirstChild(Names.CastMeter, true)
+			if cm then
+				local r, t, l = parseBar(cm)
+				if r ~= nil then
+					UICache.PowerMeter = cm
+					return true, r, t, l
+				end
+			end
 		end
 
 		local roots = {}
@@ -726,7 +815,7 @@ function Module.Mount(container, Theme, rootGui)
 	local MinigameDetector = {}
 	local lastMiniScanT = 0
 
-	function MinigameDetector.Scan()
+	function MinigameDetector.ScanGeneric()
 		local pg = GetPlayerGui()
 		if not pg then return false, 0.5, 0.5, 0.2, 0 end
 
@@ -773,16 +862,7 @@ function Module.Mount(container, Theme, rootGui)
 								track = obj
 								UICache.MinigameTrack = obj
 
-								local sGui = obj:FindFirstAncestorWhichIsA("ScreenGui") or obj.Parent
-								local overlays = {}
-								if sGui then
-									for _, b in ipairs(sGui:GetDescendants()) do
-										if b:IsA("GuiButton") and b.Visible then
-											table.insert(overlays, b)
-										end
-									end
-								end
-								UICache.MinigameOverlays = overlays
+								UICache.MinigameOverlays = GetCatchInputList()
 								break
 							end
 						end
@@ -845,6 +925,71 @@ function Module.Mount(container, Theme, rootGui)
 			return active, lineNorm, barNorm, barWidthNorm, progNorm
 		end
 		return false, 0.5, 0.5, 0.2, 0
+	end
+
+	-- Scan utama: memakai nama elemen asli Own A World (ReelPanel / ReelZone / FishNeedle), fallback ke ScanGeneric
+	function MinigameDetector.Scan()
+		local pg = GetPlayerGui()
+		if not pg then return false, 0.5, 0.5, 0.2, 0 end
+
+		local ok, active, lineNorm, barNorm, barWidthNorm, progNorm = pcall(function()
+			local panel = UICache.ReelPanel
+			if not (panel and panel.Parent and IsVisibleTree(panel)) then
+				panel = pg:FindFirstChild(Names.ReelPanel, true)
+				if not (panel and panel:IsA("GuiObject") and IsVisibleTree(panel)) then
+					UICache.ReelPanel = nil
+					return nil -- panel tidak ada: coba deteksi generik
+				end
+				UICache.ReelPanel = panel
+				UICache.MinigameOverlays = GetCatchInputList()
+			end
+
+			local zone = panel:FindFirstChild(Names.ReelZone, true)
+			local needle = panel:FindFirstChild(Names.FishNeedle, true)
+			if not (zone and needle and zone:IsA("GuiObject") and needle:IsA("GuiObject")
+				and IsVisibleTree(zone) and IsVisibleTree(needle)) then
+				return false, 0.5, 0.5, 0.2, 0
+			end
+
+			-- Track = frame terlebar yang sejajar dengan zona (tinggi & Y sama)
+			local zy, zh, zw = zone.AbsolutePosition.Y, zone.AbsoluteSize.Y, zone.AbsoluteSize.X
+			local tLeft, tWidth = panel.AbsolutePosition.X, panel.AbsoluteSize.X
+			local bestW = 0
+			local progBg, progFill = nil, nil
+			for _, d in ipairs(panel:GetDescendants()) do
+				if d:IsA("Frame") and d.Visible then
+					local w, h = d.AbsoluteSize.X, d.AbsoluteSize.Y
+					if math.abs(h - zh) <= 2 and math.abs(d.AbsolutePosition.Y - zy) <= 2 and w > zw * 1.5 and w > bestW then
+						bestW = w
+						tLeft, tWidth = d.AbsolutePosition.X, w
+					elseif h <= 10 and h >= 2 and w >= 40 then
+						-- Progress bar tipis: background (terlebar) + fill (lebih sempit, Y sama)
+						if not progBg or w > progBg.AbsoluteSize.X then
+							if progBg then progFill = progBg end
+							progBg = d
+						elseif not progFill or w > progFill.AbsoluteSize.X then
+							progFill = d
+						end
+					end
+				end
+			end
+			tWidth = math.max(tWidth, 1)
+
+			local prog = 0
+			if progBg and progFill and progFill ~= progBg and progBg.AbsoluteSize.X > 0
+				and math.abs(progFill.AbsolutePosition.Y - progBg.AbsolutePosition.Y) <= 2 then
+				prog = math.clamp(progFill.AbsoluteSize.X / progBg.AbsoluteSize.X, 0, 1)
+			end
+
+			local needleC = math.clamp(((needle.AbsolutePosition.X + needle.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
+			local zoneC = math.clamp(((zone.AbsolutePosition.X + zw * 0.5) - tLeft) / tWidth, 0, 1)
+			return true, needleC, zoneC, zw / tWidth, prog
+		end)
+
+		if ok and active ~= nil then
+			return active, lineNorm, barNorm, barWidthNorm, progNorm
+		end
+		return MinigameDetector.ScanGeneric()
 	end
 
 	-- Module E: Catch Detector
@@ -1205,6 +1350,7 @@ function Module.Mount(container, Theme, rootGui)
 					else
 						-- Tahan klik tepat di Spot (area air) agar lemparan masuk air
 						holdOpts.x, holdOpts.y = GetSpot()
+						holdOpts.targetBtn = GetCatchInputList()[1]
 					end
 
 					MoveCursorTo(holdOpts.x, holdOpts.y)
@@ -1248,7 +1394,7 @@ function Module.Mount(container, Theme, rootGui)
 							if ratio > peakRatio then peakRatio = ratio end
 
 							local predictedRatio = ratio + (vel * (Config.LatencyLeadMs / 1000))
-							if (Config.PerfectCastEnabled and zoneLit) or (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+							if (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
 								Log(string.format("Power Bar %.0f%% mencapai Zona Hijau!", ratio * 100))
 								break
 							end
@@ -1652,11 +1798,29 @@ function Module.Mount(container, Theme, rootGui)
 	end))
 
 	table.insert(Conns, UIS.InputBegan:Connect(function(input, gameProcessed)
-		if not capturingSpot or gameProcessed then return end
+		-- gameProcessed diabaikan: layer klik game (CatchInput) selalu menandai input sebagai processed
+		if not capturingSpot then return end
 		if input.UserInputType ~= Enum.UserInputType.MouseButton1
 			and input.UserInputType ~= Enum.UserInputType.Touch then
 			return
 		end
+		-- Abaikan klik yang jatuh di dalam panel hub sendiri
+		local insideHub = false
+		pcall(function()
+			if not rootGui then return end
+			for _, g in ipairs(rootGui:GetDescendants()) do
+				if g:IsA("GuiObject") and g.Visible then
+					local ap, sz = g.AbsolutePosition, g.AbsoluteSize
+					if input.Position.X >= ap.X and input.Position.X <= ap.X + sz.X
+						and input.Position.Y >= ap.Y and input.Position.Y <= ap.Y + sz.Y
+						and g.BackgroundTransparency < 1 then
+						insideHub = true
+						break
+					end
+				end
+			end
+		end)
+		if insideHub then return end
 		local cam = workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 		Config.SpotNX = math.clamp(input.Position.X / math.max(vp.X, 1), 0.02, 0.98)
