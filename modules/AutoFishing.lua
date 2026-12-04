@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v17.0 (Own A World - Spot Cast + Modern UI)
+-- QUANTUMBLOXHUB Module: Auto Fishing v18.0 (Anti-Freeze, Anti-Crash & 4-Step Spot Cast)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -8,29 +8,11 @@ local CoreGui = game:GetService("CoreGui")
 local LocalPlayer = Players.LocalPlayer
 local Module = {}
 
--- Muat database map dengan fallback aman
-local MapDB = nil
-do
-	local okHttp, rawCode = pcall(function()
-		return game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/database/maps.lua?t=" .. tostring(os.time()))
-	end)
-	if okHttp and type(rawCode) == "string" and #rawCode > 20 then
-		local fn = loadstring(rawCode)
-		if type(fn) == "function" then
-			local okRun, lib = pcall(fn)
-			if okRun and type(lib) == "table" then
-				MapDB = lib
-			end
-		end
-	end
-end
-
 function Module.Mount(container, Theme, rootGui)
 	Theme = Theme or {}
 	local C = {
 		Bg = Theme.Bg or Color3.fromRGB(15, 19, 28),
 		Surface = Theme.Surface or Color3.fromRGB(22, 28, 40),
-		SurfaceAlt = Color3.fromRGB(28, 35, 50),
 		SurfaceHover = Theme.SurfaceHover or Color3.fromRGB(36, 45, 64),
 		Border = Theme.Border or Color3.fromRGB(45, 56, 78),
 		Text = Theme.Text or Color3.fromRGB(241, 245, 249),
@@ -47,18 +29,30 @@ function Module.Mount(container, Theme, rootGui)
 
 	local MapData = {
 		PlaceId = game.PlaceId,
-		Name = "Own A World",
-		Database = { TotalEntries = 0 }
+		Name = "Own A World"
 	}
-	if MapDB and type(MapDB.BuildClientMap) == "function" then
-		local okMap, resMap = pcall(MapDB.BuildClientMap, game.PlaceId)
-		if okMap and type(resMap) == "table" then
-			MapData = resMap
+
+	-- Muat database secara asynchronous di background agar UI tidak pernah freeze saat dibuka
+	table.insert(Threads, task.spawn(function()
+		local okHttp, rawCode = pcall(function()
+			return game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/database/maps.lua?t=" .. tostring(os.time()))
+		end)
+		if okHttp and type(rawCode) == "string" and #rawCode > 20 then
+			local fn = loadstring(rawCode)
+			if type(fn) == "function" then
+				local okRun, lib = pcall(fn)
+				if okRun and type(lib) == "table" and type(lib.BuildClientMap) == "function" then
+					local okMap, resMap = pcall(lib.BuildClientMap, game.PlaceId)
+					if okMap and type(resMap) == "table" then
+						MapData = resMap
+					end
+				end
+			end
 		end
-	end
+	end))
 
 	-- ========================================================================
-	-- 1. KONFIGURASI, STATE MACHINE & SPOT CAST DATA
+	-- 1. KONFIGURASI & STATE MACHINE
 	-- ========================================================================
 	local States = {
 		IDLE = "IDLE",
@@ -68,7 +62,6 @@ function Module.Mount(container, Theme, rootGui)
 		WAITING_FOR_BITE = "WAITING_FOR_BITE",
 		MINIGAME_ACTIVE = "MINIGAME_ACTIVE",
 		CATCH_CONFIRM = "CATCH_CONFIRM",
-		RECOVERY = "RECOVERY",
 		STOPPED = "STOPPED"
 	}
 
@@ -78,7 +71,7 @@ function Module.Mount(container, Theme, rootGui)
 		SpotNormY = 0.56,
 		ShowMarker = true,
 		HoldCastMs = 1050,
-		ChargeMaxMs = 3600,
+		ChargeMaxMs = 3500,
 		BiteTimeoutMs = 30000,
 		MinigameTimeoutMs = 45000,
 		PostCatchDelayMs = 850,
@@ -93,7 +86,6 @@ function Module.Mount(container, Theme, rootGui)
 		SessionId = 0,
 		CurrentState = States.STOPPED,
 		StateEnteredAt = os.clock(),
-		ActiveStep = 0, -- 1: Spot, 2: Perfect Cast, 3: Reel In, 4: Mini Bar
 		WindowFocused = true,
 		DiagSpot = "Belum Di-set",
 		DiagCast = "Standby",
@@ -111,7 +103,7 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	-- ========================================================================
-	-- 2. EXECUTOR CAPABILITIES & UNIFIED INPUT ADAPTER (WINDOWS + MOBILE)
+	-- 2. EXECUTOR CAPABILITY & SAFE INPUT ADAPTER (WINDOWS + MOBILE)
 	-- ========================================================================
 	local ExecutorCaps = {
 		VIM = nil,
@@ -168,6 +160,17 @@ function Module.Mount(container, Theme, rootGui)
 		return ok and res
 	end
 
+	local function SetHubVisible(visible)
+		if not rootGui then return end
+		pcall(function()
+			if rootGui:IsA("LayerCollector") then
+				rootGui.Enabled = visible
+			elseif rootGui:IsA("GuiObject") then
+				rootGui.Visible = visible
+			end
+		end)
+	end
+
 	local function IsSafeGameGui(obj)
 		if not obj or IsOurHubUI(obj) then return false end
 		local pg = GetPlayerGui()
@@ -179,13 +182,15 @@ function Module.Mount(container, Theme, rootGui)
 	local function IsVisibleTree(obj)
 		local ok, vis = pcall(function()
 			local cur = obj
-			while cur and cur ~= game do
+			local depth = 0
+			while cur and cur ~= game and depth < 14 do
 				if cur:IsA("GuiObject") and not cur.Visible then
 					return false
 				elseif cur:IsA("LayerCollector") and not cur.Enabled then
 					return false
 				end
 				cur = cur.Parent
+				depth = depth + 1
 			end
 			return true
 		end)
@@ -211,7 +216,7 @@ function Module.Mount(container, Theme, rootGui)
 		return true
 	end
 
-	local function FireGameSignal(signal, ...)
+	local function FireButtonSignal(signal, ...)
 		if not signal then return end
 		local args = { ... }
 		if ExecutorCaps.HasGetConnections then
@@ -235,48 +240,24 @@ function Module.Mount(container, Theme, rootGui)
 		local inset = GetGuiInset()
 		local ix, iy = px + inset.X, py + inset.Y
 
-		if ExecutorCaps.Platform == "Mobile" then
-			if ExecutorCaps.HasVIM then
-				pcall(function()
-					ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 0, ix, iy)
-					ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
-					ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
-				end)
-			end
-			FireGameSignal(UIS.InputBegan, {
-				UserInputType = Enum.UserInputType.Touch,
-				UserInputState = Enum.UserInputState.Begin,
-				Position = Vector3.new(px, py, 0),
-				Delta = Vector3.zero,
-				KeyCode = Enum.KeyCode.Unknown
-			}, false)
-		else
-			if ExecutorCaps.HasVIM then
-				pcall(function()
-					ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
-					ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
-				end)
-			end
+		-- Gunakan VirtualInputManager murni (menghasilkan InputObject asli tanpa tabel palsu)
+		if ExecutorCaps.HasVIM then
 			pcall(function()
-				local m = LocalPlayer and LocalPlayer:GetMouse()
-				if m then FireGameSignal(m.Button1Down) end
+				if ExecutorCaps.Platform == "Mobile" then
+					ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 0, ix, iy)
+				end
+				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
 			end)
-			FireGameSignal(UIS.InputBegan, {
-				UserInputType = Enum.UserInputType.MouseButton1,
-				UserInputState = Enum.UserInputState.Begin,
-				Position = Vector3.new(px, py, 0),
-				Delta = Vector3.zero,
-				KeyCode = Enum.KeyCode.Unknown
-			}, false)
 		end
 
 		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
-			FireGameSignal(targetBtn.MouseButton1Down, px, py)
+			FireButtonSignal(targetBtn.MouseButton1Down, px, py)
 		end
 		if type(overlayBtns) == "table" then
 			for _, b in ipairs(overlayBtns) do
 				if IsSafeGameGui(b) and b:IsA("GuiButton") then
-					FireGameSignal(b.MouseButton1Down, px, py)
+					FireButtonSignal(b.MouseButton1Down, px, py)
 				end
 			end
 		end
@@ -286,50 +267,26 @@ function Module.Mount(container, Theme, rootGui)
 		local inset = GetGuiInset()
 		local ix, iy = px + inset.X, py + inset.Y
 
-		if ExecutorCaps.Platform == "Mobile" then
-			if ExecutorCaps.HasVIM then
-				pcall(function()
-					ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 2, ix, iy)
-					ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
-				end)
-			end
-			FireGameSignal(UIS.InputEnded, {
-				UserInputType = Enum.UserInputType.Touch,
-				UserInputState = Enum.UserInputState.End,
-				Position = Vector3.new(px, py, 0),
-				Delta = Vector3.zero,
-				KeyCode = Enum.KeyCode.Unknown
-			}, false)
-		else
-			if ExecutorCaps.HasVIM then
-				pcall(function()
-					ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
-				end)
-			end
+		if ExecutorCaps.HasVIM then
 			pcall(function()
-				local m = LocalPlayer and LocalPlayer:GetMouse()
-				if m then FireGameSignal(m.Button1Up) end
+				if ExecutorCaps.Platform == "Mobile" then
+					ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 2, ix, iy)
+				end
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
 			end)
-			FireGameSignal(UIS.InputEnded, {
-				UserInputType = Enum.UserInputType.MouseButton1,
-				UserInputState = Enum.UserInputState.End,
-				Position = Vector3.new(px, py, 0),
-				Delta = Vector3.zero,
-				KeyCode = Enum.KeyCode.Unknown
-			}, false)
 		end
 
 		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
-			FireGameSignal(targetBtn.MouseButton1Up, px, py)
-			FireGameSignal(targetBtn.MouseButton1Click)
-			FireGameSignal(targetBtn.Activated)
+			FireButtonSignal(targetBtn.MouseButton1Up, px, py)
+			FireButtonSignal(targetBtn.MouseButton1Click)
+			FireButtonSignal(targetBtn.Activated)
 		end
 		if type(overlayBtns) == "table" then
 			for _, b in ipairs(overlayBtns) do
 				if IsSafeGameGui(b) and b:IsA("GuiButton") then
-					FireGameSignal(b.MouseButton1Up, px, py)
-					FireGameSignal(b.MouseButton1Click)
-					FireGameSignal(b.Activated)
+					FireButtonSignal(b.MouseButton1Up, px, py)
+					FireButtonSignal(b.MouseButton1Click)
+					FireButtonSignal(b.Activated)
 				end
 			end
 		end
@@ -408,9 +365,8 @@ function Module.Mount(container, Theme, rootGui)
 			if pg then MarkerGui.Parent = pg end
 		end
 
-		-- Reticle pada Spot Cast
 		ReticleFrame = Instance.new("Frame", MarkerGui)
-		ReticleFrame.Size = UDim2.fromOffset(30, 30)
+		ReticleFrame.Size = UDim2.fromOffset(28, 28)
 		ReticleFrame.AnchorPoint = Vector2.new(0.5, 0.5)
 		ReticleFrame.BackgroundColor3 = C.Accent
 		ReticleFrame.BackgroundTransparency = 0.82
@@ -429,7 +385,7 @@ function Module.Mount(container, Theme, rootGui)
 		Instance.new("UICorner", rDot).CornerRadius = UDim.new(1, 0)
 
 		local rTag = Instance.new("TextLabel", ReticleFrame)
-		rTag.Size = UDim2.fromOffset(82, 16)
+		rTag.Size = UDim2.fromOffset(76, 15)
 		rTag.AnchorPoint = Vector2.new(0.5, 0)
 		rTag.Position = UDim2.new(0.5, 0, 1, 4)
 		rTag.BackgroundColor3 = C.Bg
@@ -440,11 +396,10 @@ function Module.Mount(container, Theme, rootGui)
 		rTag.TextSize = 9
 		Instance.new("UICorner", rTag).CornerRadius = UDim.new(0, 4)
 
-		-- Banner saat memilih Spot Cast
 		PickerBanner = Instance.new("Frame", MarkerGui)
-		PickerBanner.Size = UDim2.fromOffset(340, 38)
+		PickerBanner.Size = UDim2.fromOffset(330, 38)
 		PickerBanner.AnchorPoint = Vector2.new(0.5, 0)
-		PickerBanner.Position = UDim2.new(0.5, 0, 0, 46)
+		PickerBanner.Position = UDim2.new(0.5, 0, 0, 48)
 		PickerBanner.BackgroundColor3 = C.Bg
 		PickerBanner.Visible = false
 		Instance.new("UICorner", PickerBanner).CornerRadius = UDim.new(0, 10)
@@ -456,10 +411,10 @@ function Module.Mount(container, Theme, rootGui)
 		pLbl.Size = UDim2.new(1, -16, 1, 0)
 		pLbl.Position = UDim2.fromOffset(8, 0)
 		pLbl.BackgroundTransparency = 1
-		pLbl.Text = "🎯 KLIK / TAP KOLAM AIR UNTUK MENGUNCI SPOT CAST"
+		pLbl.Text = "🎯 KLIK / TAP KOLAM AIR UNTUK SET SPOT (ESC: BATAL)"
 		pLbl.TextColor3 = C.Text
 		pLbl.Font = Enum.Font.GothamBold
-		pLbl.TextSize = 11
+		pLbl.TextSize = 10
 	end
 
 	local function UpdateReticleVisual()
@@ -470,7 +425,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 4. DETEKTOR MEKANIK GAME (SPOT AIM, POWER BAR, BITE, MINI BAR, CATCH)
+	-- 4. THROTTLED & CACHED DETEKTOR MEKANIK GAME (ANTI-FREEZE)
 	-- ========================================================================
 	local UICache = {
 		CastBtn = nil,
@@ -478,7 +433,10 @@ function Module.Mount(container, Theme, rootGui)
 		PowerMeter = nil,
 		MinigameTrack = nil,
 		MinigameOverlays = {},
-		LastScanT = 0
+		LastHudScanT = 0,
+		LastTextScanT = 0,
+		LastPowerScanT = 0,
+		LastMiniFindT = 0
 	}
 
 	local function CleanText(str)
@@ -501,15 +459,16 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 	end
 
+	-- Dibatasi maksimal 1x per 0.22 detik agar tidak membebani FPS
 	local function ScanHUD(force)
 		local now = os.clock()
-		if not force and (now - UICache.LastScanT) < 0.14 then
+		if not force and (now - UICache.LastHudScanT) < 0.22 then
 			local cOk = UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn)
 			local rOk = UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner)
 			return cOk and UICache.CastBtn or nil, rOk and UICache.ReelBanner or nil
 		end
 
-		UICache.LastScanT = now
+		UICache.LastHudScanT = now
 		local pg = GetPlayerGui()
 		if not pg then return nil, nil end
 
@@ -517,15 +476,15 @@ function Module.Mount(container, Theme, rootGui)
 		pcall(function()
 			local vp = GetViewportSize()
 			for _, desc in ipairs(pg:GetDescendants()) do
-				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
+				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
 					local txt = CleanText(desc.Text)
-					if txt == "cast" then
+					if txt == "cast" and IsVisibleTree(desc) then
 						local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
 						local cyNorm = (btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5) / math.max(vp.Y, 1)
 						if cyNorm <= 0.85 then
 							castBtn = btn
 						end
-					elseif string.find(txt, "reel in", 1, true) then
+					elseif string.find(txt, "reel in", 1, true) and IsVisibleTree(desc) then
 						reelBanner = desc
 					end
 				end
@@ -538,25 +497,20 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	local function HasTextInGame(keywordLower)
-		local roots = {}
 		local pg = GetPlayerGui()
-		if pg then table.insert(roots, pg) end
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
+		if not pg then return false end
 
-		for _, root in ipairs(roots) do
-			local ok, found = pcall(function()
-				for _, desc in ipairs(root:GetDescendants()) do
-					if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
-						if string.find(CleanText(desc.Text), keywordLower, 1, true) then
-							return true
-						end
+		local ok, found = pcall(function()
+			for _, desc in ipairs(pg:GetDescendants()) do
+				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
+					if string.find(CleanText(desc.Text), keywordLower, 1, true) and IsVisibleTree(desc) then
+						return true
 					end
 				end
-				return false
-			end)
-			if ok and found then return true end
-		end
-		return false
+			end
+			return false
+		end)
+		return ok and found
 	end
 
 	local function IsGreenish(col)
@@ -605,18 +559,21 @@ function Module.Mount(container, Theme, rootGui)
 		if UICache.PowerMeter then
 			local r, t = parseBar(UICache.PowerMeter)
 			if r ~= nil then return true, r, t end
+			UICache.PowerMeter = nil
 		end
 
-		local roots = {}
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
-		local pg = GetPlayerGui()
-		if pg then table.insert(roots, pg) end
+		local now = os.clock()
+		if (now - UICache.LastPowerScanT) < 0.12 then
+			return false, 0, 0.88
+		end
+		UICache.LastPowerScanT = now
 
-		for _, root in ipairs(roots) do
+		local char = LocalPlayer and LocalPlayer.Character
+		if char then
 			local foundObj, foundR, foundT = nil, nil, nil
 			pcall(function()
-				for _, obj in ipairs(root:GetDescendants()) do
-					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj.Visible then
+				for _, obj in ipairs(char:GetDescendants()) do
+					if obj:IsA("GuiObject") and obj.Visible then
 						local r, t = parseBar(obj)
 						if r ~= nil then
 							foundObj, foundR, foundT = obj, r, t
@@ -630,38 +587,40 @@ function Module.Mount(container, Theme, rootGui)
 				return true, foundR, foundT
 			end
 		end
+
 		return false, 0, 0.88
 	end
 
-	local lastMiniScanT = 0
+	-- Hanya memeriksa elemen di dalam track minigame yang sudah di-cache (sangat ringan)
 	local function ScanMinigame()
 		local pg = GetPlayerGui()
 		if not pg then return false, 0.5, 0.5, 0.2, 0 end
 
 		local ok, active, lineNorm, barNorm, barWidthNorm, progNorm = pcall(function()
 			local vp = GetViewportSize()
-			local hasPrompt = false
-			local promptLbl = nil
-
-			for _, desc in ipairs(pg:GetDescendants()) do
-				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
-					local txt = CleanText(desc.Text)
-					if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
-						hasPrompt = true
-						promptLbl = desc
-						break
-					end
-				end
-			end
-
 			local track = UICache.MinigameTrack
+
 			if not (track and track.Parent and not IsOurHubUI(track) and IsVisibleTree(track) and track.AbsoluteSize.X > vp.X * 0.18) then
 				track = nil
+				UICache.MinigameTrack = nil
 				local now = os.clock()
-				if not hasPrompt and (now - lastMiniScanT) < 0.08 then
+				if (now - UICache.LastMiniFindT) < 0.18 then
 					return false, 0.5, 0.5, 0.2, 0
 				end
-				lastMiniScanT = now
+				UICache.LastMiniFindT = now
+
+				local promptLbl = nil
+				for _, desc in ipairs(pg:GetDescendants()) do
+					if not IsOurHubUI(desc) and desc:IsA("TextLabel") and desc.Visible then
+						local txt = CleanText(desc.Text)
+						if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
+							if IsVisibleTree(desc) then
+								promptLbl = desc
+								break
+							end
+						end
+					end
+				end
 
 				local scope = (promptLbl and promptLbl:FindFirstAncestorWhichIsA("ScreenGui")) or pg
 				for _, obj in ipairs(scope:GetDescendants()) do
@@ -749,7 +708,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 5. MODERN PROFESSIONAL UI LAYOUT (Clean Cards, Stepper & Diagnostics)
+	-- 5. MODERN PROFESSIONAL UI LAYOUT
 	-- ========================================================================
 	local Scroll = Instance.new("ScrollingFrame", container)
 	Scroll.Size = UDim2.fromScale(1, 1)
@@ -809,10 +768,10 @@ function Module.Mount(container, Theme, rootGui)
 	BadgeTxt.TextXAlignment = Enum.TextXAlignment.Left
 
 	local PlatformTag = Instance.new("TextLabel", HeaderCard)
-	PlatformTag.Size = UDim2.fromOffset(110, 20)
-	PlatformTag.Position = UDim2.new(1, -120, 0, 10)
+	PlatformTag.Size = UDim2.fromOffset(115, 20)
+	PlatformTag.Position = UDim2.new(1, -125, 0, 10)
 	PlatformTag.BackgroundTransparency = 1
-	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v17.0"
+	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v18.0"
 	PlatformTag.TextColor3 = C.Accent
 	PlatformTag.Font = Enum.Font.GothamBold
 	PlatformTag.TextSize = 9
@@ -828,7 +787,6 @@ function Module.Mount(container, Theme, rootGui)
 	TitleLbl.TextSize = 12
 	TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 
-	-- 4-Step Visual Indicator
 	local StepRow = Instance.new("Frame", HeaderCard)
 	StepRow.Size = UDim2.new(1, -20, 0, 16)
 	StepRow.Position = UDim2.fromOffset(10, 54)
@@ -849,7 +807,6 @@ function Module.Mount(container, Theme, rootGui)
 		StepPills[i] = pill
 	end
 
-	-- Progress Strip
 	local ProgTrack = Instance.new("Frame", Scroll)
 	ProgTrack.LayoutOrder = 2
 	ProgTrack.Size = UDim2.new(1, 0, 0, 4)
@@ -861,7 +818,6 @@ function Module.Mount(container, Theme, rootGui)
 	ProgFill.BackgroundColor3 = C.Accent
 	Instance.new("UICorner", ProgFill).CornerRadius = UDim.new(1, 0)
 
-	-- [CARD 2] Primary Action Button (Start / Stop)
 	local StartBtn = Instance.new("TextButton", Scroll)
 	StartBtn.LayoutOrder = 3
 	StartBtn.Size = UDim2.new(1, 0, 0, 36)
@@ -872,7 +828,7 @@ function Module.Mount(container, Theme, rootGui)
 	StartBtn.TextSize = 12
 	Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0, 9)
 
-	-- [CARD 3] Step 1: Spot Cast Configuration Card
+	-- [CARD 3] Step 1: Spot Cast Card
 	local SpotCard = CreateCard(4, 66)
 
 	local SpotTitle = Instance.new("TextLabel", SpotCard)
@@ -889,7 +845,7 @@ function Module.Mount(container, Theme, rootGui)
 	SpotCoordLbl.Size = UDim2.new(1, -152, 0, 26)
 	SpotCoordLbl.Position = UDim2.fromOffset(10, 30)
 	SpotCoordLbl.BackgroundTransparency = 1
-	SpotCoordLbl.Text = "Belum di-set (Wajib pilih air)"
+	SpotCoordLbl.Text = "Belum di-set (Klik Set Spot)"
 	SpotCoordLbl.TextColor3 = C.Warning
 	SpotCoordLbl.Font = Enum.Font.GothamSemibold
 	SpotCoordLbl.TextSize = 11
@@ -1064,7 +1020,6 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	local function SetActiveStep(stepNum, headline, badgeText, badgeColor)
-		Runtime.ActiveStep = stepNum
 		if headline then TitleLbl.Text = headline end
 		if badgeText then BadgeTxt.Text = badgeText end
 		if badgeColor then
@@ -1097,23 +1052,38 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 6. INTERACTIVE SPOT CAST PICKER
+	-- 6. SAFE SPOT CAST PICKER (DENGAN AUTO-TIMEOUT & ESCAPE CANCEL)
 	-- ========================================================================
 	local function BeginSpotPicker()
 		if Runtime.PickingSpot then return end
 		Runtime.PickingSpot = true
 		SetActiveStep(1, "Klik / Tap Titik Air di Layar...", "SET SPOT", C.Accent)
-		Log("Klik langsung pada kolam air tempat melempar umpan...")
+		Log("Klik kolam air di layar (tekan ESC untuk batal)...")
 
 		if PickerBanner then PickerBanner.Visible = true end
-		if rootGui then
-			pcall(function() rootGui.Enabled = false end)
-		end
+		SetHubVisible(false)
 
 		local pickConn
-		pickConn = UIS.InputBegan:Connect(function(input, gameProcessed)
-			if not Runtime.PickingSpot then
-				if pickConn then pickConn:Disconnect() end
+		local function FinishPicker(cancelled)
+			if not Runtime.PickingSpot then return end
+			Runtime.PickingSpot = false
+			if pickConn then
+				pcall(function() pickConn:Disconnect() end)
+				pickConn = nil
+			end
+			if PickerBanner then PickerBanner.Visible = false end
+			SetHubVisible(true)
+			if cancelled then
+				SetActiveStep(0, "Pemilihan Spot Dibatalkan", "OFFLINE", C.SubText)
+				Log("Pemilihan Spot Cast dibatalkan.", true)
+			end
+		end
+
+		pickConn = UIS.InputBegan:Connect(function(input)
+			if not Runtime.PickingSpot then return end
+
+			if input.KeyCode == Enum.KeyCode.Escape or input.UserInputType == Enum.UserInputType.MouseButton2 then
+				FinishPicker(true)
 				return
 			end
 
@@ -1121,7 +1091,6 @@ function Module.Mount(container, Theme, rootGui)
 			local isTouch = (input.UserInputType == Enum.UserInputType.Touch)
 			if not (isClick or isTouch) then return end
 
-			-- Abaikan jika mengklik banner instruksi itu sendiri
 			if PickerBanner and PickerBanner.Visible then
 				local bPos = PickerBanner.AbsolutePosition
 				local bSize = PickerBanner.AbsoluteSize
@@ -1130,9 +1099,6 @@ function Module.Mount(container, Theme, rootGui)
 					return
 				end
 			end
-
-			Runtime.PickingSpot = false
-			if pickConn then pickConn:Disconnect() end
 
 			local vp = GetViewportSize()
 			Config.SpotNormX = math.clamp(input.Position.X / math.max(vp.X, 1), 0.02, 0.98)
@@ -1146,19 +1112,22 @@ function Module.Mount(container, Theme, rootGui)
 			RefreshDiagRows()
 			UpdateReticleVisual()
 
-			if PickerBanner then PickerBanner.Visible = false end
-			if rootGui then
-				pcall(function() rootGui.Enabled = true end)
-			end
-
+			FinishPicker(false)
 			SetActiveStep(0, "Spot Siap · Tekan Start Auto Fishing", "READY", C.Success)
-			Log(string.format("Spot Cast dikunci pada koordinat (%d, %d).", sx, sy))
+			Log(string.format("Spot Cast dikunci pada (%d, %d).", sx, sy))
 		end)
 		table.insert(Conns, pickConn)
+
+		-- Pengaman anti-stuck: kembalikan UI otomatis jika tidak memilih dalam 15 detik
+		task.delay(15, function()
+			if Runtime.PickingSpot then
+				FinishPicker(true)
+			end
+		end)
 	end
 
 	-- ========================================================================
-	-- 7. CORE 4-STEP FISHING STATE MACHINE
+	-- 7. CORE 4-STEP FISHING LOOP (NON-BLOCKING & SAFE)
 	-- ========================================================================
 	local function WaitInterruptible(sec, sid)
 		local deadline = os.clock() + sec
@@ -1166,7 +1135,7 @@ function Module.Mount(container, Theme, rootGui)
 			if not Runtime.Running or Runtime.SessionId ~= sid then
 				return false
 			end
-			task.wait(0.016)
+			task.wait(0.025)
 		end
 		return true
 	end
@@ -1184,26 +1153,20 @@ function Module.Mount(container, Theme, rootGui)
 				Runtime.DiagSpot = string.format("X:%d Y:%d", sx, sy)
 				RefreshDiagRows()
 
-				-- Cek apakah minigame sudah aktif di tengah jalan
 				local miniAlready = ScanMinigame()
 				local _, reelAlready = ScanHUD(true)
 
 				if not miniAlready and not reelAlready then
-					-- ========================================================
-					-- STEP 1: SET SPOT CAST & ARAHKAN KARAKTER KE KOLAM AIR
-					-- ========================================================
+					-- STEP 1: SET SPOT CAST
 					Runtime.CurrentState = States.SET_SPOT
 					Runtime.StateEnteredAt = os.clock()
 					SetActiveStep(1, "Step 1 · Mengunci Spot Cast", "STEP 1/4", C.Accent)
 
 					FaceTowardSpot()
-					-- Tap ringan pada koordinat air agar 2D tile selector terkunci pada air
 					Input.TapSpot(sx, sy)
 					if not WaitInterruptible(0.12, sid) then return end
 
-					-- ========================================================
 					-- STEP 2: CAST & HOLD SAMPAI PERFECT CAST
-					-- ========================================================
 					Runtime.CurrentState = States.CAST_HOLD
 					Runtime.StateEnteredAt = os.clock()
 					SetActiveStep(2, "Step 2 · Cast & Hold (Perfect Cast)", "STEP 2/4", C.Warning)
@@ -1252,7 +1215,6 @@ function Module.Mount(container, Theme, rootGui)
 
 							local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
 							if (vel > 0.02 and pred >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
-								Log(string.format("Power %.0f%% -> Perfect Release!", ratio * 100))
 								break
 							end
 							prevRatio, prevT = ratio, now
@@ -1266,14 +1228,13 @@ function Module.Mount(container, Theme, rootGui)
 								break
 							end
 						end
-						task.wait(0.016)
+						task.wait(0.02)
 					end
 
 					Runtime.CurrentState = States.RELEASE_CAST
 					Input.Release("cast")
 					ProgFill.Size = UDim2.new(0, 0, 1, 0)
 
-					-- Konfirmasi spanduk "Reel In..." atau teks "PERFECT CAST!"
 					local confirmDeadline = os.clock() + 1.1
 					local castOk = false
 					local isPerfect = false
@@ -1289,7 +1250,7 @@ function Module.Mount(container, Theme, rootGui)
 							castOk = true
 							break
 						end
-						task.wait(0.04)
+						task.wait(0.06)
 					end
 
 					if not castOk then
@@ -1311,9 +1272,7 @@ function Module.Mount(container, Theme, rootGui)
 					RefreshDiagRows()
 				end
 
-				-- ============================================================
 				-- STEP 3: REEL IN... (TUNGGU UMPAN DIMAKAN IKAN)
-				-- ============================================================
 				if not ScanMinigame() then
 					Runtime.CurrentState = States.WAITING_FOR_BITE
 					Runtime.StateEnteredAt = os.clock()
@@ -1328,20 +1287,24 @@ function Module.Mount(container, Theme, rootGui)
 						if not Runtime.Running or Runtime.SessionId ~= sid then return end
 
 						local miniNow = ScanMinigame()
-						if miniNow or HasTextInGame("click & hold") then
+						if miniNow then
 							gotBite = true
 							break
 						end
 
 						local _, rBanner = ScanHUD(false)
-						if (os.clock() - waitT0) > 2.5 and not rBanner and not miniNow then
+						if (os.clock() - waitT0) > 2.5 and not rBanner then
+							if HasTextInGame("click & hold") then
+								gotBite = true
+								break
+							end
 							Runtime.DiagBite = "Terlepas"
 							RefreshDiagRows()
 							Log("Spanduk 'Reel In...' hilang, mengulang lemparan...", true)
 							return
 						end
 
-						task.wait(0.03)
+						task.wait(0.06)
 					end
 
 					if not gotBite then
@@ -1355,9 +1318,7 @@ function Module.Mount(container, Theme, rootGui)
 					RefreshDiagRows()
 				end
 
-				-- ============================================================
 				-- STEP 4: MEKANIK MINI BAR (IKUTI GARIS LURUS TEGAK "|")
-				-- ============================================================
 				Runtime.CurrentState = States.MINIGAME_ACTIVE
 				Runtime.StateEnteredAt = os.clock()
 				SetActiveStep(4, "Step 4 · Mini Bar (Melacak Garis |)", "STEP 4/4", C.Success)
@@ -1377,11 +1338,6 @@ function Module.Mount(container, Theme, rootGui)
 					local active, lineNorm, barNorm, barWidthNorm, progNorm = ScanMinigame()
 					local now = os.clock()
 					if progNorm > lastProg then lastProg = progNorm end
-
-					if HasTextInGame("got it") then
-						lastProg = 1
-						break
-					end
 
 					if active then
 						missingFrames = 0
@@ -1429,7 +1385,7 @@ function Module.Mount(container, Theme, rootGui)
 						end
 					end
 
-					task.wait(0.016)
+					task.wait(0.025)
 				end
 
 				Input.Release("minigame")
@@ -1452,7 +1408,7 @@ function Module.Mount(container, Theme, rootGui)
 				WaitInterruptible(0.8, sid)
 			end
 
-			task.wait(0.016)
+			task.wait(0.025)
 		end
 
 		Input.ReleaseAll()
@@ -1498,7 +1454,7 @@ function Module.Mount(container, Theme, rootGui)
 
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = C.Danger }):Play()
-		Log("Auto Fishing v17.0 berjalan.")
+		Log("Auto Fishing v18.0 berjalan.")
 		table.insert(Threads, task.spawn(function()
 			RunFishingLoop(sid)
 		end))
@@ -1579,6 +1535,7 @@ function Module.Mount(container, Theme, rootGui)
 	return function()
 		StopFishing()
 		Runtime.PickingSpot = false
+		SetHubVisible(true)
 		if MarkerGui then pcall(function() MarkerGui:Destroy() end) end
 		for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
 		for _, t in ipairs(Threads) do pcall(task.cancel, t) end
