@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v15.1 (15-State Machine + Xeno Windows & Mobile Fix)
+-- QUANTUMBLOXHUB Module: Auto Fishing v15.2 (15-State Machine + Xeno Windows & Mobile Fix)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -69,7 +69,9 @@ function Module.Mount(container, Theme, rootGui)
 		LatencyLeadMs = 28,       -- Kompensasi latensi rilis Perfect Cast
 		RodHotbarSlot = 3,        -- Slot default Fishing Rod di hotbar kustom (1-9)
 		PerfectCastEnabled = true,
-		CastDir = "Right"
+		CastDir = "Right",
+		SpotNX = nil,             -- Spot lemparan (normalisasi 0-1 terhadap viewport), diisi via tombol Set Spot
+		SpotNY = nil
 	}
 
 	local Runtime = {
@@ -173,6 +175,36 @@ function Module.Mount(container, Theme, rootGui)
 		if not LocalPlayer then return nil end
 		local ok, pg = pcall(function() return LocalPlayer:FindFirstChild("PlayerGui") end)
 		return ok and pg or nil
+	end
+
+	-- Spot lemparan: posisi kursor di area air (game melempar ke posisi kursor saat Click & Hold)
+	local function GetSpot()
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		if Config.SpotNX and Config.SpotNY then
+			return vp.X * Config.SpotNX, vp.Y * Config.SpotNY
+		end
+		-- Fallback otomatis: sedikit di kanan/kiri-bawah karakter (area air)
+		local px, py = vp.X * 0.58, vp.Y * 0.62
+		pcall(function()
+			local hrp = LocalPlayer.Character.HumanoidRootPart
+			local p = cam:WorldToViewportPoint(hrp.Position)
+			local s = (Config.CastDir == "Left") and -1 or 1
+			px = p.X + s * vp.X * 0.06
+			py = p.Y - GetGuiInset().Y + vp.Y * 0.09
+		end)
+		return px, py
+	end
+
+	local function MoveCursorTo(px, py)
+		local inset = GetGuiInset()
+		local ix, iy = math.floor(px + inset.X), math.floor(py + inset.Y)
+		if ExecutorCaps.HasMouseMoveAbs then
+			pcall(mousemoveabs, ix, iy)
+		end
+		if ExecutorCaps.HasVIM then
+			pcall(function() ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game) end)
+		end
 	end
 
 	local function IsOurHubUI(obj)
@@ -605,7 +637,7 @@ function Module.Mount(container, Theme, rootGui)
 
 	function PerfectCastDetector.ReadPowerBar()
 		local function parseBar(bg)
-			local ok, ratio, target = pcall(function()
+			local ok, ratio, target, lit = pcall(function()
 				if not (bg and bg:IsA("GuiObject") and bg.Parent and not IsOurHubUI(bg) and IsVisibleTree(bg)) then
 					return nil, nil
 				end
@@ -615,6 +647,7 @@ function Module.Mount(container, Theme, rootGui)
 
 				local detectedFill = nil
 				local greenTarget = 0.88
+				local zoneLit = false
 
 				for _, ch in ipairs(bg:GetDescendants()) do
 					if ch:IsA("GuiObject") and ch.Visible and ch ~= bg then
@@ -625,6 +658,11 @@ function Module.Mount(container, Theme, rootGui)
 
 							if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
 								greenTarget = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
+								-- Zona hijau menyala terang saat power masuk area Perfect
+								local c = (ch:IsA("ImageLabel") and ch.ImageColor3) or ch.BackgroundColor3
+								if c.G >= 0.6 and c.R <= 0.75 and c.B <= 0.75 then
+									zoneLit = true
+								end
 							elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
 								local r = math.clamp(chH / h, 0, 1)
 								if not detectedFill or r > detectedFill then
@@ -634,17 +672,17 @@ function Module.Mount(container, Theme, rootGui)
 						end
 					end
 				end
-				return detectedFill, greenTarget
+				return detectedFill, greenTarget, zoneLit
 			end)
 			if ok and ratio ~= nil then
-				return ratio, target
+				return ratio, target, lit
 			end
-			return nil, nil
+			return nil, nil, nil
 		end
 
 		if UICache.PowerMeter then
-			local r, t = parseBar(UICache.PowerMeter)
-			if r ~= nil then return true, r, t end
+			local r, t, l = parseBar(UICache.PowerMeter)
+			if r ~= nil then return true, r, t, l end
 		end
 
 		local roots = {}
@@ -653,13 +691,13 @@ function Module.Mount(container, Theme, rootGui)
 		if pg then table.insert(roots, pg) end
 
 		for _, root in ipairs(roots) do
-			local foundObj, foundR, foundT = nil, nil, nil
+			local foundObj, foundR, foundT, foundL = nil, nil, nil, nil
 			pcall(function()
 				for _, obj in ipairs(root:GetDescendants()) do
 					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj.Visible then
-						local r, t = parseBar(obj)
+						local r, t, l = parseBar(obj)
 						if r ~= nil then
-							foundObj, foundR, foundT = obj, r, t
+							foundObj, foundR, foundT, foundL = obj, r, t, l
 							break
 						end
 					end
@@ -667,10 +705,10 @@ function Module.Mount(container, Theme, rootGui)
 			end)
 			if foundObj and foundR ~= nil then
 				UICache.PowerMeter = foundObj
-				return true, foundR, foundT
+				return true, foundR, foundT, foundL
 			end
 		end
-		return false, 0, 0.88
+		return false, 0, 0.88, false
 	end
 
 	-- Module D: Minigame Detector ("Click & Hold Anywhere!" + Garis Tegak "|")
@@ -761,7 +799,8 @@ function Module.Mount(container, Theme, rootGui)
 					local relX = ch.AbsolutePosition.X - tLeft
 					local relY = ch.AbsolutePosition.Y - track.AbsolutePosition.Y
 
-					if relX >= -8 and (relX + w) <= (tWidth + 8) and relY >= -12 and relY <= (tHeight + 18) then
+					-- Garis "|" menjulur di atas/bawah track (relY negatif) sehingga toleransi dilonggarkan
+					if relX >= -8 and (relX + w) <= (tWidth + 8) and relY >= -(tHeight * 1.2 + 12) and relY <= (tHeight + 18) then
 						local centerNorm = math.clamp(((ch.AbsolutePosition.X + w * 0.5) - tLeft) / tWidth, 0, 1)
 
 						-- 1. Progress Bar tipis di bagian bawah track
@@ -771,7 +810,7 @@ function Module.Mount(container, Theme, rootGui)
 								progRatio = p
 							end
 						-- 2. Garis Lurus Tegak "|" (tipis <= 14px & tinggi >= 45% track)
-						elseif w >= 1 and w <= math.max(14, tWidth * 0.045) and h >= tHeight * 0.45 then
+						elseif w >= 1 and w <= math.max(14, tWidth * 0.045) and h >= tHeight * 0.45 and h <= tHeight * 2.2 then
 							if not lineCandidate or w < lineCandidate.w then
 								lineCandidate = { w = w, center = centerNorm }
 							end
@@ -854,7 +893,7 @@ function Module.Mount(container, Theme, rootGui)
 	SubStateLbl.Size = UDim2.new(1, -24, 0, 14)
 	SubStateLbl.Position = UDim2.fromOffset(18, 23)
 	SubStateLbl.BackgroundTransparency = 1
-	SubStateLbl.Text = string.format("v15.1 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
+	SubStateLbl.Text = string.format("v15.2 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
 	SubStateLbl.TextColor3 = Theme.Accent
 	SubStateLbl.Font = Enum.Font.Gotham
 	SubStateLbl.TextSize = 10
@@ -1008,12 +1047,33 @@ function Module.Mount(container, Theme, rootGui)
 	DirBtn.TextSize = 10
 	Instance.new("UICorner", DirBtn).CornerRadius = UDim.new(0, 6)
 
-	local LogCard = MakeCard(9, 40)
+	local SpotCard = MakeCard(9, 30)
+	local SpotLbl = Instance.new("TextLabel", SpotCard)
+	SpotLbl.Size = UDim2.new(1, -95, 1, 0)
+	SpotLbl.Position = UDim2.fromOffset(10, 0)
+	SpotLbl.BackgroundTransparency = 1
+	SpotLbl.Text = "Spot: Auto (belum diset)"
+	SpotLbl.TextColor3 = Theme.Text
+	SpotLbl.Font = Enum.Font.GothamSemibold
+	SpotLbl.TextSize = 11
+	SpotLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	local SpotBtn = Instance.new("TextButton", SpotCard)
+	SpotBtn.Size = UDim2.fromOffset(80, 20)
+	SpotBtn.Position = UDim2.new(1, -86, 0.5, -10)
+	SpotBtn.BackgroundColor3 = Theme.AccentDark
+	SpotBtn.Text = "◎ Set Spot"
+	SpotBtn.TextColor3 = Theme.Accent
+	SpotBtn.Font = Enum.Font.GothamBold
+	SpotBtn.TextSize = 10
+	Instance.new("UICorner", SpotBtn).CornerRadius = UDim.new(0, 6)
+
+	local LogCard = MakeCard(10, 40)
 	local LogLbl = Instance.new("TextLabel", LogCard)
 	LogLbl.Size = UDim2.new(1, -14, 1, -6)
 	LogLbl.Position = UDim2.fromOffset(7, 3)
 	LogLbl.BackgroundTransparency = 1
-	LogLbl.Text = "[SYSTEM] State Machine v15.1 siap (" .. ExecutorCaps.Platform .. ")."
+	LogLbl.Text = "[SYSTEM] State Machine v15.2 siap (" .. ExecutorCaps.Platform .. ")."
 	LogLbl.TextColor3 = Theme.SubText
 	LogLbl.Font = Enum.Font.Code
 	LogLbl.TextSize = 10
@@ -1129,15 +1189,15 @@ function Module.Mount(container, Theme, rootGui)
 							holdOpts.y = cy
 							holdOpts.targetBtn = castBtn
 						else
-							holdOpts.x = vp.X * 0.55
-							holdOpts.y = vp.Y * 0.35
+							holdOpts.x, holdOpts.y = GetSpot()
 						end
 					else
-						-- Windows PC: Posisi kanan-tengah layar game (aman dari panel hub di kiri & hotbar di bawah)
-						holdOpts.x = vp.X * 0.58
-						holdOpts.y = vp.Y * 0.35
+						-- Tahan klik tepat di Spot (area air) agar lemparan masuk air
+						holdOpts.x, holdOpts.y = GetSpot()
 					end
 
+					MoveCursorTo(holdOpts.x, holdOpts.y)
+					if not WaitInterruptible(0.1, sid) then return end
 					InputAbstraction.Hold("cast", holdOpts)
 					Runtime.CastStatus = "Holding"
 					Runtime.PerfectStatus = "Charging..."
@@ -1159,7 +1219,7 @@ function Module.Mount(container, Theme, rootGui)
 							return
 						end
 
-						local found, ratio, greenZone = PerfectCastDetector.ReadPowerBar()
+						local found, ratio, greenZone, zoneLit = PerfectCastDetector.ReadPowerBar()
 						local now = os.clock()
 
 						if found then
@@ -1177,7 +1237,7 @@ function Module.Mount(container, Theme, rootGui)
 							if ratio > peakRatio then peakRatio = ratio end
 
 							local predictedRatio = ratio + (vel * (Config.LatencyLeadMs / 1000))
-							if (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+							if (Config.PerfectCastEnabled and zoneLit) or (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
 								Log(string.format("Power Bar %.0f%% mencapai Zona Hijau!", ratio * 100))
 								break
 							end
@@ -1206,7 +1266,7 @@ function Module.Mount(container, Theme, rootGui)
 					ProgFill.Size = UDim2.new(0, 0, 1, 0)
 					Runtime.CastStatus = "Released"
 
-					local confirmDeadline = os.clock() + 1.1
+					local confirmDeadline = os.clock() + 2.2
 					local castConfirmed = false
 					local gotPerfectText = false
 
@@ -1326,8 +1386,9 @@ function Module.Mount(container, Theme, rootGui)
 
 					local cam = workspace.CurrentCamera
 					local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-					local holdPointX = vp.X * 0.58
-					local holdPointY = vp.Y * 0.35
+					local holdPointX, holdPointY = GetSpot()
+					local sVL, sVB = 0, 0
+					local invert, calScore, calN = false, 0, 0
 
 					while (os.clock() - miniStart) < (Config.MinigameTimeoutMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -1352,9 +1413,17 @@ function Module.Mount(container, Theme, rootGui)
 							ProgFill.Size = UDim2.new(math.clamp(lastKnownProgress > 0 and lastKnownProgress or lineNorm, 0, 1), 0, 1, 0)
 
 							local dt = math.max(now - prevT, 0.01)
-							local vLine = prevLine and ((lineNorm - prevLine) / dt) or 0
-							local vBar = prevBar and ((barNorm - prevBar) / dt) or 0
+							sVL = sVL * 0.5 + (prevLine and ((lineNorm - prevLine) / dt) or 0) * 0.5
+							sVB = sVB * 0.5 + (prevBar and ((barNorm - prevBar) / dt) or 0) * 0.5
+							local vLine, vBar = sVL, sVB
 							prevLine, prevBar, prevT = lineNorm, barNorm, now
+
+							-- Auto-kalibrasi arah: normalnya Hold = bar ke kanan. Jika terbalik, invert.
+							if math.abs(vBar) > 0.04 then
+								calScore = calScore + (InputAbstraction.IsHeld("minigame") and vBar or -vBar)
+								calN = calN + 1
+								if calN >= 12 then invert = (calScore < 0) end
+							end
 
 							-- Prediksi posisi 85ms ke depan: Hold = bar ke kanan, Release = bar ke kiri
 							local lookAhead = 0.085
@@ -1367,11 +1436,11 @@ function Module.Mount(container, Theme, rootGui)
 							local wantHold = currentlyHeld
 
 							if barNorm >= 0.92 and lineNorm < 0.90 then
-								wantHold = false
+								wantHold = invert
 							elseif diff > deadzone then
-								wantHold = true
+								wantHold = not invert
 							elseif diff < -deadzone then
-								wantHold = false
+								wantHold = invert
 							end
 
 							if wantHold and not currentlyHeld then
@@ -1400,7 +1469,7 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 					InputAbstraction.Release("minigame")
-					SubStateLbl.Text = string.format("v15.1 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
+					SubStateLbl.Text = string.format("v15.2 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
 					Runtime.CatchStatus = gotItDuringMini and "GOT IT!" or "Verifying..."
 					TransitionTo(States.CATCH_CONFIRMATION, Theme.Accent)
 
@@ -1444,6 +1513,11 @@ function Module.Mount(container, Theme, rootGui)
 					Log("Ikan tertangkap! Total Catch: " .. tostring(Stats.TotalCatch))
 
 					if not WaitInterruptible(Config.PostCatchDelayMs / 1000, sid) then return end
+					-- Tunggu popup "CATCH LANDED" hilang dulu, agar klik cast berikutnya tidak tertahan popup
+					local modalStart = os.clock()
+					while CatchDetector.CheckModal() and (os.clock() - modalStart) < 8 do
+						if not WaitInterruptible(0.25, sid) then return end
+					end
 					ProgFill.Size = UDim2.new(0, 0, 1, 0)
 					UICache.MinigameTrack = nil
 					TransitionTo(States.CAST, Color3.fromRGB(251, 191, 36))
@@ -1517,7 +1591,7 @@ function Module.Mount(container, Theme, rootGui)
 
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Danger }):Play()
-		Log("Auto Fishing v15.1 dimulai pada " .. ExecutorCaps.Platform .. ".")
+		Log("Auto Fishing v15.2 dimulai pada " .. ExecutorCaps.Platform .. ".")
 		table.insert(Threads, task.spawn(function()
 			RunStateMachine(sid)
 		end))
@@ -1556,6 +1630,30 @@ function Module.Mount(container, Theme, rootGui)
 		DirLbl.Text = "Arah Lemparan: " .. Config.CastDir
 		RodController.ApplyFacingDirection()
 		Log("Arah lemparan diubah ke: " .. Config.CastDir)
+	end))
+
+	-- Set Spot: klik tombol, lalu klik titik di area air pada layar game
+	local capturingSpot = false
+	table.insert(Conns, SpotBtn.MouseButton1Click:Connect(function()
+		capturingSpot = true
+		SpotBtn.Text = "Klik di air..."
+		Log("Klik titik di AIR pada layar game untuk menentukan Spot lemparan.")
+	end))
+
+	table.insert(Conns, UIS.InputBegan:Connect(function(input, gameProcessed)
+		if not capturingSpot or gameProcessed then return end
+		if input.UserInputType ~= Enum.UserInputType.MouseButton1
+			and input.UserInputType ~= Enum.UserInputType.Touch then
+			return
+		end
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		Config.SpotNX = math.clamp(input.Position.X / math.max(vp.X, 1), 0.02, 0.98)
+		Config.SpotNY = math.clamp(input.Position.Y / math.max(vp.Y, 1), 0.02, 0.98)
+		capturingSpot = false
+		SpotBtn.Text = "◎ Set Spot"
+		SpotLbl.Text = string.format("Spot: %.0f%% , %.0f%%", Config.SpotNX * 100, Config.SpotNY * 100)
+		Log("Spot lemparan tersimpan.")
 	end))
 
 	table.insert(Conns, UIS.WindowFocused:Connect(function()
