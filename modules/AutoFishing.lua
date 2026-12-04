@@ -484,11 +484,13 @@ function Module.Mount(container, Theme, rootGui)
 	-- Module A: Rod Controller (Mendukung Custom Hotbar Own A World + Tool Standar)
 	local RodController = {}
 	function RodController.IsCharacterReady()
-		local char = LocalPlayer and LocalPlayer.Character
-		if not char then return false end
-		local hrp = char:FindFirstChild("HumanoidRootPart")
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		return (hrp ~= nil) and (hum ~= nil and hum.Health > 0)
+		-- Own A World adalah game 2D kustom: karakter Roblox mungkin tanpa HumanoidRootPart/Humanoid.
+		-- Jangan memblokir; hanya tolak bila Humanoid ada dan sudah mati.
+		if not LocalPlayer then return false end
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health <= 0 then return false end
+		return true
 	end
 
 	-- Own A World: SproutHud.QuickBar berisi ImageButton slot (kiri->kanan) + frame "Brackets" kuning penanda slot terpilih
@@ -612,12 +614,12 @@ function Module.Mount(container, Theme, rootGui)
 
 		-- Cek jika game menggunakan Roblox Tool standar
 		local char = LocalPlayer.Character
-		local tool = char:FindFirstChildOfClass("Tool")
+		local tool = char and char:FindFirstChildOfClass("Tool")
 		if tool then
 			return true
 		end
 
-		local hum = char:FindFirstChildOfClass("Humanoid")
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local bp = LocalPlayer:FindFirstChild("Backpack")
 		if hum and bp then
 			for _, item in ipairs(bp:GetChildren()) do
