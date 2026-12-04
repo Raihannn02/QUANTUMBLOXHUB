@@ -1,342 +1,817 @@
--- QUANTUMBLOXHUB v2.0 - Unified Professional Hub (Android Edition)
+--[[
+	QUANTUMBLOXHUB v2.0 - Unified Professional Hub
+	Kompatibel dengan Executor (Android / PC) & LocalScript
+	RightShift / Floating Pill = Sembunyikan / Tampilkan Hub
+]]
+
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local MarketplaceService = game:GetService("MarketplaceService")
 
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/"
 
--- 1. Safe Parent & Single Instance Cleanup
-local okHui, hui = pcall(function() return type(gethui) == "function" and gethui() or nil end)
-local GuiParent = (okHui and hui) or (pcall(function() local f = Instance.new("Folder", CoreGui) f:Destroy() end) and CoreGui) or Players.LocalPlayer:WaitForChild("PlayerGui")
+local player = Players.LocalPlayer
 
-if GuiParent:FindFirstChild("QuantumBloxHub_UI") then
-	GuiParent.QuantumBloxHub_UI:Destroy()
+-- Safe Parent (gethui -> CoreGui -> PlayerGui) & Single Instance Cleanup
+local okHui, hui = pcall(function()
+	return type(gethui) == "function" and gethui() or nil
+end)
+local GuiParent = (okHui and hui)
+	or (pcall(function()
+		local f = Instance.new("Folder", CoreGui)
+		f:Destroy()
+	end) and CoreGui)
+	or player:WaitForChild("PlayerGui")
+
+if GuiParent:FindFirstChild("QuantumBloxHub") then
+	GuiParent.QuantumBloxHub:Destroy()
 end
 
 local Conns = {}
 local ModuleCleanups = {}
 
--- Palet Warna Obsidian Slate
-local Theme = {
-	Bg = Color3.fromRGB(13, 17, 23),
-	Surface = Color3.fromRGB(22, 27, 34),
-	SurfaceHover = Color3.fromRGB(30, 37, 46),
-	Border = Color3.fromRGB(48, 54, 61),
-	Accent = Color3.fromRGB(56, 189, 248),
-	AccentDark = Color3.fromRGB(18, 45, 66),
-	Text = Color3.fromRGB(240, 246, 252),
-	SubText = Color3.fromRGB(139, 148, 158),
+------------------------------------------------------------------
+-- TEMA (Termasuk alias kompatibilitas untuk modul eksternal)
+------------------------------------------------------------------
+local THEME = {
+	-- Palet UI Baru
+	Bg = Color3.fromRGB(10, 14, 26),
+	Panel = Color3.fromRGB(18, 26, 45),
+	Card = Color3.fromRGB(22, 32, 56),
+	Stroke = Color3.fromRGB(42, 53, 80),
+	Text = Color3.fromRGB(230, 235, 245),
+	Muted = Color3.fromRGB(152, 163, 186),
+	Accent = Color3.fromRGB(122, 162, 247),
+	Active = Color3.fromRGB(34, 48, 79),
+
+	-- Alias kompatibilitas modul v2.0 (AutoFishing, dll.)
+	Surface = Color3.fromRGB(18, 26, 45),
+	SurfaceHover = Color3.fromRGB(34, 48, 79),
+	Border = Color3.fromRGB(42, 53, 80),
+	AccentDark = Color3.fromRGB(24, 42, 76),
+	SubText = Color3.fromRGB(152, 163, 186),
 	Success = Color3.fromRGB(46, 160, 67),
-	Danger = Color3.fromRGB(218, 54, 51)
+	Danger = Color3.fromRGB(218, 54, 51),
 }
 
--- 2. ScreenGui Utama
-local ScreenGui = Instance.new("ScreenGui")
-ScreenGui.Name = "QuantumBloxHub_UI"
-ScreenGui.ResetOnSpawn = false
-ScreenGui.DisplayOrder = 999999
-ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-ScreenGui.Parent = GuiParent
+local FONT = Enum.Font.GothamMedium
+local FONT_BOLD = Enum.Font.GothamBold
 
--- Floating Pill (Muncul saat Hub di-minimize)
-local PillBtn = Instance.new("TextButton", ScreenGui)
-PillBtn.Name = "FloatingPill"
-PillBtn.Size = UDim2.fromOffset(115, 34)
-PillBtn.Position = UDim2.new(0, 14, 0.25, 0)
-PillBtn.BackgroundColor3 = Theme.Surface
-PillBtn.Text = "  QBH  ·  Open"
-PillBtn.TextColor3 = Theme.Accent
-PillBtn.Font = Enum.Font.GothamBold
-PillBtn.TextSize = 12
-PillBtn.Visible = false
-PillBtn.Active = true
-Instance.new("UICorner", PillBtn).CornerRadius = UDim.new(1, 0)
-local PillStroke = Instance.new("UIStroke", PillBtn)
-PillStroke.Color = Theme.Accent
-PillStroke.Thickness = 1.2
+local function new(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do
+		o[k] = v
+	end
+	o.Parent = parent
+	return o
+end
 
--- Main Window
-local Main = Instance.new("Frame", ScreenGui)
-Main.Name = "MainWindow"
-Main.Size = UDim2.fromOffset(420, 275)
-Main.Position = UDim2.new(0.5, -210, 0.5, -137)
-Main.BackgroundColor3 = Theme.Bg
-Main.BorderSizePixel = 0
-Main.Active = true
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
-local MainStroke = Instance.new("UIStroke", Main)
-MainStroke.Color = Theme.Border
-MainStroke.Thickness = 1.5
+local function round(o, r)
+	return new("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+end
 
--- Header Bar
-local Header = Instance.new("Frame", Main)
-Header.Size = UDim2.new(1, 0, 0, 38)
-Header.BackgroundColor3 = Theme.Surface
-Header.BorderSizePixel = 0
-Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
+local function outline(o, color, thickness)
+	return new("UIStroke", {
+		Color = color or THEME.Stroke,
+		Thickness = thickness or 1,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	}, o)
+end
 
-local HeaderFix = Instance.new("Frame", Header)
-HeaderFix.Size = UDim2.new(1, 0, 0, 10)
-HeaderFix.Position = UDim2.new(0, 0, 1, -10)
-HeaderFix.BackgroundColor3 = Theme.Surface
-HeaderFix.BorderSizePixel = 0
+local function label(parent, text, size, color, font)
+	return new("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = text,
+		TextSize = size,
+		TextColor3 = color or THEME.Text,
+		Font = font or FONT,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	}, parent)
+end
 
-local HeaderLine = Instance.new("Frame", Header)
-HeaderLine.Size = UDim2.new(1, 0, 0, 1)
-HeaderLine.Position = UDim2.new(0, 0, 1, -1)
-HeaderLine.BackgroundColor3 = Theme.Border
-HeaderLine.BorderSizePixel = 0
+------------------------------------------------------------------
+-- WINDOW & FLOATING PILL
+------------------------------------------------------------------
+local gui = new("ScreenGui", {
+	Name = "QuantumBloxHub",
+	ResetOnSpawn = false,
+	DisplayOrder = 999999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	IgnoreGuiInset = true,
+}, GuiParent)
 
-local LogoDot = Instance.new("Frame", Header)
-LogoDot.Size = UDim2.fromOffset(10, 10)
-LogoDot.Position = UDim2.fromOffset(14, 14)
-LogoDot.BackgroundColor3 = Theme.Accent
-Instance.new("UICorner", LogoDot).CornerRadius = UDim.new(1, 0)
+-- Floating Pill (untuk restore cepat di Android & PC saat di-minimize)
+local pillBtn = new("TextButton", {
+	Name = "FloatingPill",
+	Position = UDim2.new(0, 16, 0.22, 0),
+	Size = UDim2.fromOffset(124, 36),
+	BackgroundColor3 = THEME.Panel,
+	AutoButtonColor = false,
+	Text = "QBH  ·  Open",
+	TextColor3 = THEME.Accent,
+	Font = FONT_BOLD,
+	TextSize = 12,
+	Visible = false,
+	Active = true,
+}, gui)
+round(pillBtn, 18)
+outline(pillBtn, THEME.Accent, 1.2)
 
-local TitleLbl = Instance.new("TextLabel", Header)
-TitleLbl.Size = UDim2.new(0, 165, 1, 0)
-TitleLbl.Position = UDim2.fromOffset(32, 0)
-TitleLbl.BackgroundTransparency = 1
-TitleLbl.Text = "QUANTUMBLOXHUB"
-TitleLbl.TextColor3 = Theme.Text
-TitleLbl.Font = Enum.Font.GothamBold
-TitleLbl.TextSize = 13
-TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+local main = new("Frame", {
+	Name = "Main",
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(800, 468),
+	BackgroundColor3 = THEME.Bg,
+	BorderSizePixel = 0,
+	Active = true,
+}, gui)
+round(main, 18)
+outline(main)
 
-local VerBadge = Instance.new("TextLabel", Header)
-VerBadge.Size = UDim2.fromOffset(42, 18)
-VerBadge.Position = UDim2.fromOffset(175, 10)
-VerBadge.BackgroundColor3 = Theme.AccentDark
-VerBadge.Text = "v2.0"
-VerBadge.TextColor3 = Theme.Accent
-VerBadge.Font = Enum.Font.GothamBold
-VerBadge.TextSize = 10
-Instance.new("UICorner", VerBadge).CornerRadius = UDim.new(0, 5)
+-- Auto-scale responsif agar tetap muat rapi di layar Android maupun PC
+local uiScale = new("UIScale", { Scale = 1 }, main)
+local function updateScale()
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	local vp = cam.ViewportSize
+	if vp.X > 0 and vp.Y > 0 then
+		local sx = (vp.X - 24) / 800
+		local sy = (vp.Y - 24) / 468
+		uiScale.Scale = math.clamp(math.min(1, sx, sy), 0.45, 1)
+	end
+end
+updateScale()
+if workspace.CurrentCamera then
+	table.insert(Conns, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
+end
 
-local MinBtn = Instance.new("TextButton", Header)
-MinBtn.Size = UDim2.fromOffset(26, 24)
-MinBtn.Position = UDim2.new(1, -62, 0, 7)
-MinBtn.BackgroundColor3 = Theme.SurfaceHover
-MinBtn.Text = "—"
-MinBtn.TextColor3 = Theme.SubText
-MinBtn.Font = Enum.Font.GothamBold
-MinBtn.TextSize = 12
-Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
+------------------------------------------------------------------
+-- SIDEBAR
+------------------------------------------------------------------
+local SIDEBAR_OPEN, SIDEBAR_CLOSED = 172, 56
 
-local CloseBtn = Instance.new("TextButton", Header)
-CloseBtn.Size = UDim2.fromOffset(26, 24)
-CloseBtn.Position = UDim2.new(1, -32, 0, 7)
-CloseBtn.BackgroundColor3 = Theme.Danger
-CloseBtn.Text = "✕"
-CloseBtn.TextColor3 = Color3.new(1, 1, 1)
-CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextSize = 11
-Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
+local sidebar = new("Frame", {
+	Name = "Sidebar",
+	Position = UDim2.fromOffset(10, 10),
+	Size = UDim2.new(0, SIDEBAR_OPEN, 1, -20),
+	BackgroundColor3 = THEME.Panel,
+	ClipsDescendants = true,
+	BorderSizePixel = 0,
+}, main)
+round(sidebar, 14)
+outline(sidebar)
 
--- Fungsi Drag Universal (Header & Pill)
+local logo = new("Frame", {
+	Position = UDim2.fromOffset(8, 12),
+	Size = UDim2.fromOffset(40, 40),
+	BackgroundColor3 = THEME.Card,
+	BorderSizePixel = 0,
+}, sidebar)
+round(logo, 10)
+outline(logo, THEME.Accent)
+local logoText = label(logo, "Q", 22, THEME.Accent, FONT_BOLD)
+logoText.Size = UDim2.fromScale(1, 1)
+logoText.TextXAlignment = Enum.TextXAlignment.Center
+
+local brand = label(sidebar, "QUANTUM\nBLOXHUB", 12, THEME.Text, FONT_BOLD)
+brand.Position = UDim2.fromOffset(56, 12)
+brand.Size = UDim2.fromOffset(110, 28)
+
+local version = label(sidebar, "v2.0", 11, THEME.Accent, FONT_BOLD)
+version.Position = UDim2.fromOffset(56, 42)
+version.Size = UDim2.fromOffset(110, 14)
+
+local tabList = new("Frame", {
+	Position = UDim2.fromOffset(8, 72),
+	Size = UDim2.new(1, -16, 1, -140),
+	BackgroundTransparency = 1,
+}, sidebar)
+new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
+
+-- Profil Pengguna di Bawah Sidebar
+local profile = new("Frame", {
+	Position = UDim2.new(0, 8, 1, -56),
+	Size = UDim2.new(1, -16, 0, 48),
+	BackgroundTransparency = 1,
+}, sidebar)
+
+local avatar = new("ImageLabel", {
+	Position = UDim2.fromOffset(1, 5),
+	Size = UDim2.fromOffset(38, 38),
+	BackgroundColor3 = THEME.Stroke,
+	BorderSizePixel = 0,
+}, profile)
+round(avatar, 19)
+outline(avatar, THEME.Stroke)
+
+task.spawn(function()
+	local ok, img = pcall(function()
+		return Players:GetUserThumbnailAsync(
+			player.UserId,
+			Enum.ThumbnailType.HeadShot,
+			Enum.ThumbnailSize.Size100x100
+		)
+	end)
+	if ok and avatar and avatar.Parent then
+		avatar.Image = img
+	end
+end)
+
+local welcome = label(profile, "Welcome,\n" .. player.DisplayName, 12, THEME.Text, FONT_BOLD)
+welcome.Position = UDim2.fromOffset(46, 5)
+welcome.Size = UDim2.fromOffset(110, 38)
+welcome.TextTruncate = Enum.TextTruncate.AtEnd
+
+------------------------------------------------------------------
+-- AREA KANAN (Header, Konten, Footer)
+------------------------------------------------------------------
+local right = new("Frame", {
+	Name = "Right",
+	Position = UDim2.fromOffset(10 + SIDEBAR_OPEN + 10, 10),
+	Size = UDim2.new(1, -(10 + SIDEBAR_OPEN + 20), 1, -20),
+	BackgroundTransparency = 1,
+}, main)
+
+local header = new("Frame", {
+	Name = "Header",
+	Size = UDim2.new(1, 0, 0, 52),
+	BackgroundColor3 = THEME.Panel,
+	BorderSizePixel = 0,
+}, right)
+round(header, 14)
+outline(header)
+
+local collapseBtn = new("TextButton", {
+	Position = UDim2.fromOffset(14, 14),
+	Size = UDim2.fromOffset(24, 24),
+	BackgroundTransparency = 1,
+	Text = "☰",
+	TextSize = 18,
+	TextColor3 = THEME.Muted,
+	Font = FONT,
+}, header)
+
+local title = label(header, "Fishing", 20, THEME.Text, FONT_BOLD)
+title.Position = UDim2.fromOffset(48, 0)
+title.Size = UDim2.new(1, -334, 1, 0)
+title.TextTruncate = Enum.TextTruncate.AtEnd
+
+local search = new("TextBox", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -76, 0.5, 0),
+	Size = UDim2.fromOffset(200, 32),
+	BackgroundColor3 = THEME.Bg,
+	PlaceholderText = "Search features...",
+	PlaceholderColor3 = THEME.Muted,
+	Text = "",
+	TextColor3 = THEME.Text,
+	TextSize = 12,
+	Font = FONT,
+	ClearTextOnFocus = false,
+}, header)
+round(search, 10)
+outline(search, Color3.fromRGB(58, 72, 104))
+new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 10) }, search)
+
+local minimizeBtn = new("TextButton", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -42, 0.5, 0),
+	Size = UDim2.fromOffset(26, 26),
+	BackgroundColor3 = THEME.Card,
+	AutoButtonColor = false,
+	Text = "—",
+	TextSize = 13,
+	TextColor3 = THEME.Muted,
+	Font = FONT_BOLD,
+}, header)
+round(minimizeBtn, 7)
+
+local closeBtn = new("TextButton", {
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -12, 0.5, 0),
+	Size = UDim2.fromOffset(26, 26),
+	BackgroundColor3 = THEME.Danger,
+	AutoButtonColor = false,
+	Text = "✕",
+	TextSize = 12,
+	TextColor3 = Color3.new(1, 1, 1),
+	Font = FONT_BOLD,
+}, header)
+round(closeBtn, 7)
+
+local content = new("Frame", {
+	Name = "Content",
+	Position = UDim2.fromOffset(0, 62),
+	Size = UDim2.new(1, 0, 1, -62 - 28),
+	BackgroundColor3 = THEME.Panel,
+	BorderSizePixel = 0,
+	ClipsDescendants = true,
+}, right)
+round(content, 14)
+outline(content)
+
+local gameName = "QuantumBloxHub"
+task.spawn(function()
+	local ok, info = pcall(function()
+		return MarketplaceService:GetProductInfo(game.PlaceId)
+	end)
+	if ok and type(info) == "table" and info.Name then
+		gameName = info.Name
+	end
+end)
+
+local footer = label(right, gameName .. "  |  Status: Active  |  60 FPS", 11, THEME.Muted)
+footer.Position = UDim2.new(0, 0, 1, -24)
+footer.Size = UDim2.new(1, 0, 0, 24)
+footer.TextXAlignment = Enum.TextXAlignment.Center
+
+do
+	local acc, frames = 0, 0
+	table.insert(Conns, RunService.Heartbeat:Connect(function(dt)
+		acc += dt
+		frames += 1
+		if acc >= 0.5 then
+			footer.Text = ("%s  |  Status: Active  |  %d FPS"):format(gameName, math.floor(frames / acc))
+			acc, frames = 0, 0
+		end
+	end))
+end
+
+------------------------------------------------------------------
+-- API: TAB, SECTION & ROW
+------------------------------------------------------------------
+local Hub = {}
+local tabs = {}
+local allSections = {}
+
+local function selectTab(tab)
+	for _, t in ipairs(tabs) do
+		local active = (t == tab)
+		t.page.Visible = active
+		t.button.BackgroundTransparency = active and 0 or 1
+		t.button.TextColor3 = active and THEME.Text or THEME.Muted
+		t.stroke.Enabled = active
+		t.iconStroke.Color = active and THEME.Accent or THEME.Muted
+		t.iconLabel.TextColor3 = active and THEME.Accent or THEME.Muted
+	end
+	title.Text = tab.name
+end
+
+function Hub.AddTab(name, iconBadge)
+	local button = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 40),
+		BackgroundColor3 = THEME.Active,
+		BackgroundTransparency = 1,
+		AutoButtonColor = false,
+		Text = name,
+		TextSize = 13,
+		TextColor3 = THEME.Muted,
+		Font = FONT_BOLD,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = #tabs + 1,
+	}, tabList)
+	round(button, 10)
+	new("UIPadding", { PaddingLeft = UDim.new(0, 40) }, button)
+	local st = outline(button, Color3.fromRGB(74, 108, 176), 1)
+	st.Enabled = false
+
+	local icon = new("Frame", {
+		Position = UDim2.new(0, -30, 0.5, -10),
+		Size = UDim2.fromOffset(20, 20),
+		BackgroundColor3 = THEME.Card,
+		BorderSizePixel = 0,
+	}, button)
+	round(icon, 6)
+	local iconSt = outline(icon, THEME.Muted, 1)
+	local iconLbl = label(icon, iconBadge or string.sub(name, 1, 1), 11, THEME.Muted, FONT_BOLD)
+	iconLbl.Size = UDim2.fromScale(1, 1)
+	iconLbl.TextXAlignment = Enum.TextXAlignment.Center
+
+	local page = new("ScrollingFrame", {
+		Name = name,
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		BorderSizePixel = 0,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = THEME.Stroke,
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		CanvasSize = UDim2.new(),
+		Visible = false,
+	}, content)
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 12),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
+	}, page)
+	new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, page)
+
+	local tab = {
+		name = name,
+		button = button,
+		page = page,
+		stroke = st,
+		iconStroke = iconSt,
+		iconLabel = iconLbl,
+	}
+	table.insert(tabs, tab)
+	table.insert(Conns, button.MouseButton1Click:Connect(function()
+		selectTab(tab)
+	end))
+	if #tabs == 1 then
+		selectTab(tab)
+	end
+	return page
+end
+
+-- height = nil -> AutomaticSize.Y (cocok untuk modul eksternal dinamis)
+function Hub.AddSection(parent, titleText, height, width)
+	local isAuto = (height == nil)
+	local section = new("Frame", {
+		Size = width and UDim2.new(width.X.Scale, width.X.Offset, 0, isAuto and 44 or (height + 44))
+			or UDim2.new(1, 0, 0, isAuto and 44 or (height + 44)),
+		AutomaticSize = isAuto and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+		BackgroundColor3 = THEME.Card,
+		BorderSizePixel = 0,
+		ClipsDescendants = not isAuto,
+	}, parent)
+	round(section, 12)
+	outline(section)
+
+	local head = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 44),
+		BackgroundTransparency = 1,
+	}, section)
+
+	local t = label(head, titleText, 14, THEME.Text, FONT_BOLD)
+	t.Position = UDim2.fromOffset(16, 0)
+	t.Size = UDim2.new(1, -56, 1, 0)
+
+	local toggle = new("TextButton", {
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -12, 0.5, 0),
+		Size = UDim2.fromOffset(24, 24),
+		BackgroundTransparency = 1,
+		Text = "^",
+		TextSize = 14,
+		TextColor3 = THEME.Muted,
+		Font = FONT_BOLD,
+	}, head)
+
+	local divider = new("Frame", {
+		Position = UDim2.fromOffset(0, 43),
+		Size = UDim2.new(1, 0, 0, 1),
+		BackgroundColor3 = THEME.Stroke,
+		BorderSizePixel = 0,
+	}, section)
+
+	local body = new("Frame", {
+		Name = "Body",
+		Position = UDim2.fromOffset(0, 44),
+		Size = isAuto and UDim2.new(1, 0, 0, 0) or UDim2.new(1, 0, 1, -44),
+		AutomaticSize = isAuto and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
+		BackgroundTransparency = 1,
+	}, section)
+
+	local open = true
+	table.insert(Conns, toggle.MouseButton1Click:Connect(function()
+		open = not open
+		toggle.Text = open and "^" or "v"
+		body.Visible = open
+		divider.Visible = open
+		if isAuto then
+			section.AutomaticSize = open and Enum.AutomaticSize.Y or Enum.AutomaticSize.None
+			section.Size = UDim2.new(section.Size.X.Scale, section.Size.X.Offset, 0, 44)
+		else
+			section.Size = UDim2.new(section.Size.X.Scale, section.Size.X.Offset, 0, open and (height + 44) or 44)
+		end
+	end))
+
+	table.insert(allSections, {
+		section = section,
+		body = body,
+		title = titleText,
+	})
+
+	return body
+end
+
+function Hub.AddRow(parent, height)
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, height + 44),
+		BackgroundTransparency = 1,
+	}, parent)
+	new("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		Padding = UDim.new(0, 12),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+	}, row)
+	return row
+end
+
+------------------------------------------------------------------
+-- LOADER MODUL EKSTERNAL
+------------------------------------------------------------------
+local activeFishingCleanup = nil
+
+local function LoadModuleIntoContainer(relPath, targetContainer, isFishing)
+	for _, child in ipairs(targetContainer:GetChildren()) do
+		child:Destroy()
+	end
+
+	new("UIPadding", {
+		PaddingTop = UDim.new(0, 10),
+		PaddingBottom = UDim.new(0, 12),
+		PaddingLeft = UDim.new(0, 12),
+		PaddingRight = UDim.new(0, 12),
+	}, targetContainer)
+
+	local statusLbl = label(targetContainer, "Memuat " .. relPath .. "...", 12, THEME.Accent, FONT_BOLD)
+	statusLbl.Size = UDim2.new(1, 0, 0, 28)
+
+	task.spawn(function()
+		local url = BASE_URL .. relPath .. "?t=" .. tostring(os.time())
+		local ok, code = pcall(function()
+			return game:HttpGet(url)
+		end)
+		if not ok or type(code) ~= "string" or #code == 0 then
+			statusLbl.Text = "Gagal mengunduh: " .. relPath
+			statusLbl.TextColor3 = THEME.Danger
+			return
+		end
+
+		local fn, err = loadstring(code, "@" .. relPath)
+		if not fn then
+			statusLbl.Text = "Syntax error: " .. tostring(err)
+			statusLbl.TextColor3 = THEME.Danger
+			return
+		end
+
+		local okMod, mod = pcall(fn)
+		if okMod and type(mod) == "table" and type(mod.Mount) == "function" then
+			statusLbl:Destroy()
+			local cleanupFn = mod.Mount(targetContainer, THEME, gui)
+			if type(cleanupFn) == "function" then
+				table.insert(ModuleCleanups, cleanupFn)
+				if isFishing then
+					activeFishingCleanup = cleanupFn
+				end
+			end
+		else
+			statusLbl.Text = "Modul dimuat (format lama)."
+			statusLbl.TextColor3 = THEME.Muted
+		end
+	end)
+end
+
+------------------------------------------------------------------
+-- PEMBUATAN TAB & PENEMPATAN FITUR
+------------------------------------------------------------------
+local PageFishing = Hub.AddTab("Fishing", "F")
+local PageBFG = Hub.AddTab("Auto BFG", "B")
+local PageSystem = Hub.AddTab("System", "S")
+
+-- 1. TAB FISHING (Memuat modules/AutoFishing.lua)
+local fishingBody = Hub.AddSection(PageFishing, "Auto Fishing", nil)
+LoadModuleIntoContainer("modules/AutoFishing.lua", fishingBody, true)
+
+-- 2. TAB AUTO BFG (Slot Modul Siap Pakai)
+local bfgBody = Hub.AddSection(PageBFG, "Auto BFG Module", 124)
+new("UIPadding", {
+	PaddingTop = UDim.new(0, 12),
+	PaddingBottom = UDim.new(0, 12),
+	PaddingLeft = UDim.new(0, 16),
+	PaddingRight = UDim.new(0, 16),
+}, bfgBody)
+
+local bfgBadge = new("TextLabel", {
+	Size = UDim2.fromOffset(105, 22),
+	BackgroundColor3 = THEME.AccentDark,
+	Text = "SLOT READY",
+	TextColor3 = THEME.Accent,
+	Font = FONT_BOLD,
+	TextSize = 10,
+}, bfgBody)
+round(bfgBadge, 6)
+
+local bfgDesc = label(
+	bfgBody,
+	"Slot modul siap digunakan. Tambahkan file modules/AutoBFG.lua di repository untuk mengaktifkan fitur ini.",
+	12,
+	THEME.Muted,
+	FONT
+)
+bfgDesc.Position = UDim2.fromOffset(0, 30)
+bfgDesc.Size = UDim2.new(1, 0, 0, 36)
+bfgDesc.TextWrapped = true
+bfgDesc.TextYAlignment = Enum.TextYAlignment.Top
+
+local loadBfgBtn = new("TextButton", {
+	Position = UDim2.fromOffset(0, 72),
+	Size = UDim2.fromOffset(165, 30),
+	BackgroundColor3 = THEME.Active,
+	AutoButtonColor = false,
+	Text = "Muat modules/AutoBFG.lua",
+	TextColor3 = THEME.Text,
+	Font = FONT_BOLD,
+	TextSize = 11,
+}, bfgBody)
+round(loadBfgBtn, 8)
+outline(loadBfgBtn, THEME.Accent)
+
+table.insert(Conns, loadBfgBtn.MouseButton1Click:Connect(function()
+	bfgBody.Parent.AutomaticSize = Enum.AutomaticSize.Y
+	bfgBody.AutomaticSize = Enum.AutomaticSize.Y
+	bfgBody.Size = UDim2.new(1, 0, 0, 0)
+	LoadModuleIntoContainer("modules/AutoBFG.lua", bfgBody, false)
+end))
+
+-- 3. TAB SYSTEM (Info Hub, Tips Kontrol, & Aksi Cepat)
+local sysInfoBody = Hub.AddSection(PageSystem, "QUANTUMBLOXHUB v2.0 — Informasi Sistem", 112)
+new("UIPadding", {
+	PaddingTop = UDim.new(0, 12),
+	PaddingBottom = UDim.new(0, 12),
+	PaddingLeft = UDim.new(0, 16),
+	PaddingRight = UDim.new(0, 16),
+}, sysInfoBody)
+
+local sysDetails = label(
+	sysInfoBody,
+	"Author    : Raihannn02\nPlatform  : Android & PC Luau\nStatus     : Connected & Active\nRepo       : Raihannn02/QUANTUMBLOXHUB",
+	12,
+	THEME.Text,
+	FONT
+)
+sysDetails.Size = UDim2.fromScale(1, 1)
+sysDetails.TextYAlignment = Enum.TextYAlignment.Top
+
+local sysRow = Hub.AddRow(PageSystem, 110)
+
+local tipsBody = Hub.AddSection(sysRow, "Panduan Kontrol", 110, UDim2.new(0.5, -6, 0, 0))
+new("UIPadding", {
+	PaddingTop = UDim.new(0, 10),
+	PaddingBottom = UDim.new(0, 10),
+	PaddingLeft = UDim.new(0, 14),
+	PaddingRight = UDim.new(0, 14),
+}, tipsBody)
+local tipsLbl = label(
+	tipsBody,
+	"• Tekan [—] untuk mengecilkan Hub menjadi tombol melayang.\n• Tekan [☰] untuk melipat sidebar.\n• Tekan [RightShift] di PC untuk buka/tutup cepat.",
+	11,
+	THEME.Muted,
+	FONT
+)
+tipsLbl.Size = UDim2.fromScale(1, 1)
+tipsLbl.TextWrapped = true
+tipsLbl.TextYAlignment = Enum.TextYAlignment.Top
+
+local actionBody = Hub.AddSection(sysRow, "Aksi Cepat", 110, UDim2.new(0.5, -6, 0, 0))
+new("UIPadding", {
+	PaddingTop = UDim.new(0, 12),
+	PaddingBottom = UDim.new(0, 12),
+	PaddingLeft = UDim.new(0, 14),
+	PaddingRight = UDim.new(0, 14),
+}, actionBody)
+
+local reloadFishBtn = new("TextButton", {
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundColor3 = THEME.Active,
+	AutoButtonColor = false,
+	Text = "Reload Auto Fishing",
+	TextColor3 = THEME.Accent,
+	Font = FONT_BOLD,
+	TextSize = 12,
+}, actionBody)
+round(reloadFishBtn, 8)
+outline(reloadFishBtn, THEME.Accent)
+
+local unloadBtn = new("TextButton", {
+	Position = UDim2.fromOffset(0, 44),
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundColor3 = THEME.Danger,
+	AutoButtonColor = false,
+	Text = "Tutup & Unload Hub",
+	TextColor3 = Color3.new(1, 1, 1),
+	Font = FONT_BOLD,
+	TextSize = 12,
+}, actionBody)
+round(unloadBtn, 8)
+
+table.insert(Conns, reloadFishBtn.MouseButton1Click:Connect(function()
+	if type(activeFishingCleanup) == "function" then
+		pcall(activeFishingCleanup)
+		activeFishingCleanup = nil
+	end
+	LoadModuleIntoContainer("modules/AutoFishing.lua", fishingBody, true)
+	selectTab(tabs[1])
+end))
+
+------------------------------------------------------------------
+-- FITUR PENCARIAN (SEARCH BAR)
+------------------------------------------------------------------
+table.insert(Conns, search:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = string.lower(search.Text)
+	for _, item in ipairs(allSections) do
+		if q == "" then
+			item.section.Visible = true
+		else
+			local match = string.find(string.lower(item.title), q, 1, true) ~= nil
+			if not match then
+				for _, desc in ipairs(item.body:GetDescendants()) do
+					if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Text then
+						if string.find(string.lower(desc.Text), q, 1, true) then
+							match = true
+							break
+						end
+					end
+				end
+			end
+			item.section.Visible = match
+		end
+	end
+end))
+
+------------------------------------------------------------------
+-- KONTROL WINDOW: Collapse Sidebar, Minimize/Pill, Close, Drag
+------------------------------------------------------------------
+local collapsed = false
+table.insert(Conns, collapseBtn.MouseButton1Click:Connect(function()
+	collapsed = not collapsed
+	local w = collapsed and SIDEBAR_CLOSED or SIDEBAR_OPEN
+	local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+	TweenService:Create(sidebar, info, { Size = UDim2.new(0, w, 1, -20) }):Play()
+	TweenService:Create(right, info, {
+		Position = UDim2.fromOffset(10 + w + 10, 10),
+		Size = UDim2.new(1, -(10 + w + 20), 1, -20),
+	}):Play()
+end))
+
+local function setMinimized(minimized)
+	main.Visible = not minimized
+	pillBtn.Visible = minimized
+end
+
+table.insert(Conns, minimizeBtn.MouseButton1Click:Connect(function()
+	setMinimized(true)
+end))
+
+table.insert(Conns, pillBtn.MouseButton1Click:Connect(function()
+	setMinimized(false)
+end))
+
+table.insert(Conns, UIS.InputBegan:Connect(function(input, processed)
+	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
+		setMinimized(main.Visible)
+	end
+end))
+
+local function DestroyHub()
+	for _, fn in ipairs(ModuleCleanups) do
+		pcall(fn)
+	end
+	for _, c in ipairs(Conns) do
+		pcall(function()
+			c:Disconnect()
+		end)
+	end
+	gui:Destroy()
+end
+
+table.insert(Conns, closeBtn.MouseButton1Click:Connect(DestroyHub))
+table.insert(Conns, unloadBtn.MouseButton1Click:Connect(DestroyHub))
+
 local function MakeDraggable(handle, target)
-	local dragging, dStart, pStart = false, nil, nil
-	table.insert(Conns, handle.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging, dStart, pStart = true, i.Position, target.Position
+	local dragging, dragStart, startPos = false, nil, nil
+	table.insert(Conns, handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
 		end
 	end))
-	table.insert(Conns, UIS.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
-			local d = i.Position - dStart
-			target.Position = UDim2.new(pStart.X.Scale, pStart.X.Offset + d.X, pStart.Y.Scale, pStart.Y.Offset + d.Y)
+	table.insert(Conns, UIS.InputChanged:Connect(function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			local d = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + d.X,
+				startPos.Y.Scale, startPos.Y.Offset + d.Y
+			)
 		end
 	end))
-	table.insert(Conns, UIS.InputEnded:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+	table.insert(Conns, UIS.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
 			dragging = false
 		end
 	end))
 end
 
-MakeDraggable(Header, Main)
-MakeDraggable(PillBtn, PillBtn)
+MakeDraggable(header, main)
+MakeDraggable(pillBtn, pillBtn)
 
--- Minimize / Restore Logic
-table.insert(Conns, MinBtn.MouseButton1Click:Connect(function()
-	Main.Visible = false
-	PillBtn.Visible = true
-end))
-
-table.insert(Conns, PillBtn.MouseButton1Click:Connect(function()
-	PillBtn.Visible = false
-	Main.Visible = true
-end))
-
--- 3. Sidebar Navigation
-local Sidebar = Instance.new("Frame", Main)
-Sidebar.Size = UDim2.new(0, 108, 1, -48)
-Sidebar.Position = UDim2.fromOffset(8, 43)
-Sidebar.BackgroundColor3 = Theme.Surface
-Sidebar.BorderSizePixel = 0
-Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 8)
-local SideStroke = Instance.new("UIStroke", Sidebar)
-SideStroke.Color = Theme.Border
-
-local ContentArea = Instance.new("Frame", Main)
-ContentArea.Size = UDim2.new(1, -130, 1, -48)
-ContentArea.Position = UDim2.fromOffset(122, 43)
-ContentArea.BackgroundColor3 = Theme.Surface
-ContentArea.BorderSizePixel = 0
-Instance.new("UICorner", ContentArea).CornerRadius = UDim.new(0, 8)
-local ContentStroke = Instance.new("UIStroke", ContentArea)
-ContentStroke.Color = Theme.Border
-
-local Tabs = {}
-local function SelectTab(name)
-	for tName, tObj in pairs(Tabs) do
-		local active = (tName == name)
-		tObj.Page.Visible = active
-		tObj.Indicator.Visible = active
-		TweenService:Create(tObj.Btn, TweenInfo.new(0.18), {
-			BackgroundColor3 = active and Theme.SurfaceHover or Theme.Surface,
-			TextColor3 = active and Theme.Text or Theme.SubText
-		}):Play()
-	end
-end
-
-local function CreateTab(name, orderIdx)
-	local btn = Instance.new("TextButton", Sidebar)
-	btn.Size = UDim2.new(1, -12, 0, 32)
-	btn.Position = UDim2.fromOffset(6, 8 + (orderIdx * 38))
-	btn.BackgroundColor3 = Theme.Surface
-	btn.Text = "   " .. name
-	btn.TextColor3 = Theme.SubText
-	btn.Font = Enum.Font.GothamSemibold
-	btn.TextSize = 11
-	btn.TextXAlignment = Enum.TextXAlignment.Left
-	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-
-	local indicator = Instance.new("Frame", btn)
-	indicator.Size = UDim2.new(0, 3, 0, 18)
-	indicator.Position = UDim2.fromOffset(2, 7)
-	indicator.BackgroundColor3 = Theme.Accent
-	indicator.Visible = false
-	Instance.new("UICorner", indicator).CornerRadius = UDim.new(1, 0)
-
-	local page = Instance.new("ScrollingFrame", ContentArea)
-	page.Size = UDim2.new(1, -8, 1, -8)
-	page.Position = UDim2.fromOffset(4, 4)
-	page.BackgroundTransparency = 1
-	page.BorderSizePixel = 0
-	page.ScrollBarThickness = 3
-	page.ScrollBarImageColor3 = Theme.Border
-	page.CanvasSize = UDim2.new(0, 0, 0, 0)
-	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	page.Visible = false
-
-	Tabs[name] = { Btn = btn, Page = page, Indicator = indicator }
-	table.insert(Conns, btn.MouseButton1Click:Connect(function()
-		SelectTab(name)
-	end))
-	return page
-end
-
-local PageFishing = CreateTab("Fishing", 0)
-local PageBFG     = CreateTab("Auto BFG", 1)
-local PageSystem  = CreateTab("System", 2)
-
--- Helper Loader Modul Eksternal
-local function LoadModuleIntoPage(relPath, targetPage)
-	local statusLbl = Instance.new("TextLabel", targetPage)
-	statusLbl.Size = UDim2.new(1, -12, 0, 30)
-	statusLbl.Position = UDim2.fromOffset(6, 6)
-	statusLbl.BackgroundTransparency = 1
-	statusLbl.Text = "Memuat " .. relPath .. "..."
-	statusLbl.TextColor3 = Theme.Accent
-	statusLbl.Font = Enum.Font.GothamSemibold
-	statusLbl.TextSize = 11
-
-	task.spawn(function()
-		local url = BASE_URL .. relPath .. "?t=" .. tostring(os.time())
-		local ok, code = pcall(function() return game:HttpGet(url) end)
-		if not ok or type(code) ~= "string" or #code == 0 then
-			statusLbl.Text = "Gagal mengunduh: " .. relPath
-			statusLbl.TextColor3 = Theme.Danger
-			return
-		end
-		local fn, err = loadstring(code, "@" .. relPath)
-		if not fn then
-			statusLbl.Text = "Syntax error: " .. tostring(err)
-			statusLbl.TextColor3 = Theme.Danger
-			return
-		end
-		local okMod, mod = pcall(fn)
-		if okMod and type(mod) == "table" and type(mod.Mount) == "function" then
-			statusLbl:Destroy()
-			local cleanupFn = mod.Mount(targetPage, Theme, ScreenGui)
-			if type(cleanupFn) == "function" then
-				table.insert(ModuleCleanups, cleanupFn)
-			end
-		else
-			statusLbl.Text = "Modul dimuat (format lama)."
-		end
-	end)
-end
-
--- Muat Auto Fishing langsung ke dalam Tab Fishing
-LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing)
-
--- Isi Tab Auto BFG
-local bfgCard = Instance.new("Frame", PageBFG)
-bfgCard.Size = UDim2.new(1, -12, 0, 90)
-bfgCard.Position = UDim2.fromOffset(6, 6)
-bfgCard.BackgroundColor3 = Theme.Bg
-Instance.new("UICorner", bfgCard).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", bfgCard).Color = Theme.Border
-
-local bfgTitle = Instance.new("TextLabel", bfgCard)
-bfgTitle.Size = UDim2.new(1, -20, 0, 24)
-bfgTitle.Position = UDim2.fromOffset(10, 8)
-bfgTitle.BackgroundTransparency = 1
-bfgTitle.Text = "Auto BFG Module"
-bfgTitle.TextColor3 = Theme.Text
-bfgTitle.Font = Enum.Font.GothamBold
-bfgTitle.TextSize = 12
-bfgTitle.TextXAlignment = Enum.TextXAlignment.Left
-
-local bfgDesc = Instance.new("TextLabel", bfgCard)
-bfgDesc.Size = UDim2.new(1, -20, 0, 44)
-bfgDesc.Position = UDim2.fromOffset(10, 34)
-bfgDesc.BackgroundTransparency = 1
-bfgDesc.Text = "Slot modul siap digunakan. Tambahkan file modules/AutoBFG.lua di repository untuk mengaktifkan fitur ini."
-bfgDesc.TextColor3 = Theme.SubText
-bfgDesc.Font = Enum.Font.Gotham
-bfgDesc.TextSize = 11
-bfgDesc.TextWrapped = true
-bfgDesc.TextXAlignment = Enum.TextXAlignment.Left
-
--- Isi Tab System
-local sysCard = Instance.new("Frame", PageSystem)
-sysCard.Size = UDim2.new(1, -12, 0, 120)
-sysCard.Position = UDim2.fromOffset(6, 6)
-sysCard.BackgroundColor3 = Theme.Bg
-Instance.new("UICorner", sysCard).CornerRadius = UDim.new(0, 8)
-Instance.new("UIStroke", sysCard).Color = Theme.Border
-
-local sysText = Instance.new("TextLabel", sysCard)
-sysText.Size = UDim2.new(1, -20, 1, -16)
-sysText.Position = UDim2.fromOffset(10, 8)
-sysText.BackgroundTransparency = 1
-sysText.Text = "QUANTUMBLOXHUB v2.0\nAuthor: Raihannn02\nPlatform: Android Luau\nStatus: Connected & Active\n\nTips: Tekan tombol [—] di pojok kanan atas untuk mengecilkan Hub menjadi tombol melayang."
-sysText.TextColor3 = Theme.SubText
-sysText.Font = Enum.Font.Gotham
-sysText.TextSize = 11
-sysText.TextWrapped = true
-sysText.TextXAlignment = Enum.TextXAlignment.Left
-sysText.TextYAlignment = Enum.TextYAlignment.Top
-
-SelectTab("Fishing")
-
--- Cleanup Total saat Tombol X ditekan
-table.insert(Conns, CloseBtn.MouseButton1Click:Connect(function()
-	for _, fn in ipairs(ModuleCleanups) do pcall(fn) end
-	for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
-	ScreenGui:Destroy()
-end))
+return Hub
