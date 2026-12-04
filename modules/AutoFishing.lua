@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v7.0 (Crash-Free & Full Engine Fix)
+-- QUANTUMBLOXHUB Module: Auto Fishing v7.1 (Capability-Safe & Full Engine Fix)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -44,155 +44,146 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	-- ========================================================================
-	-- 1. CRASH-FREE INPUT ENGINE (Virtual Touch ID + Signal + Tool Direct)
-	--    Tanpa hookmetamethod & tanpa menggerakkan kursor mouse fisik
+	-- 1. CAPABILITY-SAFE INPUT & TOOL ENGINE
 	-- ========================================================================
 	local vim = nil
 	pcall(function() vim = game:GetService("VirtualInputManager") end)
 
 	local hasFireSignal = (type(firesignal) == "function")
 	local hasGetConns = (type(getconnections) == "function")
-	local capturedInputObj = nil
-
-	-- Tangkap InputObject asli dari Roblox saat pengguna menyentuh layar / tombol Start
-	table.insert(Conns, UIS.InputBegan:Connect(function(inputObj)
-		if inputObj and typeof(inputObj) == "Instance" then
-			capturedInputObj = inputObj
-		end
-	end))
 
 	local function GetGuiInset()
 		local ok, inset = pcall(function() return GuiService:GetGuiInset() end)
 		return ok and inset or Vector2.new(0, 0)
 	end
 
-	local function GetEquippedRod()
-		local char = LocalPlayer and LocalPlayer.Character
-		if not char then return nil end
-		local tool = char:FindFirstChildOfClass("Tool")
-		if tool then return tool end
+	local function GetPlayerGui()
+		if not LocalPlayer then return nil end
+		local ok, pg = pcall(function() return LocalPlayer:FindFirstChild("PlayerGui") end)
+		return ok and pg or nil
+	end
 
-		local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
-		if bp then
-			for _, item in ipairs(bp:GetChildren()) do
-				if item:IsA("Tool") then
-					local nm = string.lower(item.Name)
-					if string.find(nm, "rod", 1, true) or string.find(nm, "fish", 1, true) or string.find(nm, "pancing", 1, true) then
-						local hum = char:FindFirstChildOfClass("Humanoid")
-						if hum then
-							pcall(function() hum:EquipTool(item) end)
-							return item
+	local function IsSafePlayerGuiObj(obj)
+		if not obj then return false end
+		local pg = GetPlayerGui()
+		if not pg then return false end
+		local ok, isDesc = pcall(function() return obj:IsDescendantOf(pg) end)
+		return ok and isDesc
+	end
+
+	local function GetEquippedRod()
+		local ok, rod = pcall(function()
+			local char = LocalPlayer and LocalPlayer.Character
+			if not char then return nil end
+			local tool = char:FindFirstChildOfClass("Tool")
+			if tool then return tool end
+
+			local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+			if bp then
+				for _, item in ipairs(bp:GetChildren()) do
+					if item:IsA("Tool") then
+						local nm = string.lower(item.Name)
+						if string.find(nm, "rod", 1, true) or string.find(nm, "fish", 1, true) or string.find(nm, "pancing", 1, true) then
+							local hum = char:FindFirstChildOfClass("Humanoid")
+							if hum then
+								hum:EquipTool(item)
+								return item
+							end
 						end
 					end
 				end
 			end
-		end
-		return nil
+			return nil
+		end)
+		return ok and rod or nil
 	end
 
 	local function FaceCharacterToSpot()
-		local cam = workspace.CurrentCamera
-		local char = LocalPlayer and LocalPlayer.Character
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not (cam and hrp) then return end
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			local char = LocalPlayer and LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if not (cam and hrp) then return end
 
-		local vp = cam.ViewportSize
-		local ray = cam:ViewportPointToRay(Config.SpotX * vp.X, Config.SpotY * vp.Y)
-		local params = RaycastParams.new()
-		params.FilterType = Enum.RaycastFilterType.Exclude
-		params.FilterDescendantsInstances = { char }
+			local vp = cam.ViewportSize
+			local ray = cam:ViewportPointToRay(Config.SpotX * vp.X, Config.SpotY * vp.Y)
+			local params = RaycastParams.new()
+			params.FilterType = Enum.RaycastFilterType.Exclude
+			params.FilterDescendantsInstances = { char }
 
-		local res = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
-		local targetPos = res and res.Position or (ray.Origin + ray.Direction * 35)
-		local lookAt = Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z)
-		if (lookAt - hrp.Position).Magnitude > 0.5 then
-			pcall(function()
+			local res = workspace:Raycast(ray.Origin, ray.Direction * 400, params)
+			local targetPos = res and res.Position or (ray.Origin + ray.Direction * 35)
+			local lookAt = Vector3.new(targetPos.X, hrp.Position.Y, targetPos.Z)
+			if (lookAt - hrp.Position).Magnitude > 0.5 then
 				hrp.CFrame = CFrame.lookAt(hrp.Position, lookAt)
-			end)
-		end
+			end
+		end)
 	end
 
-	local function SafeFireSignal(sig, ...)
-		if not sig then return end
-		local args = { ... }
-		if hasFireSignal then
-			pcall(function() firesignal(sig, unpack(args)) end)
-		elseif hasGetConns then
-			pcall(function()
-				for _, conn in ipairs(getconnections(sig)) do
-					if conn.Enabled then
-						if conn.Function then
-							pcall(conn.Function, unpack(args))
-						elseif conn.Fire then
-							pcall(function() conn:Fire(unpack(args)) end)
+	-- Hanya menembak koneksi milik LocalScript di PlayerGui (bebas error Plugin capability)
+	local function FireGuiButtonSafe(btn, isHeld)
+		if not IsSafePlayerGuiObj(btn) then return end
+		pcall(function()
+			if not btn:IsA("GuiButton") then return end
+			local pos = btn.AbsolutePosition + (btn.AbsoluteSize * 0.5)
+			local sigs = isHeld
+				and { btn.MouseButton1Down }
+				or { btn.MouseButton1Up, btn.MouseButton1Click, btn.Activated }
+
+			for _, sig in ipairs(sigs) do
+				if hasGetConns then
+					for _, conn in ipairs(getconnections(sig)) do
+						if conn.Enabled and conn.Function then
+							task.spawn(conn.Function, pos.X, pos.Y)
 						end
 					end
+				elseif hasFireSignal then
+					pcall(firesignal, sig)
 				end
-			end)
-		end
-	end
-
-	-- Kirim Virtual Touch ID #99 (Menghasilkan InputObject asli Roblox tanpa menggeser kursor mouse)
-	local function SendVirtualTouch(normX, normY, isDown)
-		if not vim then return false end
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local inset = GetGuiInset()
-		local px = (normX * vp.X) + inset.X
-		local py = (normY * vp.Y) + inset.Y
-		local touchState = isDown and 0 or 2 -- 0 = Begin, 2 = End
-		local ok = pcall(function()
-			vim:SendTouchEvent(99, touchState, px, py)
+			end
 		end)
-		return ok
 	end
 
-	-- Eksekusi Hold / Release gabungan (GuiButton Signals + Virtual Touch + Tool Activate)
+	-- Kirim Virtual Touch + Mouse Event dengan kompensasi GuiInset
+	local function SendEnginePress(normX, normY, isDown)
+		if not vim then return end
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			local inset = GetGuiInset()
+			local px = (normX * vp.X) + inset.X
+			local py = (normY * vp.Y) + inset.Y
+			vim:SendTouchEvent(99, isDown and 0 or 2, px, py)
+			vim:SendMouseButtonEvent(px, py, 0, isDown, game, 1)
+		end)
+	end
+
 	local function SetAutoHold(targetBtn, isHeld, fallbackNormX, fallbackNormY)
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-		local nx = fallbackNormX or Config.SpotX
-		local ny = fallbackNormY or Config.SpotY
+		pcall(function()
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			local nx = fallbackNormX or Config.SpotX
+			local ny = fallbackNormY or Config.SpotY
 
-		if targetBtn and targetBtn:IsA("GuiObject") and targetBtn.Parent then
-			local absPos = targetBtn.AbsolutePosition
-			local absSize = targetBtn.AbsoluteSize
-			nx = math.clamp((absPos.X + absSize.X * 0.5) / math.max(vp.X, 1), 0.02, 0.98)
-			ny = math.clamp((absPos.Y + absSize.Y * 0.5) / math.max(vp.Y, 1), 0.02, 0.98)
-
-			if targetBtn:IsA("GuiButton") then
-				if isHeld then
-					SafeFireSignal(targetBtn.MouseButton1Down, absPos.X + absSize.X * 0.5, absPos.Y + absSize.Y * 0.5)
-				else
-					SafeFireSignal(targetBtn.MouseButton1Up, absPos.X + absSize.X * 0.5, absPos.Y + absSize.Y * 0.5)
-					SafeFireSignal(targetBtn.MouseButton1Click)
-					SafeFireSignal(targetBtn.Activated)
-				end
+			if IsSafePlayerGuiObj(targetBtn) and targetBtn:IsA("GuiObject") then
+				local absPos = targetBtn.AbsolutePosition
+				local absSize = targetBtn.AbsoluteSize
+				nx = math.clamp((absPos.X + absSize.X * 0.5) / math.max(vp.X, 1), 0.02, 0.98)
+				ny = math.clamp((absPos.Y + absSize.Y * 0.5) / math.max(vp.Y, 1), 0.02, 0.98)
+				FireGuiButtonSafe(targetBtn, isHeld)
 			end
 
-			if capturedInputObj then
-				if isHeld then
-					SafeFireSignal(targetBtn.InputBegan, capturedInputObj)
-				else
-					SafeFireSignal(targetBtn.InputEnded, capturedInputObj)
-				end
-			end
-		end
+			SendEnginePress(nx, ny, isHeld)
 
-		-- Trigger Virtual Touch (Membangkitkan UIS.InputBegan / TouchStarted asli tanpa gerakkan mouse)
-		SendVirtualTouch(nx, ny, isHeld)
-
-		-- Trigger langsung pada Tool joran
-		local rod = GetEquippedRod()
-		if rod then
-			pcall(function()
+			local rod = GetEquippedRod()
+			if rod then
 				if isHeld then rod:Activate() else rod:Deactivate() end
-			end)
-		end
+			end
+		end)
 	end
 
 	-- ========================================================================
-	-- 2. REAL UI & WORLD DETECTOR (Cast Btn, Reel In, Cast Meter, Minigame)
+	-- 2. SAFE PLAYERGUI DETECTOR (Cast Btn, Reel In, Cast Meter, Minigame)
 	-- ========================================================================
 	local CacheUI = {
 		CastBtn = nil,
@@ -203,73 +194,80 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	local function IsOurHubUI(obj)
-		return rootGui and (obj == rootGui or obj:IsDescendantOf(rootGui))
+		if not (rootGui and obj) then return false end
+		local ok, res = pcall(function() return obj == rootGui or obj:IsDescendantOf(rootGui) end)
+		return ok and res
 	end
 
 	local function IsVisibleTree(obj)
-		local cur = obj
-		while cur and cur ~= game do
-			if cur:IsA("GuiObject") and not cur.Visible then
-				return false
-			elseif cur:IsA("LayerCollector") and not cur.Enabled then
-				return false
+		local ok, vis = pcall(function()
+			local cur = obj
+			while cur and cur ~= game do
+				if cur:IsA("GuiObject") and not cur.Visible then
+					return false
+				elseif cur:IsA("LayerCollector") and not cur.Enabled then
+					return false
+				end
+				cur = cur.Parent
 			end
-			cur = cur.Parent
-		end
-		return true
+			return true
+		end)
+		return ok and vis
 	end
 
 	local function ScanActionButtons()
-		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		local pg = GetPlayerGui()
 		if not pg then return nil, nil end
 
 		local castBtn, reelBtn = nil, nil
-		for _, desc in ipairs(pg:GetDescendants()) do
-			if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
-				local txt = string.lower(desc.Text or "")
-				if txt == "cast" then
-					castBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
-				elseif string.find(txt, "reel", 1, true) then
-					reelBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+		pcall(function()
+			for _, desc in ipairs(pg:GetDescendants()) do
+				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
+					local txt = string.lower(desc.Text or "")
+					if txt == "cast" then
+						castBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+					elseif string.find(txt, "reel", 1, true) then
+						reelBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+					end
 				end
 			end
-		end
+		end)
 		CacheUI.CastBtn = castBtn
 		CacheUI.ReelBtn = reelBtn
 		return castBtn, reelBtn
 	end
 
-	-- Membaca Meter Vertikal Perfect Cast (Mendukung bar memanjang MAUPUN indikator bergerak)
 	local function ReadCastMeterReal()
 		local function parseMeterContainer(bg)
-			if not (bg and bg:IsA("GuiObject") and bg.Parent and not IsOurHubUI(bg) and IsVisibleTree(bg)) then
-				return nil
-			end
-			local bgW, bgH = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
-			if bgW < 4 or bgW > 48 or bgH < 45 or bgH > 260 then return nil end
+			local ok, ratio = pcall(function()
+				if not (bg and bg:IsA("GuiObject") and bg.Parent and not IsOurHubUI(bg) and IsVisibleTree(bg)) then
+					return nil
+				end
+				local bgW, bgH = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
+				if bgW < 4 or bgW > 48 or bgH < 45 or bgH > 260 then return nil end
 
-			local bestRatio = nil
-			for _, ch in ipairs(bg:GetDescendants()) do
-				if ch:IsA("GuiObject") and ch.Visible and ch ~= bg then
-					local cw, chH = ch.AbsoluteSize.X, ch.AbsoluteSize.Y
-					if cw >= bgW * 0.40 and cw <= bgW + 4 then
-						-- Tipe A: Bar pengisi vertikal yang memanjang dari bawah ke atas
-						if chH >= 3 and chH < bgH * 0.97 then
-							local isTopGreenZone = (ch.AbsolutePosition.Y <= bg.AbsolutePosition.Y + 4) and (chH < bgH * 0.30)
-							if not isTopGreenZone then
-								local r = math.clamp(chH / bgH, 0, 1)
+				local bestRatio = nil
+				for _, ch in ipairs(bg:GetDescendants()) do
+					if ch:IsA("GuiObject") and ch.Visible and ch ~= bg then
+						local cw, chH = ch.AbsoluteSize.X, ch.AbsoluteSize.Y
+						if cw >= bgW * 0.40 and cw <= bgW + 4 then
+							if chH >= 3 and chH < bgH * 0.97 then
+								local isTopGreenZone = (ch.AbsolutePosition.Y <= bg.AbsolutePosition.Y + 4) and (chH < bgH * 0.30)
+								if not isTopGreenZone then
+									local r = math.clamp(chH / bgH, 0, 1)
+									if not bestRatio or r > bestRatio then bestRatio = r end
+								end
+							elseif chH >= 1 and chH <= 12 then
+								local relY = (ch.AbsolutePosition.Y + chH * 0.5) - bg.AbsolutePosition.Y
+								local r = math.clamp(1 - (relY / bgH), 0, 1)
 								if not bestRatio or r > bestRatio then bestRatio = r end
 							end
-						-- Tipe B: Garis/kursor horizontal tipis yang bergerak naik-turun di dalam meter
-						elseif chH >= 1 and chH <= 12 then
-							local relY = (ch.AbsolutePosition.Y + chH * 0.5) - bg.AbsolutePosition.Y
-							local r = math.clamp(1 - (relY / bgH), 0, 1)
-							if not bestRatio or r > bestRatio then bestRatio = r end
 						end
 					end
 				end
-			end
-			return bestRatio
+				return bestRatio
+			end)
+			return ok and ratio or nil
 		end
 
 		if CacheUI.MeterBg then
@@ -277,113 +275,121 @@ function Module.Mount(container, Theme, rootGui)
 			if r ~= nil then return true, r end
 		end
 
-		local roots = {}
-		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-		if pg then table.insert(roots, pg) end
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
-
-		for _, root in ipairs(roots) do
-			for _, obj in ipairs(root:GetDescendants()) do
-				if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X >= 5 and obj.AbsoluteSize.X <= 45 and obj.AbsoluteSize.Y >= 50 and obj.AbsoluteSize.Y <= 250 then
-					local r = parseMeterContainer(obj)
-					if r ~= nil then
-						CacheUI.MeterBg = obj
-						return true, r
+		local pg = GetPlayerGui()
+		if pg then
+			local foundObj, foundRatio = nil, nil
+			pcall(function()
+				for _, obj in ipairs(pg:GetDescendants()) do
+					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj.Visible and obj.AbsoluteSize.X >= 5 and obj.AbsoluteSize.X <= 45 and obj.AbsoluteSize.Y >= 50 and obj.AbsoluteSize.Y <= 250 then
+						local r = parseMeterContainer(obj)
+						if r ~= nil then
+							foundObj = obj
+							foundRatio = r
+							break
+						end
 					end
 				end
+			end)
+			if foundObj and foundRatio ~= nil then
+				CacheUI.MeterBg = foundObj
+				return true, foundRatio
 			end
 		end
 		return false, 0
 	end
 
 	local function CheckPerfectTextReal()
-		local roots = {}
-		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-		if pg then table.insert(roots, pg) end
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
-
-		for _, root in ipairs(roots) do
-			for _, desc in ipairs(root:GetDescendants()) do
+		local pg = GetPlayerGui()
+		if not pg then return false end
+		local ok, found = pcall(function()
+			for _, desc in ipairs(pg:GetDescendants()) do
 				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
 					if string.find(string.upper(desc.Text or ""), "PERFECT", 1, true) then
 						return true
 					end
 				end
 			end
-		end
-		return false
+			return false
+		end)
+		return ok and found
 	end
 
-	-- Pindai Bar Minigame ("Click & Hold Anywhere!")
 	local function ScanMinigameReal()
-		local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+		local pg = GetPlayerGui()
 		if not pg then return false, 0.5, 0.5, 0.2 end
 
-		local cam = workspace.CurrentCamera
-		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local ok, active, mPos, zPos, zW = pcall(function()
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 
-		local barContainer = CacheUI.MiniBar
-		if not (barContainer and barContainer.Parent and not IsOurHubUI(barContainer) and IsVisibleTree(barContainer) and barContainer.AbsoluteSize.X > vp.X * 0.20) then
-			barContainer = nil
+			local barContainer = CacheUI.MiniBar
+			if not (barContainer and barContainer.Parent and not IsOurHubUI(barContainer) and IsVisibleTree(barContainer) and barContainer.AbsoluteSize.X > vp.X * 0.20) then
+				barContainer = nil
 
-			local anchorLbl = nil
-			for _, desc in ipairs(pg:GetDescendants()) do
-				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
-					local txt = string.lower(desc.Text or "")
-					if string.find(txt, "hold anywhere", 1, true) or string.find(txt, "click & hold", 1, true) then
-						anchorLbl = desc
-						break
+				local anchorLbl = nil
+				for _, desc in ipairs(pg:GetDescendants()) do
+					if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
+						local txt = string.lower(desc.Text or "")
+						if string.find(txt, "hold anywhere", 1, true) or string.find(txt, "click & hold", 1, true) then
+							anchorLbl = desc
+							break
+						end
+					end
+				end
+
+				local searchScope = (anchorLbl and anchorLbl.Parent) or pg
+				for _, obj in ipairs(searchScope:GetDescendants()) do
+					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= anchorLbl and obj.Visible and obj.AbsoluteSize.X >= vp.X * 0.20 and obj.AbsoluteSize.Y >= 12 and obj.AbsoluteSize.Y <= 72 then
+						local cy = (obj.AbsolutePosition.Y + obj.AbsoluteSize.Y * 0.5) / vp.Y
+						if cy >= 0.68 and cy <= 0.96 and IsVisibleTree(obj) then
+							barContainer = obj
+							CacheUI.MiniBar = obj
+							break
+						end
 					end
 				end
 			end
 
-			local searchScope = (anchorLbl and anchorLbl.Parent) or pg
-			for _, obj in ipairs(searchScope:GetDescendants()) do
-				if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= anchorLbl and obj.Visible and obj.AbsoluteSize.X >= vp.X * 0.20 and obj.AbsoluteSize.Y >= 12 and obj.AbsoluteSize.Y <= 72 then
-					local cy = (obj.AbsolutePosition.Y + obj.AbsoluteSize.Y * 0.5) / vp.Y
-					if cy >= 0.68 and cy <= 0.96 and IsVisibleTree(obj) then
-						barContainer = obj
-						CacheUI.MiniBar = obj
-						break
+			if not barContainer then
+				return false, 0.5, 0.5, 0.2
+			end
+
+			local overlayBtn = barContainer:FindFirstAncestorWhichIsA("GuiButton")
+			if not overlayBtn and barContainer.Parent then
+				overlayBtn = barContainer.Parent:FindFirstChildWhichIsA("GuiButton")
+			end
+			CacheUI.MiniOverlay = overlayBtn or barContainer
+
+			local barLeft = barContainer.AbsolutePosition.X
+			local barWidth = math.max(barContainer.AbsoluteSize.X, 1)
+
+			local zoneCenter, zoneWidthNorm = nil, 0.2
+			local markerCenter = nil
+
+			for _, ch in ipairs(barContainer:GetDescendants()) do
+				if ch:IsA("GuiObject") and ch.Visible and ch ~= barContainer then
+					local w = ch.AbsoluteSize.X
+					local h = ch.AbsoluteSize.Y
+					if h >= barContainer.AbsoluteSize.Y * 0.35 and w > 0 and w < barWidth * 0.95 then
+						local centerNorm = ((ch.AbsolutePosition.X + w * 0.5) - barLeft) / barWidth
+						if w <= 18 then
+							markerCenter = math.clamp(centerNorm, 0, 1)
+						else
+							zoneCenter = math.clamp(centerNorm, 0, 1)
+							zoneWidthNorm = w / barWidth
+						end
 					end
 				end
 			end
-		end
 
-		if not barContainer then
+			if zoneCenter ~= nil and markerCenter ~= nil then
+				return true, markerCenter, zoneCenter, zoneWidthNorm
+			end
 			return false, 0.5, 0.5, 0.2
-		end
+		end)
 
-		local overlayBtn = barContainer:FindFirstAncestorWhichIsA("GuiButton")
-		if not overlayBtn and barContainer.Parent then
-			overlayBtn = barContainer.Parent:FindFirstChildWhichIsA("GuiButton")
-		end
-		CacheUI.MiniOverlay = overlayBtn or barContainer
-
-		local barLeft = barContainer.AbsolutePosition.X
-		local barWidth = math.max(barContainer.AbsoluteSize.X, 1)
-
-		local zoneCenter, zoneWidthNorm = nil, 0.2
-		local markerCenter = nil
-
-		for _, ch in ipairs(barContainer:GetDescendants()) do
-			if ch:IsA("GuiObject") and ch.Visible and ch ~= barContainer then
-				local w = ch.AbsoluteSize.X
-				local h = ch.AbsoluteSize.Y
-				if h >= barContainer.AbsoluteSize.Y * 0.35 and w > 0 and w < barWidth * 0.95 then
-					local centerNorm = ((ch.AbsolutePosition.X + w * 0.5) - barLeft) / barWidth
-					if w <= 18 then
-						markerCenter = math.clamp(centerNorm, 0, 1)
-					else
-						zoneCenter = math.clamp(centerNorm, 0, 1)
-						zoneWidthNorm = w / barWidth
-					end
-				end
-			end
-		end
-
-		if zoneCenter ~= nil and markerCenter ~= nil then
-			return true, markerCenter, zoneCenter, zoneWidthNorm
+		if ok then
+			return active, mPos, zPos, zW
 		end
 		return false, 0.5, 0.5, 0.2
 	end
@@ -423,7 +429,7 @@ function Module.Mount(container, Theme, rootGui)
 	PhaseLbl.Size = UDim2.new(1, -24, 0, 18)
 	PhaseLbl.Position = UDim2.fromOffset(18, 6)
 	PhaseLbl.BackgroundTransparency = 1
-	PhaseLbl.Text = "IDLE  ·  Anti-Crash Engine Ready"
+	PhaseLbl.Text = "IDLE  ·  Capability-Safe Ready"
 	PhaseLbl.TextColor3 = Theme.Text
 	PhaseLbl.Font = Enum.Font.GothamBold
 	PhaseLbl.TextSize = 11
@@ -433,7 +439,7 @@ function Module.Mount(container, Theme, rootGui)
 	DiagLbl.Size = UDim2.new(1, -24, 0, 14)
 	DiagLbl.Position = UDim2.fromOffset(18, 25)
 	DiagLbl.BackgroundTransparency = 1
-	DiagLbl.Text = "Engine v7.0  ·  Virtual Touch + Signal + Tool"
+	DiagLbl.Text = "Engine v7.1  ·  Safe Touch + GuiButton + Rod"
 	DiagLbl.TextColor3 = Theme.Accent
 	DiagLbl.Font = Enum.Font.Gotham
 	DiagLbl.TextSize = 10
@@ -548,7 +554,7 @@ function Module.Mount(container, Theme, rootGui)
 	LogLbl.Size = UDim2.new(1, -16, 1, -8)
 	LogLbl.Position = UDim2.fromOffset(8, 4)
 	LogLbl.BackgroundTransparency = 1
-	LogLbl.Text = "[SYSTEM] v7.0 siap. Stabil tanpa crash & cursor bebas."
+	LogLbl.Text = "[SYSTEM] v7.1 siap. Bug Plugin Capability telah diperbaiki."
 	LogLbl.TextColor3 = Theme.SubText
 	LogLbl.Font = Enum.Font.Code
 	LogLbl.TextSize = 10
@@ -591,15 +597,17 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	local function ReleaseAll()
-		if State.CastHeld then
-			SetAutoHold(CacheUI.CastBtn, false, 0.90, 0.78)
-			State.CastHeld = false
-		end
-		if State.HoldOn then
-			SetAutoHold(CacheUI.MiniOverlay, false, 0.25, 0.55)
-			State.HoldOn = false
-		end
-		ProgFill.Size = UDim2.new(0, 0, 1, 0)
+		pcall(function()
+			if State.CastHeld then
+				SetAutoHold(CacheUI.CastBtn, false, 0.90, 0.78)
+				State.CastHeld = false
+			end
+			if State.HoldOn then
+				SetAutoHold(CacheUI.MiniOverlay, false, 0.25, 0.55)
+				State.HoldOn = false
+			end
+			ProgFill.Size = UDim2.new(0, 0, 1, 0)
+		end)
 	end
 
 	local function RunCycle(g)
@@ -623,7 +631,6 @@ function Module.Mount(container, Theme, rootGui)
 					Stripe.BackgroundColor3 = Color3.fromRGB(251, 191, 36)
 					ScanActionButtons()
 
-					-- Default posisi tombol CAST di kanan bawah (0.90, 0.78) jika GuiButton belum terdeteksi
 					SetAutoHold(CacheUI.CastBtn, true, 0.90, 0.78)
 					State.CastHeld = true
 
@@ -660,7 +667,6 @@ function Module.Mount(container, Theme, rootGui)
 
 							prevFt, prevT = ft, now
 						else
-							-- Fallback durasi sinkron meter game (~1.50s untuk puncak hijau)
 							local fallbackDur = Config.PerfectCast and 1.50 or 0.48
 							local elapsed = now - t0
 							ProgFill.Size = UDim2.new(math.clamp(elapsed / fallbackDur, 0, 1), 0, 1, 0)
@@ -749,7 +755,6 @@ function Module.Mount(container, Theme, rootGui)
 						end
 
 						if wantHold ~= State.HoldOn then
-							-- Sentuh area kosong netral (0.25, 0.55) via Virtual Touch #99 untuk "Click & Hold Anywhere!"
 							SetAutoHold(CacheUI.MiniOverlay, wantHold, 0.25, 0.55)
 							State.HoldOn = wantHold
 						end
@@ -783,7 +788,7 @@ function Module.Mount(container, Theme, rootGui)
 		end
 
 		ReleaseAll()
-		PhaseLbl.Text = "IDLE  ·  Anti-Crash Engine Ready"
+		PhaseLbl.Text = "IDLE  ·  Capability-Safe Ready"
 		Stripe.BackgroundColor3 = Theme.SubText
 	end
 
@@ -813,7 +818,7 @@ function Module.Mount(container, Theme, rootGui)
 		lastBeat, lastProg = os.clock(), os.clock()
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Danger }):Play()
-		Log("Auto Fishing v7.0 berjalan.")
+		Log("Auto Fishing v7.1 berjalan.")
 		table.insert(Threads, task.spawn(function() RunCycle(g) end))
 	end
 
