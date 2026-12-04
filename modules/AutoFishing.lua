@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v15.0 (15-State Machine + Windows/Mobile Unified Core)
+-- QUANTUMBLOXHUB Module: Auto Fishing v15.1 (15-State Machine + Xeno Windows & Mobile Fix)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -61,12 +61,13 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	local Config = {
-		HoldCastMs = 1050,        -- Kalibrasi durasi cadangan jika bar meter tidak terbaca
+		HoldCastMs = 1050,        -- Durasi hold terkalibrasi untuk Perfect Cast
 		ChargeMaxMs = 3600,       -- Batas maksimal menahan Cast
 		BiteTimeoutMs = 30000,    -- Batas maksimal menunggu ikan memakan umpan
 		MinigameTimeoutMs = 45000,-- Batas maksimal durasi minigame
-		PostCatchDelayMs = 900,   -- Jeda aman setelah popup CATCH LANDED
+		PostCatchDelayMs = 850,   -- Jeda aman setelah tangkapan terkonfirmasi
 		LatencyLeadMs = 28,       -- Kompensasi latensi rilis Perfect Cast
+		RodHotbarSlot = 3,        -- Slot default Fishing Rod di hotbar kustom (1-9)
 		PerfectCastEnabled = true,
 		CastDir = "Right"
 	}
@@ -79,7 +80,7 @@ function Module.Mount(container, Theme, rootGui)
 		StateEnteredAt = os.clock(),
 		LastError = "None",
 		WindowFocused = true,
-		LastCatchName = "-",
+		ConsecutiveCastFails = 0,
 		CastStatus = "Ready",
 		PerfectStatus = "Standby",
 		BiteStatus = "Standby",
@@ -98,12 +99,14 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	-- ========================================================================
-	-- 2. EXECUTOR CAPABILITY PROBE & INPUT ABSTRACTION (WINDOWS + MOBILE)
+	-- 2. EXECUTOR CAPABILITY PROBE & INPUT ABSTRACTION (XENO WINDOWS + MOBILE)
 	-- ========================================================================
 	local ExecutorCaps = {
 		VIM = nil,
 		HasVIM = false,
 		HasMouse1Global = (type(mouse1press) == "function" and type(mouse1release) == "function"),
+		HasMouseMoveAbs = (type(mousemoveabs) == "function"),
+		HasKeyPress = (type(keypress) == "function" and type(keyrelease) == "function"),
 		HasGetConnections = (type(getconnections) == "function"),
 		IsLClosure = (type(islclosure) == "function") and islclosure or function() return true end,
 		Platform = "Windows"
@@ -204,13 +207,23 @@ function Module.Mount(container, Theme, rootGui)
 
 	-- Input Abstraction: Unified State & Adapters
 	local InputState = {
-		ActiveChannels = {} -- e.g. ["cast"] = true, ["minigame"] = true
+		ActiveChannels = {}
 	}
 
 	local WindowsInputAdapter = {}
 	function WindowsInputAdapter.Hold(px, py, targetBtn, overlayBtns)
 		local inset = GetGuiInset()
-		local ix, iy = px + inset.X, py + inset.Y
+		local ix, iy = math.floor(px + inset.X), math.floor(py + inset.Y)
+
+		-- Pindahkan kursor ke area layar game (di luar panel hub) sebelum menekan klik
+		if ExecutorCaps.HasMouseMoveAbs then
+			pcall(mousemoveabs, ix, iy)
+		end
+		if ExecutorCaps.HasVIM then
+			pcall(function()
+				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+			end)
+		end
 
 		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
 			InvokeSafeConnections(targetBtn.MouseButton1Down, px, py)
@@ -223,28 +236,20 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		local mockInput = {
-			UserInputType = Enum.UserInputType.MouseButton1,
-			UserInputState = Enum.UserInputState.Begin,
-			Position = Vector3.new(px, py, 0),
-			Delta = Vector3.zero,
-			KeyCode = Enum.KeyCode.Unknown
-		}
-		InvokeSafeConnections(UIS.InputBegan, mockInput, false)
-
+		-- Gunakan mouse1press() (native Xeno) sekaligus VIM untuk kompatibilitas penuh
+		if ExecutorCaps.HasMouse1Global then
+			pcall(mouse1press)
+		end
 		if ExecutorCaps.HasVIM then
 			pcall(function()
-				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
 				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
 			end)
-		elseif ExecutorCaps.HasMouse1Global then
-			pcall(mouse1press)
 		end
 	end
 
 	function WindowsInputAdapter.Release(px, py, targetBtn, overlayBtns)
 		local inset = GetGuiInset()
-		local ix, iy = px + inset.X, py + inset.Y
+		local ix, iy = math.floor(px + inset.X), math.floor(py + inset.Y)
 
 		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
 			InvokeSafeConnections(targetBtn.MouseButton1Up, px, py)
@@ -261,21 +266,13 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		local mockInput = {
-			UserInputType = Enum.UserInputType.MouseButton1,
-			UserInputState = Enum.UserInputState.End,
-			Position = Vector3.new(px, py, 0),
-			Delta = Vector3.zero,
-			KeyCode = Enum.KeyCode.Unknown
-		}
-		InvokeSafeConnections(UIS.InputEnded, mockInput, false)
-
+		if ExecutorCaps.HasMouse1Global then
+			pcall(mouse1release)
+		end
 		if ExecutorCaps.HasVIM then
 			pcall(function()
 				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
 			end)
-		elseif ExecutorCaps.HasMouse1Global then
-			pcall(mouse1release)
 		end
 	end
 
@@ -294,15 +291,6 @@ function Module.Mount(container, Theme, rootGui)
 				end
 			end
 		end
-
-		local mockInput = {
-			UserInputType = Enum.UserInputType.Touch,
-			UserInputState = Enum.UserInputState.Begin,
-			Position = Vector3.new(px, py, 0),
-			Delta = Vector3.zero,
-			KeyCode = Enum.KeyCode.Unknown
-		}
-		InvokeSafeConnections(UIS.InputBegan, mockInput, false)
 
 		if ExecutorCaps.HasVIM then
 			pcall(function()
@@ -332,15 +320,6 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		local mockInput = {
-			UserInputType = Enum.UserInputType.Touch,
-			UserInputState = Enum.UserInputState.End,
-			Position = Vector3.new(px, py, 0),
-			Delta = Vector3.zero,
-			KeyCode = Enum.KeyCode.Unknown
-		}
-		InvokeSafeConnections(UIS.InputEnded, mockInput, false)
-
 		if ExecutorCaps.HasVIM then
 			pcall(function()
 				ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 2, ix, iy)
@@ -351,16 +330,16 @@ function Module.Mount(container, Theme, rootGui)
 
 	local InputAbstraction = {}
 	function InputAbstraction.IsHeld(channel)
-		return InputState.ActiveChannels[channel] == true
+		return InputState.ActiveChannels[channel] ~= nil
 	end
 
 	function InputAbstraction.Hold(channel, opts)
-		if InputState.ActiveChannels[channel] then return true end -- Cegah double Hold
+		if InputState.ActiveChannels[channel] then return true end
 		opts = opts or {}
 		local cam = workspace.CurrentCamera
 		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 		local px = opts.x or (vp.X * 0.50)
-		local py = opts.y or (vp.Y * 0.32)
+		local py = opts.y or (vp.Y * 0.35)
 
 		InputState.ActiveChannels[channel] = {
 			x = px,
@@ -404,21 +383,18 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 	end
 
-	function InputAbstraction.Press(channel, opts, durationSec)
-		InputAbstraction.Hold(channel, opts)
-		task.wait(durationSec or 0.05)
-		InputAbstraction.Release(channel)
-	end
-
 	function InputAbstraction.ReleaseAll()
 		for ch, _ in pairs(InputState.ActiveChannels) do
 			pcall(InputAbstraction.Release, ch)
 		end
 		InputState.ActiveChannels = {}
+		if ExecutorCaps.HasMouse1Global then
+			pcall(mouse1release)
+		end
 	end
 
 	-- ========================================================================
-	-- 3. CORE FISHING MODULES (ROD, CAST, PERFECT CAST, BITE, MINIGAME, CATCH)
+	-- 3. CORE FISHING MODULES (CUSTOM HOTBAR ROD, CAST, BITE, MINIGAME, CATCH)
 	-- ========================================================================
 	local UICache = {
 		CastBtn = nil,
@@ -436,43 +412,113 @@ function Module.Mount(container, Theme, rootGui)
 		return string.lower((string.gsub(s, "^%s*(.-)%s*$", "%1")))
 	end
 
-	-- Module A: Rod Controller (Mendukung Windows Hotbar/Character & Mobile)
+	-- Module A: Rod Controller (Mendukung Custom Hotbar Own A World + Tool Standar)
 	local RodController = {}
-	function RodController.GetEquippedRod()
+	function RodController.IsCharacterReady()
 		local char = LocalPlayer and LocalPlayer.Character
-		if not char then return nil end
-		local tool = char:FindFirstChildOfClass("Tool")
-		if tool then
-			return tool
-		end
-		return nil
+		if not char then return false end
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		return (hrp ~= nil) and (hum ~= nil and hum.Health > 0)
 	end
 
-	function RodController.EnsureRodEquipped()
-		local equipped = RodController.GetEquippedRod()
-		if equipped then return equipped end
+	function RodController.SelectHotbarSlot(slotNum)
+		local slotStr = tostring(slotNum or Config.RodHotbarSlot)
+		-- 1. Coba klik tombol slot pada Custom Hotbar di bagian bawah layar (Y > 85%)
+		local clickedSlot = false
+		pcall(function()
+			local pg = GetPlayerGui()
+			local cam = workspace.CurrentCamera
+			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+			if not pg then return end
 
-		local char = LocalPlayer and LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local bp = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+			for _, desc in ipairs(pg:GetDescendants()) do
+				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
+					if CleanText(desc.Text) == slotStr then
+						local slotFrame = desc:FindFirstAncestorWhichIsA("GuiButton") or desc.Parent
+						if slotFrame and slotFrame:IsA("GuiObject") then
+							local cyNorm = (slotFrame.AbsolutePosition.Y + slotFrame.AbsoluteSize.Y * 0.5) / math.max(vp.Y, 1)
+							if cyNorm >= 0.85 and slotFrame.AbsoluteSize.X >= 28 and slotFrame.AbsoluteSize.X <= 95 then
+								local cx = slotFrame.AbsolutePosition.X + slotFrame.AbsoluteSize.X * 0.5
+								local cy = slotFrame.AbsolutePosition.Y + slotFrame.AbsoluteSize.Y * 0.5
+								if slotFrame:IsA("GuiButton") then
+									InvokeSafeConnections(slotFrame.MouseButton1Click)
+									InvokeSafeConnections(slotFrame.Activated)
+								end
+								if ExecutorCaps.Platform == "Mobile" then
+									MobileInputAdapter.Hold(cx, cy, slotFrame, nil, 5)
+									task.wait(0.05)
+									MobileInputAdapter.Release(cx, cy, slotFrame, nil, 5)
+								else
+									WindowsInputAdapter.Hold(cx, cy, slotFrame, nil)
+									task.wait(0.05)
+									WindowsInputAdapter.Release(cx, cy, slotFrame, nil)
+								end
+								clickedSlot = true
+								break
+							end
+						end
+					end
+				end
+			end
+		end)
+
+		-- 2. Fallback tombol keyboard angka (KeyCode.Three = 0x33) di Windows
+		if not clickedSlot and ExecutorCaps.Platform == "Windows" then
+			local keyCodeByte = 0x30 + (tonumber(slotNum) or 3)
+			if ExecutorCaps.HasKeyPress then
+				pcall(function()
+					keypress(keyCodeByte)
+					task.wait(0.05)
+					keyrelease(keyCodeByte)
+				end)
+			elseif ExecutorCaps.HasVIM then
+				pcall(function()
+					local enumKey = Enum.KeyCode["Three"]
+					if enumKey then
+						ExecutorCaps.VIM:SendKeyEvent(true, enumKey, false, game)
+						task.wait(0.05)
+						ExecutorCaps.VIM:SendKeyEvent(false, enumKey, false, game)
+					end
+				end)
+			end
+		end
+	end
+
+	function RodController.EnsureRodReady(forceSelectSlot)
+		if not RodController.IsCharacterReady() then
+			return false
+		end
+
+		-- Cek jika game menggunakan Roblox Tool standar
+		local char = LocalPlayer.Character
+		local tool = char:FindFirstChildOfClass("Tool")
+		if tool then
+			return true
+		end
+
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		local bp = LocalPlayer:FindFirstChild("Backpack")
 		if hum and bp then
-			local foundRod = nil
 			for _, item in ipairs(bp:GetChildren()) do
 				if item:IsA("Tool") then
 					local n = string.lower(item.Name)
 					if string.find(n, "rod", 1, true) or string.find(n, "fish", 1, true) then
-						foundRod = item
-						break
+						pcall(function() hum:EquipTool(item) end)
+						task.wait(0.15)
+						return true
 					end
 				end
 			end
-			if foundRod then
-				pcall(function() hum:EquipTool(foundRod) end)
-				task.wait(0.18)
-				return RodController.GetEquippedRod()
-			end
 		end
-		return nil
+
+		-- Own A World menggunakan Custom Hotbar (tanpa instance Tool)
+		if forceSelectSlot then
+			RodController.SelectHotbarSlot(Config.RodHotbarSlot)
+			task.wait(0.15)
+		end
+
+		return true
 	end
 
 	function RodController.ApplyFacingDirection()
@@ -489,7 +535,7 @@ function Module.Mount(container, Theme, rootGui)
 	local GameStateScanner = {}
 	function GameStateScanner.ScanHUD(force)
 		local now = os.clock()
-		if not force and (now - UICache.LastFullScanT) < 0.15 then
+		if not force and (now - UICache.LastFullScanT) < 0.14 then
 			local cOk = UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn)
 			local rOk = UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner)
 			return cOk and UICache.CastBtn or nil, rOk and UICache.ReelBanner or nil
@@ -550,7 +596,7 @@ function Module.Mount(container, Theme, rootGui)
 		return false, ""
 	end
 
-	-- Module C: Perfect Cast Detector (Memeriksa BillboardGui Character & PlayerGui)
+	-- Module C: Perfect Cast Detector (Power Meter BillboardGui / PlayerGui)
 	local PerfectCastDetector = {}
 	local function IsGreenish(col)
 		if typeof(col) ~= "Color3" then return false end
@@ -564,7 +610,6 @@ function Module.Mount(container, Theme, rootGui)
 					return nil, nil
 				end
 				local w, h = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
-				-- Power meter di atas kepala karakter berbentuk batang vertikal tipis
 				local isVert = (h >= w * 1.6) and (w >= 3 and w <= 65) and (h >= 24 and h <= 280)
 				if not isVert then return nil, nil end
 
@@ -628,7 +673,7 @@ function Module.Mount(container, Theme, rootGui)
 		return false, 0, 0.88
 	end
 
-	-- Module D: Minigame Detector & Controller ("Click & Hold Anywhere!" + Garis "|")
+	-- Module D: Minigame Detector ("Click & Hold Anywhere!" + Garis Tegak "|")
 	local MinigameDetector = {}
 	local lastMiniScanT = 0
 
@@ -640,7 +685,6 @@ function Module.Mount(container, Theme, rootGui)
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 
-			-- Cek instruksi "Click & Hold Anywhere!"
 			local hasPrompt = false
 			local promptLbl = nil
 			for _, desc in ipairs(pg:GetDescendants()) do
@@ -663,12 +707,13 @@ function Module.Mount(container, Theme, rootGui)
 				end
 				lastMiniScanT = now
 
-				local scope = (promptLbl and promptLbl.Parent) or pg
+				-- Cari di seluruh ScreenGui induk prompt agar tidak terlewat jika terpisah sub-frame
+				local scope = (promptLbl and promptLbl:FindFirstAncestorWhichIsA("ScreenGui")) or pg
 				for _, obj in ipairs(scope:GetDescendants()) do
 					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= promptLbl and obj.Visible then
 						local ow, oh = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
 						local cy = (obj.AbsolutePosition.Y + oh * 0.5) / math.max(vp.Y, 1)
-						if ow >= vp.X * 0.22 and oh >= 12 and oh <= 85 and cy >= 0.60 and cy <= 0.95 and IsVisibleTree(obj) then
+						if ow >= vp.X * 0.22 and oh >= 12 and oh <= 90 and cy >= 0.58 and cy <= 0.95 and IsVisibleTree(obj) then
 							local childFrames = 0
 							for _, ch in ipairs(obj:GetDescendants()) do
 								if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= obj and ch.AbsoluteSize.X >= 1 and ch.AbsoluteSize.X < ow * 0.85 then
@@ -708,7 +753,6 @@ function Module.Mount(container, Theme, rootGui)
 			local barCandidate = nil
 			local progRatio = 0
 
-			-- Cek seluruh anak track (serta sibling tipis tepat di bawah track untuk progress bar)
 			local searchContainer = track.Parent or track
 			for _, ch in ipairs(searchContainer:GetDescendants()) do
 				if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= track then
@@ -717,22 +761,21 @@ function Module.Mount(container, Theme, rootGui)
 					local relX = ch.AbsolutePosition.X - tLeft
 					local relY = ch.AbsolutePosition.Y - track.AbsolutePosition.Y
 
-					-- Pastikan berada dalam rentang horizontal track
 					if relX >= -8 and (relX + w) <= (tWidth + 8) and relY >= -12 and relY <= (tHeight + 18) then
 						local centerNorm = math.clamp(((ch.AbsolutePosition.X + w * 0.5) - tLeft) / tWidth, 0, 1)
 
-						-- 1. Progress Bar Tipis di bagian bawah track (tinggi kecil, lebar memanjang horizontal)
+						-- 1. Progress Bar tipis di bagian bawah track
 						if h >= 2 and h < tHeight * 0.35 and w > h * 2 and relY >= tHeight * 0.55 then
 							local p = math.clamp(w / tWidth, 0, 1)
 							if p > progRatio and p < 0.995 then
 								progRatio = p
 							end
-						-- 2. Garis Tegak "|" (tipis <= 14px dan tinggi vertikal >= 45% track)
+						-- 2. Garis Lurus Tegak "|" (tipis <= 14px & tinggi >= 45% track)
 						elseif w >= 1 and w <= math.max(14, tWidth * 0.045) and h >= tHeight * 0.45 then
 							if not lineCandidate or w < lineCandidate.w then
 								lineCandidate = { w = w, center = centerNorm }
 							end
-						-- 3. Bar Penangkap (berubah warna Hijau/Kuning/Merah, lebar 16px - 75% track, tinggi >= 45% track)
+						-- 3. Bar Penangkap (berubah warna Hijau/Kuning/Merah, lebar 16px - 75% track)
 						elseif w >= 16 and w <= tWidth * 0.75 and h >= tHeight * 0.45 then
 							if not barCandidate or w > barCandidate.w then
 								barCandidate = { w = w, center = centerNorm }
@@ -754,9 +797,11 @@ function Module.Mount(container, Theme, rootGui)
 		return false, 0.5, 0.5, 0.2, 0
 	end
 
-	-- Module E: Catch Detector (Memverifikasi Pop-up "CATCH LANDED" / "You caught")
+	-- Module E: Catch Detector
 	local CatchDetector = {}
 	function CatchDetector.CheckModal()
+		local hasGotIt, txt0 = GameStateScanner.HasTextInGame("got it")
+		if hasGotIt then return true, txt0 end
 		local hasLanded, txt1 = GameStateScanner.HasTextInGame("catch landed")
 		if hasLanded then return true, txt1 end
 		local hasCaught, txt2 = GameStateScanner.HasTextInGame("you caught")
@@ -788,7 +833,6 @@ function Module.Mount(container, Theme, rootGui)
 		return card
 	end
 
-	-- Card 1: State Machine & Platform Header
 	local StatusCard = MakeCard(1, 44)
 	local Stripe = Instance.new("Frame", StatusCard)
 	Stripe.Size = UDim2.new(0, 4, 1, -12)
@@ -810,13 +854,12 @@ function Module.Mount(container, Theme, rootGui)
 	SubStateLbl.Size = UDim2.new(1, -24, 0, 14)
 	SubStateLbl.Position = UDim2.fromOffset(18, 23)
 	SubStateLbl.BackgroundTransparency = 1
-	SubStateLbl.Text = string.format("v15.0 · %s · VIM:%s", MapData.Name, ExecutorCaps.HasVIM and "OK" or "Fallback")
+	SubStateLbl.Text = string.format("v15.1 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
 	SubStateLbl.TextColor3 = Theme.Accent
 	SubStateLbl.Font = Enum.Font.Gotham
 	SubStateLbl.TextSize = 10
 	SubStateLbl.TextXAlignment = Enum.TextXAlignment.Left
 
-	-- Progress Bar
 	local ProgWrap = Instance.new("Frame", container)
 	ProgWrap.LayoutOrder = 2
 	ProgWrap.Size = UDim2.new(1, 0, 0, 5)
@@ -828,7 +871,6 @@ function Module.Mount(container, Theme, rootGui)
 	ProgFill.BackgroundColor3 = Theme.Accent
 	Instance.new("UICorner", ProgFill).CornerRadius = UDim.new(1, 0)
 
-	-- Stat Tiles: TOTAL CATCH | PERFECT | SESSION
 	local StatRow = Instance.new("Frame", container)
 	StatRow.LayoutOrder = 3
 	StatRow.Size = UDim2.new(1, 0, 0, 40)
@@ -867,7 +909,6 @@ function Module.Mount(container, Theme, rootGui)
 	local TileTime = CreateStatTile(0.682, "SESSION")
 	TileTime.Text = "00:00:00"
 
-	-- Start / Stop Button
 	local StartBtn = Instance.new("TextButton", container)
 	StartBtn.LayoutOrder = 4
 	StartBtn.Size = UDim2.new(1, 0, 0, 32)
@@ -878,13 +919,12 @@ function Module.Mount(container, Theme, rootGui)
 	StartBtn.TextSize = 12
 	Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0, 8)
 
-	-- Stage Telemetry Card (Cast, Perfect, Bite, Minigame, Catch, Recovery)
 	local TelemetryCard = MakeCard(5, 52)
 	local TelemetryLbl = Instance.new("TextLabel", TelemetryCard)
 	TelemetryLbl.Size = UDim2.new(1, -14, 1, -6)
 	TelemetryLbl.Position = UDim2.fromOffset(7, 3)
 	TelemetryLbl.BackgroundTransparency = 1
-	TelemetryLbl.Text = "Cast: Ready | Perfect: Standby | Bite: Standby\nMinigame: Standby | Catch: 0 | Recovery: OK"
+	TelemetryLbl.Text = "Cast: Ready | Perf: Standby | Bite: Standby\nMini: Standby | Catch: 0 | Rec: OK"
 	TelemetryLbl.TextColor3 = Theme.Text
 	TelemetryLbl.Font = Enum.Font.Code
 	TelemetryLbl.TextSize = 9
@@ -892,7 +932,6 @@ function Module.Mount(container, Theme, rootGui)
 	TelemetryLbl.TextXAlignment = Enum.TextXAlignment.Left
 	TelemetryLbl.TextYAlignment = Enum.TextYAlignment.Center
 
-	-- Perfect Cast Toggle
 	local PerfCard = MakeCard(6, 30)
 	local PerfLbl = Instance.new("TextLabel", PerfCard)
 	PerfLbl.Size = UDim2.new(1, -60, 1, 0)
@@ -917,13 +956,12 @@ function Module.Mount(container, Theme, rootGui)
 	SwitchKnob.BackgroundColor3 = Color3.new(1, 1, 1)
 	Instance.new("UICorner", SwitchKnob).CornerRadius = UDim.new(1, 0)
 
-	-- Fallback Hold Calibration (-25 / +25 ms)
 	local HoldCard = MakeCard(7, 30)
 	local HoldLbl = Instance.new("TextLabel", HoldCard)
 	HoldLbl.Size = UDim2.new(1, -95, 1, 0)
 	HoldLbl.Position = UDim2.fromOffset(10, 0)
 	HoldLbl.BackgroundTransparency = 1
-	HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+	HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	HoldLbl.TextColor3 = Theme.Text
 	HoldLbl.Font = Enum.Font.GothamSemibold
 	HoldLbl.TextSize = 11
@@ -949,7 +987,6 @@ function Module.Mount(container, Theme, rootGui)
 	PlusBtn.TextSize = 10
 	Instance.new("UICorner", PlusBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Cast Direction
 	local DirCard = MakeCard(8, 30)
 	local DirLbl = Instance.new("TextLabel", DirCard)
 	DirLbl.Size = UDim2.new(1, -95, 1, 0)
@@ -971,13 +1008,12 @@ function Module.Mount(container, Theme, rootGui)
 	DirBtn.TextSize = 10
 	Instance.new("UICorner", DirBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Error & Diagnostic Log Card
 	local LogCard = MakeCard(9, 40)
 	local LogLbl = Instance.new("TextLabel", LogCard)
 	LogLbl.Size = UDim2.new(1, -14, 1, -6)
 	LogLbl.Position = UDim2.fromOffset(7, 3)
 	LogLbl.BackgroundTransparency = 1
-	LogLbl.Text = "[SYSTEM] State Machine v15.0 siap (" .. ExecutorCaps.Platform .. ")."
+	LogLbl.Text = "[SYSTEM] State Machine v15.1 siap (" .. ExecutorCaps.Platform .. ")."
 	LogLbl.TextColor3 = Theme.SubText
 	LogLbl.Font = Enum.Font.Code
 	LogLbl.TextSize = 10
@@ -1037,7 +1073,7 @@ function Module.Mount(container, Theme, rootGui)
 		while Runtime.Running and Runtime.SessionId == sid do
 			local ok, err = pcall(function()
 				-- ------------------------------------------------------------
-				-- 1. IDLE -> Verifikasi Fokus & Joran (Tool)
+				-- 1. IDLE -> Verifikasi Karakter & Kesiapan Hotbar Joran
 				-- ------------------------------------------------------------
 				if Runtime.CurrentState == States.IDLE then
 					if not Runtime.WindowFocused then
@@ -1047,17 +1083,13 @@ function Module.Mount(container, Theme, rootGui)
 						return
 					end
 
-					local rod = RodController.EnsureRodEquipped()
-					if not rod then
-						Runtime.CastStatus = "No Rod"
-						Runtime.RecoveryStatus = "Waiting Rod"
+					if not RodController.EnsureRodReady(Runtime.ConsecutiveCastFails > 0) then
+						Runtime.CastStatus = "Spawning..."
 						RefreshTelemetryUI()
-						Log("Pasang Fishing Rod di hotbar/tangan untuk memulai.", true)
-						WaitInterruptible(0.8, sid)
+						WaitInterruptible(0.5, sid)
 						return
 					end
 
-					-- Cek apakah sudah terlanjur berada di state tengah (misal saat script baru dinyalakan)
 					local miniAlready = MinigameDetector.Scan()
 					local _, reelAlready = GameStateScanner.ScanHUD(true)
 					if miniAlready then
@@ -1069,16 +1101,10 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 				-- ------------------------------------------------------------
-				-- 2. CAST -> Mulai Input Hold pada Tombol CAST (Mobile) / Layar (Windows)
+				-- 2. CAST -> Mulai Input Hold pada Tombol CAST / Layar Game
 				-- ------------------------------------------------------------
 				elseif Runtime.CurrentState == States.CAST then
 					InputAbstraction.ReleaseAll()
-					local rod = RodController.EnsureRodEquipped()
-					if not rod then
-						TransitionTo(States.RECOVERY, Theme.Danger)
-						return
-					end
-
 					RodController.ApplyFacingDirection()
 					if not WaitInterruptible(0.15, sid) then return end
 
@@ -1096,20 +1122,20 @@ function Module.Mount(container, Theme, rootGui)
 					}
 
 					if castBtn then
-						-- Mobile / Touch UI dengan tombol CAST di kanan bawah
 						local cx = castBtn.AbsolutePosition.X + (castBtn.AbsoluteSize.X * 0.5)
 						local cy = castBtn.AbsolutePosition.Y + (castBtn.AbsoluteSize.Y * 0.5)
-						if (cy / math.max(vp.Y, 1)) > 0.85 then
-							Log("Koordinat tombol CAST terlalu dekat tombol Punch, menggunakan Tool:Activate.", true)
-						else
+						if (cy / math.max(vp.Y, 1)) <= 0.85 then
 							holdOpts.x = cx
 							holdOpts.y = cy
 							holdOpts.targetBtn = castBtn
+						else
+							holdOpts.x = vp.X * 0.55
+							holdOpts.y = vp.Y * 0.35
 						end
 					else
-						-- Windows PC: Tahan klik di area layar atas-tengah yang aman dari HUD/Hotbar
-						holdOpts.x = vp.X * 0.50
-						holdOpts.y = vp.Y * 0.32
+						-- Windows PC: Posisi kanan-tengah layar game (aman dari panel hub di kiri & hotbar di bawah)
+						holdOpts.x = vp.X * 0.58
+						holdOpts.y = vp.Y * 0.35
 					end
 
 					InputAbstraction.Hold("cast", holdOpts)
@@ -1126,7 +1152,6 @@ function Module.Mount(container, Theme, rootGui)
 					local t0 = os.clock()
 					local prevRatio, prevT, peakRatio = 0, t0, 0
 					local meterSeen = false
-					local achievedPerfect = false
 
 					while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -1153,7 +1178,6 @@ function Module.Mount(container, Theme, rootGui)
 
 							local predictedRatio = ratio + (vel * (Config.LatencyLeadMs / 1000))
 							if (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
-								achievedPerfect = true
 								Log(string.format("Power Bar %.0f%% mencapai Zona Hijau!", ratio * 100))
 								break
 							end
@@ -1164,8 +1188,7 @@ function Module.Mount(container, Theme, rootGui)
 							local elapsed = now - t0
 							ProgFill.Size = UDim2.new(math.clamp(elapsed / targetSec, 0, 1), 0, 1, 0)
 							if elapsed >= targetSec then
-								achievedPerfect = Config.PerfectCastEnabled
-								Log(string.format("Fallback Hold %d ms tercapai.", Config.HoldCastMs))
+								Log(string.format("Cast Hold %d ms selesai -> Release!", Config.HoldCastMs))
 								break
 							end
 						end
@@ -1183,8 +1206,7 @@ function Module.Mount(container, Theme, rootGui)
 					ProgFill.Size = UDim2.new(0, 0, 1, 0)
 					Runtime.CastStatus = "Released"
 
-					-- Tunggu maksimal 1.0 detik untuk konfirmasi banner "Reel In..." atau minigame
-					local confirmDeadline = os.clock() + 1.0
+					local confirmDeadline = os.clock() + 1.1
 					local castConfirmed = false
 					local gotPerfectText = false
 
@@ -1203,17 +1225,19 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 					if not castConfirmed then
-						Runtime.CastStatus = "Failed"
-						Log("Cast tidak terkonfirmasi oleh game, masuk ke Recovery...", true)
+						Runtime.ConsecutiveCastFails = Runtime.ConsecutiveCastFails + 1
+						Runtime.CastStatus = "Retry Slot #" .. tostring(Config.RodHotbarSlot)
+						Log("Cast belum masuk air, memilih slot hotbar Rod lalu ulang...", true)
 						TransitionTo(States.RECOVERY, Theme.Danger)
 						return
 					end
 
+					Runtime.ConsecutiveCastFails = 0
 					Stats.TotalCasts = Stats.TotalCasts + 1
 					if gotPerfectText then
 						Stats.PerfectCount = Stats.PerfectCount + 1
 						Runtime.PerfectStatus = "PERFECT!"
-						Log("PERFECT CAST! terkonfirmasi oleh game.")
+						Log("PERFECT CAST! terkonfirmasi.")
 					else
 						Runtime.PerfectStatus = "Normal Cast"
 					end
@@ -1232,7 +1256,6 @@ function Module.Mount(container, Theme, rootGui)
 					while (os.clock() - waitStart) < (Config.BiteTimeoutMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then return end
 
-						-- Deteksi kemunculan Minigame ("Click & Hold Anywhere!")
 						local miniActive = MinigameDetector.Scan()
 						local hasClickHoldPrompt = GameStateScanner.HasTextInGame("click & hold")
 						if miniActive or hasClickHoldPrompt then
@@ -1240,7 +1263,6 @@ function Module.Mount(container, Theme, rootGui)
 							break
 						end
 
-						-- Pastikan banner "Reel In..." masih aktif; jika hilang tanpa minigame berarti umpan batal
 						local _, reelBanner = GameStateScanner.ScanHUD(false)
 						if (os.clock() - waitStart) > 2.5 and not reelBanner and not miniActive then
 							Runtime.BiteStatus = "Line Lost"
@@ -1257,7 +1279,7 @@ function Module.Mount(container, Theme, rootGui)
 						TransitionTo(States.BITE_DETECTED, Theme.Success)
 					else
 						Runtime.BiteStatus = "Timeout"
-						Log("Timeout menunggu ikan (30d), mengulang siklus lewat Recovery.", true)
+						Log("Timeout menunggu ikan (30d), mengulang siklus.", true)
 						TransitionTo(States.RECOVERY, Theme.Danger)
 					end
 
@@ -1281,7 +1303,7 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 					if detected then
-						Log("Minigame aktif! Melacak garis tegak '|'...")
+						Log("Minigame aktif! Bar melacak garis tegak '|'...")
 						TransitionTo(States.MINIGAME_ACTIVE, Theme.Success)
 					else
 						Runtime.MinigameStatus = "Not Detected"
@@ -1300,11 +1322,12 @@ function Module.Mount(container, Theme, rootGui)
 					local prevLine, prevBar, prevT = nil, nil, os.clock()
 					local missingFrames = 0
 					local lastKnownProgress = 0
+					local gotItDuringMini = false
 
 					local cam = workspace.CurrentCamera
 					local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-					local holdPointX = vp.X * 0.50
-					local holdPointY = vp.Y * 0.32
+					local holdPointX = vp.X * 0.58
+					local holdPointY = vp.Y * 0.35
 
 					while (os.clock() - miniStart) < (Config.MinigameTimeoutMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -1318,8 +1341,8 @@ function Module.Mount(container, Theme, rootGui)
 							lastKnownProgress = progNorm
 						end
 
-						-- Cek apakah pop-up CATCH LANDED sudah muncul
-						if CatchDetector.CheckModal() then
+						if GameStateScanner.HasTextInGame("got it") then
+							gotItDuringMini = true
 							lastKnownProgress = 1
 							break
 						end
@@ -1333,7 +1356,7 @@ function Module.Mount(container, Theme, rootGui)
 							local vBar = prevBar and ((barNorm - prevBar) / dt) or 0
 							prevLine, prevBar, prevT = lineNorm, barNorm, now
 
-							-- Prediksi pergerakan 85ms ke depan agar bar penangkap selalu menutupi garis "|"
+							-- Prediksi posisi 85ms ke depan: Hold = bar ke kanan, Release = bar ke kiri
 							local lookAhead = 0.085
 							local predLine = lineNorm + (vLine * lookAhead)
 							local predBar = barNorm + (vBar * lookAhead)
@@ -1368,7 +1391,7 @@ function Module.Mount(container, Theme, rootGui)
 							SubStateLbl.Text = string.format("Minigame: Garis | %.0f%% · Bar %.0f%% · Prog %.0f%%", lineNorm * 100, barNorm * 100, lastKnownProgress * 100)
 						else
 							missingFrames = missingFrames + 1
-							if missingFrames >= 10 then
+							if missingFrames >= 8 then
 								break
 							end
 						end
@@ -1377,7 +1400,8 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 					InputAbstraction.Release("minigame")
-					SubStateLbl.Text = string.format("v15.0 · %s · VIM:%s", MapData.Name, ExecutorCaps.HasVIM and "OK" or "Fallback")
+					SubStateLbl.Text = string.format("v15.1 · %s · M1:%s", MapData.Name, ExecutorCaps.HasMouse1Global and "OK" or "VIM")
+					Runtime.CatchStatus = gotItDuringMini and "GOT IT!" or "Verifying..."
 					TransitionTo(States.CATCH_CONFIRMATION, Theme.Accent)
 
 				-- ------------------------------------------------------------
@@ -1385,36 +1409,27 @@ function Module.Mount(container, Theme, rootGui)
 				-- ------------------------------------------------------------
 				elseif Runtime.CurrentState == States.CATCH_CONFIRMATION then
 					InputAbstraction.ReleaseAll()
-					Runtime.CatchStatus = "Verifying..."
 
-					local verifyDeadline = os.clock() + 1.4
-					local confirmedCatch = false
-					local modalInfo = ""
+					local verifyDeadline = os.clock() + 1.1
+					local confirmedCatch = (Runtime.CatchStatus == "GOT IT!")
 
-					while os.clock() < verifyDeadline do
+					while not confirmedCatch and os.clock() < verifyDeadline do
 						if not Runtime.Running or Runtime.SessionId ~= sid then return end
-						local hasModal, mText = CatchDetector.CheckModal()
-						if hasModal then
+						if CatchDetector.CheckModal() then
 							confirmedCatch = true
-							modalInfo = mText
 							break
 						end
 						task.wait(0.05)
 					end
 
-					-- Pastikan tidak ada sisa UI minigame atau Reel In yang menggantung
 					local stillMini = MinigameDetector.Scan()
 					local _, stillReel = GameStateScanner.ScanHUD(true)
 
-					if confirmedCatch then
-						Runtime.LastCatchName = modalInfo
-						TransitionTo(States.CATCH_SUCCESS, Theme.Success)
-					elseif not stillMini and not stillReel then
-						-- Jika UI kembali siap dan minigame sudah hilang setelah progress tinggi
+					if confirmedCatch or (not stillMini and not stillReel) then
 						TransitionTo(States.CATCH_SUCCESS, Theme.Success)
 					else
-						Runtime.CatchStatus = "Failed / Incomplete"
-						Log("Tangkapan tidak terkonfirmasi, masuk ke Recovery.", true)
+						Runtime.CatchStatus = "Incomplete"
+						Log("Minigame belum tuntas, masuk ke Recovery.", true)
 						TransitionTo(States.RECOVERY, Theme.Danger)
 					end
 
@@ -1426,7 +1441,7 @@ function Module.Mount(container, Theme, rootGui)
 					Runtime.CatchStatus = "Caught #" .. tostring(Stats.TotalCatch)
 					Runtime.RecoveryStatus = "OK"
 					ProgFill.Size = UDim2.new(1, 0, 1, 0)
-					Log("Berhasil menangkap ikan! Total: " .. tostring(Stats.TotalCatch))
+					Log("Ikan tertangkap! Total Catch: " .. tostring(Stats.TotalCatch))
 
 					if not WaitInterruptible(Config.PostCatchDelayMs / 1000, sid) then return end
 					ProgFill.Size = UDim2.new(0, 0, 1, 0)
@@ -1434,7 +1449,7 @@ function Module.Mount(container, Theme, rootGui)
 					TransitionTo(States.CAST, Color3.fromRGB(251, 191, 36))
 
 				-- ------------------------------------------------------------
-				-- 14. RECOVERY -> Pemulihan Aman dari Segala Kegagalan
+				-- 14. RECOVERY -> Pemulihan Aman & Pemilihan Slot Rod
 				-- ------------------------------------------------------------
 				elseif Runtime.CurrentState == States.RECOVERY then
 					InputAbstraction.ReleaseAll()
@@ -1447,14 +1462,9 @@ function Module.Mount(container, Theme, rootGui)
 					Runtime.RecoveryStatus = "Recovering..."
 					RefreshTelemetryUI()
 
-					if not WaitInterruptible(0.65, sid) then return end
-
-					local rod = RodController.EnsureRodEquipped()
-					if not rod then
-						Runtime.RecoveryStatus = "Need Rod"
-						TransitionTo(States.IDLE, Theme.Danger)
-						return
-					end
+					if not WaitInterruptible(0.45, sid) then return end
+					RodController.SelectHotbarSlot(Config.RodHotbarSlot)
+					if not WaitInterruptible(0.25, sid) then return end
 
 					Runtime.RecoveryStatus = "Recovered"
 					TransitionTo(States.IDLE, Theme.SubText)
@@ -1507,7 +1517,7 @@ function Module.Mount(container, Theme, rootGui)
 
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Danger }):Play()
-		Log("Auto Fishing v15.0 dimulai pada " .. ExecutorCaps.Platform .. ".")
+		Log("Auto Fishing v15.1 dimulai pada " .. ExecutorCaps.Platform .. ".")
 		table.insert(Threads, task.spawn(function()
 			RunStateMachine(sid)
 		end))
@@ -1533,12 +1543,12 @@ function Module.Mount(container, Theme, rootGui)
 
 	table.insert(Conns, MinusBtn.MouseButton1Click:Connect(function()
 		Config.HoldCastMs = math.max(300, Config.HoldCastMs - 25)
-		HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+		HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	end))
 
 	table.insert(Conns, PlusBtn.MouseButton1Click:Connect(function()
 		Config.HoldCastMs = math.min(3500, Config.HoldCastMs + 25)
-		HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+		HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	end))
 
 	table.insert(Conns, DirBtn.MouseButton1Click:Connect(function()
@@ -1557,7 +1567,6 @@ function Module.Mount(container, Theme, rootGui)
 		InputAbstraction.ReleaseAll()
 	end))
 
-	-- Timer & Watchdog ringan (1 detik sekali)
 	table.insert(Threads, task.spawn(function()
 		while container and container.Parent do
 			local elapsed = Stats.AccumulatedSec + (Stats.TimerActive and (os.clock() - Stats.SessionStartT) or 0)
@@ -1572,7 +1581,6 @@ function Module.Mount(container, Theme, rootGui)
 				math.floor(elapsed % 60)
 			)
 
-			-- Watchdog anti-hang jika suatu state menggantung > 55 detik
 			if Runtime.Running and (os.clock() - Runtime.StateEnteredAt) > 55 then
 				Log("Watchdog mendeteksi state macet (" .. Runtime.CurrentState .. "), memulihkan...", true)
 				InputAbstraction.ReleaseAll()
