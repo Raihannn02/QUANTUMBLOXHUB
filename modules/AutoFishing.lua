@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v18.0 (Anti-Freeze, Anti-Crash & 4-Step Spot Cast)
+-- QUANTUMBLOXHUB Module: Auto Fishing v19.0 (Zero-Lag O(1) Caching & 4-Step Spot Cast)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -27,12 +27,7 @@ function Module.Mount(container, Theme, rootGui)
 	local Conns = {}
 	local Threads = {}
 
-	local MapData = {
-		PlaceId = game.PlaceId,
-		Name = "Own A World"
-	}
-
-	-- Muat database secara asynchronous di background agar UI tidak pernah freeze saat dibuka
+	-- Muat database map di background (non-blocking)
 	table.insert(Threads, task.spawn(function()
 		local okHttp, rawCode = pcall(function()
 			return game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/database/maps.lua?t=" .. tostring(os.time()))
@@ -42,10 +37,7 @@ function Module.Mount(container, Theme, rootGui)
 			if type(fn) == "function" then
 				local okRun, lib = pcall(fn)
 				if okRun and type(lib) == "table" and type(lib.BuildClientMap) == "function" then
-					local okMap, resMap = pcall(lib.BuildClientMap, game.PlaceId)
-					if okMap and type(resMap) == "table" then
-						MapData = resMap
-					end
+					pcall(lib.BuildClientMap, game.PlaceId)
 				end
 			end
 		end
@@ -87,6 +79,7 @@ function Module.Mount(container, Theme, rootGui)
 		CurrentState = States.STOPPED,
 		StateEnteredAt = os.clock(),
 		WindowFocused = true,
+		LastUiFlushT = 0,
 		DiagSpot = "Belum Di-set",
 		DiagCast = "Standby",
 		DiagBite = "Standby",
@@ -103,7 +96,7 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	-- ========================================================================
-	-- 2. EXECUTOR CAPABILITY & SAFE INPUT ADAPTER (WINDOWS + MOBILE)
+	-- 2. EXECUTOR CAPABILITY & LIGHTWEIGHT INPUT ADAPTER
 	-- ========================================================================
 	local ExecutorCaps = {
 		VIM = nil,
@@ -183,7 +176,7 @@ function Module.Mount(container, Theme, rootGui)
 		local ok, vis = pcall(function()
 			local cur = obj
 			local depth = 0
-			while cur and cur ~= game and depth < 14 do
+			while cur and cur ~= game and depth < 12 do
 				if cur:IsA("GuiObject") and not cur.Visible then
 					return false
 				elseif cur:IsA("LayerCollector") and not cur.Enabled then
@@ -234,19 +227,26 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	local InputState = { ActiveChannels = {} }
+	local InputState = {
+		ActiveChannels = {},
+		LastMoveX = -1,
+		LastMoveY = -1
+	}
 
 	local function SendPlatformHold(px, py, targetBtn, overlayBtns, fingerId)
 		local inset = GetGuiInset()
 		local ix, iy = px + inset.X, py + inset.Y
 
-		-- Gunakan VirtualInputManager murni (menghasilkan InputObject asli tanpa tabel palsu)
 		if ExecutorCaps.HasVIM then
 			pcall(function()
 				if ExecutorCaps.Platform == "Mobile" then
 					ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 0, ix, iy)
 				end
-				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+				if InputState.LastMoveX ~= ix or InputState.LastMoveY ~= iy then
+					ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+					InputState.LastMoveX = ix
+					InputState.LastMoveY = iy
+				end
 				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
 			end)
 		end
@@ -425,17 +425,18 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 4. THROTTLED & CACHED DETEKTOR MEKANIK GAME (ANTI-FREEZE)
+	-- 4. O(1) DIRECT OBJECT CACHING DETECTOR (ANTI-LAG)
 	-- ========================================================================
 	local UICache = {
 		CastBtn = nil,
 		ReelBanner = nil,
 		PowerMeter = nil,
 		MinigameTrack = nil,
+		LineObj = nil,
+		BarObj = nil,
+		ProgObj = nil,
 		MinigameOverlays = {},
 		LastHudScanT = 0,
-		LastTextScanT = 0,
-		LastPowerScanT = 0,
 		LastMiniFindT = 0
 	}
 
@@ -459,10 +460,15 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 	end
 
-	-- Dibatasi maksimal 1x per 0.22 detik agar tidak membebani FPS
 	local function ScanHUD(force)
+		if UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn) then
+			if UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner) then
+				return UICache.CastBtn, UICache.ReelBanner
+			end
+		end
+
 		local now = os.clock()
-		if not force and (now - UICache.LastHudScanT) < 0.22 then
+		if not force and (now - UICache.LastHudScanT) < 0.35 then
 			local cOk = UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn)
 			local rOk = UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner)
 			return cOk and UICache.CastBtn or nil, rOk and UICache.ReelBanner or nil
@@ -518,187 +524,179 @@ function Module.Mount(container, Theme, rootGui)
 		return (col.G > col.R * 1.12) and (col.G > col.B * 1.12) and (col.G > 0.28)
 	end
 
-	local function ReadPowerBar()
-		local function parseBar(bg)
-			local ok, ratio, target = pcall(function()
-				if not (bg and bg:IsA("GuiObject") and bg.Parent and not IsOurHubUI(bg) and IsVisibleTree(bg)) then
-					return nil, nil
-				end
-				local w, h = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
-				if not ((h >= w * 1.6) and (w >= 3 and w <= 65) and (h >= 24 and h <= 280)) then
-					return nil, nil
-				end
+	local function ReadPowerBarOnce()
+		local char = LocalPlayer and LocalPlayer.Character
+		if not char then return false, 0, 0.88 end
 
-				local detectedFill = nil
-				local greenTarget = 0.88
-
-				for _, ch in ipairs(bg:GetDescendants()) do
-					if ch:IsA("GuiObject") and ch.Visible and ch ~= bg then
-						local cw, chH = ch.AbsoluteSize.X, ch.AbsoluteSize.Y
-						if cw >= w * 0.25 and cw <= w + 8 then
-							local relTop = ch.AbsolutePosition.Y - bg.AbsolutePosition.Y
-							local green = IsGreenish(ch.BackgroundColor3) or (ch:IsA("ImageLabel") and IsGreenish(ch.ImageColor3))
-
-							if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
-								greenTarget = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
-							elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
-								local r = math.clamp(chH / h, 0, 1)
-								if not detectedFill or r > detectedFill then
-									detectedFill = r
+		local foundR, foundT = nil, 0.88
+		pcall(function()
+			for _, obj in ipairs(char:GetDescendants()) do
+				if obj:IsA("GuiObject") and obj.Visible and IsVisibleTree(obj) then
+					local w, h = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
+					if (h >= w * 1.6) and (w >= 3 and w <= 65) and (h >= 24 and h <= 280) then
+						for _, ch in ipairs(obj:GetDescendants()) do
+							if ch:IsA("GuiObject") and ch.Visible and ch ~= obj then
+								local cw, chH = ch.AbsoluteSize.X, ch.AbsoluteSize.Y
+								if cw >= w * 0.25 and cw <= w + 8 then
+									local relTop = ch.AbsolutePosition.Y - obj.AbsolutePosition.Y
+									local green = IsGreenish(ch.BackgroundColor3) or (ch:IsA("ImageLabel") and IsGreenish(ch.ImageColor3))
+									if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
+										foundT = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
+									elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
+										local r = math.clamp(chH / h, 0, 1)
+										if not foundR or r > foundR then
+											foundR = r
+										end
+									end
 								end
 							end
 						end
-					end
-				end
-				return detectedFill, greenTarget
-			end)
-			if ok and ratio ~= nil then return ratio, target end
-			return nil, nil
-		end
-
-		if UICache.PowerMeter then
-			local r, t = parseBar(UICache.PowerMeter)
-			if r ~= nil then return true, r, t end
-			UICache.PowerMeter = nil
-		end
-
-		local now = os.clock()
-		if (now - UICache.LastPowerScanT) < 0.12 then
-			return false, 0, 0.88
-		end
-		UICache.LastPowerScanT = now
-
-		local char = LocalPlayer and LocalPlayer.Character
-		if char then
-			local foundObj, foundR, foundT = nil, nil, nil
-			pcall(function()
-				for _, obj in ipairs(char:GetDescendants()) do
-					if obj:IsA("GuiObject") and obj.Visible then
-						local r, t = parseBar(obj)
-						if r ~= nil then
-							foundObj, foundR, foundT = obj, r, t
+						if foundR ~= nil then
+							UICache.PowerMeter = obj
 							break
 						end
 					end
 				end
-			end)
-			if foundObj and foundR ~= nil then
-				UICache.PowerMeter = foundObj
-				return true, foundR, foundT
 			end
+		end)
+		if foundR ~= nil then
+			return true, foundR, foundT
 		end
-
 		return false, 0, 0.88
 	end
 
-	-- Hanya memeriksa elemen di dalam track minigame yang sudah di-cache (sangat ringan)
-	local function ScanMinigame()
+	-- Fast O(1) Minigame Scanner: membaca langsung dari referensi objek yang sudah di-cache
+	local function ScanMinigameFast()
+		local track = UICache.MinigameTrack
+		local lineObj = UICache.LineObj
+		local barObj = UICache.BarObj
+
+		if track and track.Parent and lineObj and lineObj.Parent and barObj and barObj.Parent then
+			if track.Visible and lineObj.Visible and barObj.Visible then
+				local tLeft = track.AbsolutePosition.X
+				local tWidth = math.max(track.AbsoluteSize.X, 1)
+				local lineNorm = math.clamp(((lineObj.AbsolutePosition.X + lineObj.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
+				local barNorm = math.clamp(((barObj.AbsolutePosition.X + barObj.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
+				local barWidthNorm = barObj.AbsoluteSize.X / tWidth
+				local progNorm = 0
+				local pObj = UICache.ProgObj
+				if pObj and pObj.Parent and pObj.Visible then
+					progNorm = math.clamp(pObj.AbsoluteSize.X / tWidth, 0, 1)
+				end
+				return true, lineNorm, barNorm, barWidthNorm, progNorm
+			end
+		end
+
+		-- Reset cache jika minigame sudah selesai
+		UICache.MinigameTrack = nil
+		UICache.LineObj = nil
+		UICache.BarObj = nil
+		UICache.ProgObj = nil
+
+		local now = os.clock()
+		if (now - UICache.LastMiniFindT) < 0.22 then
+			return false, 0.5, 0.5, 0.2, 0
+		end
+		UICache.LastMiniFindT = now
+
 		local pg = GetPlayerGui()
 		if not pg then return false, 0.5, 0.5, 0.2, 0 end
 
 		local ok, active, lineNorm, barNorm, barWidthNorm, progNorm = pcall(function()
 			local vp = GetViewportSize()
-			local track = UICache.MinigameTrack
+			local promptLbl = nil
 
-			if not (track and track.Parent and not IsOurHubUI(track) and IsVisibleTree(track) and track.AbsoluteSize.X > vp.X * 0.18) then
-				track = nil
-				UICache.MinigameTrack = nil
-				local now = os.clock()
-				if (now - UICache.LastMiniFindT) < 0.18 then
-					return false, 0.5, 0.5, 0.2, 0
-				end
-				UICache.LastMiniFindT = now
-
-				local promptLbl = nil
-				for _, desc in ipairs(pg:GetDescendants()) do
-					if not IsOurHubUI(desc) and desc:IsA("TextLabel") and desc.Visible then
-						local txt = CleanText(desc.Text)
-						if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
-							if IsVisibleTree(desc) then
-								promptLbl = desc
-								break
-							end
-						end
-					end
-				end
-
-				local scope = (promptLbl and promptLbl:FindFirstAncestorWhichIsA("ScreenGui")) or pg
-				for _, obj in ipairs(scope:GetDescendants()) do
-					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= promptLbl and obj.Visible then
-						local ow, oh = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
-						local cy = (obj.AbsolutePosition.Y + oh * 0.5) / math.max(vp.Y, 1)
-						if ow >= vp.X * 0.22 and oh >= 12 and oh <= 90 and cy >= 0.58 and cy <= 0.95 and IsVisibleTree(obj) then
-							local childFrames = 0
-							for _, ch in ipairs(obj:GetDescendants()) do
-								if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= obj and ch.AbsoluteSize.X >= 1 and ch.AbsoluteSize.X < ow * 0.85 then
-									childFrames = childFrames + 1
-								end
-							end
-							if childFrames >= 2 then
-								track = obj
-								UICache.MinigameTrack = obj
-
-								local sGui = obj:FindFirstAncestorWhichIsA("ScreenGui") or obj.Parent
-								local overlays = {}
-								if sGui then
-									for _, b in ipairs(sGui:GetDescendants()) do
-										if b:IsA("GuiButton") and b.Visible then
-											table.insert(overlays, b)
-										end
-									end
-								end
-								UICache.MinigameOverlays = overlays
-								break
-							end
+			for _, desc in ipairs(pg:GetDescendants()) do
+				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and desc.Visible then
+					local txt = CleanText(desc.Text)
+					if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
+						if IsVisibleTree(desc) then
+							promptLbl = desc
+							break
 						end
 					end
 				end
 			end
 
-			if not track then
+			local scope = (promptLbl and promptLbl:FindFirstAncestorWhichIsA("ScreenGui")) or pg
+			local foundTrack = nil
+
+			for _, obj in ipairs(scope:GetDescendants()) do
+				if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= promptLbl and obj.Visible then
+					local ow, oh = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
+					local cy = (obj.AbsolutePosition.Y + oh * 0.5) / math.max(vp.Y, 1)
+					if ow >= vp.X * 0.22 and oh >= 12 and oh <= 90 and cy >= 0.58 and cy <= 0.95 and IsVisibleTree(obj) then
+						foundTrack = obj
+						break
+					end
+				end
+			end
+
+			if not foundTrack then
 				return false, 0.5, 0.5, 0.2, 0
 			end
 
-			local tLeft = track.AbsolutePosition.X
-			local tWidth = math.max(track.AbsoluteSize.X, 1)
-			local tHeight = math.max(track.AbsoluteSize.Y, 1)
+			local tLeft = foundTrack.AbsolutePosition.X
+			local tWidth = math.max(foundTrack.AbsoluteSize.X, 1)
+			local tHeight = math.max(foundTrack.AbsoluteSize.Y, 1)
 
-			local lineCandidate, barCandidate = nil, nil
-			local progRatio = 0
+			local bestLine, bestLineW = nil, 9999
+			local bestBar, bestBarW = nil, 0
+			local bestProg, progRatio = nil, 0
 
-			local searchContainer = track.Parent or track
+			local searchContainer = foundTrack.Parent or foundTrack
 			for _, ch in ipairs(searchContainer:GetDescendants()) do
-				if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= track then
+				if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= foundTrack then
 					local w = ch.AbsoluteSize.X
 					local h = ch.AbsoluteSize.Y
 					local relX = ch.AbsolutePosition.X - tLeft
-					local relY = ch.AbsolutePosition.Y - track.AbsolutePosition.Y
+					local relY = ch.AbsolutePosition.Y - foundTrack.AbsolutePosition.Y
 
 					if relX >= -8 and (relX + w) <= (tWidth + 8) and relY >= -12 and relY <= (tHeight + 18) then
-						local centerNorm = math.clamp(((ch.AbsolutePosition.X + w * 0.5) - tLeft) / tWidth, 0, 1)
-
 						if h >= 2 and h < tHeight * 0.35 and w > h * 2 and relY >= tHeight * 0.55 then
 							local p = math.clamp(w / tWidth, 0, 1)
 							if p > progRatio and p < 0.995 then
 								progRatio = p
+								bestProg = ch
 							end
 						elseif w >= 1 and w <= math.max(14, tWidth * 0.045) and h >= tHeight * 0.45 then
-							if not lineCandidate or w < lineCandidate.w then
-								lineCandidate = { w = w, center = centerNorm }
+							if w < bestLineW then
+								bestLineW = w
+								bestLine = ch
 							end
 						elseif w >= 16 and w <= tWidth * 0.75 and h >= tHeight * 0.45 then
-							if not barCandidate or w > barCandidate.w then
-								barCandidate = { w = w, center = centerNorm }
+							if w > bestBarW then
+								bestBarW = w
+								bestBar = ch
 							end
 						end
 					end
 				end
 			end
 
-			if lineCandidate and barCandidate then
-				return true, lineCandidate.center, barCandidate.center, (barCandidate.w / tWidth), progRatio
+			if bestLine and bestBar then
+				UICache.MinigameTrack = foundTrack
+				UICache.LineObj = bestLine
+				UICache.BarObj = bestBar
+				UICache.ProgObj = bestProg
+
+				local sGui = foundTrack:FindFirstAncestorWhichIsA("ScreenGui") or foundTrack.Parent
+				local overlays = {}
+				if sGui then
+					for _, b in ipairs(sGui:GetDescendants()) do
+						if b:IsA("GuiButton") and b.Visible then
+							table.insert(overlays, b)
+						end
+					end
+				end
+				UICache.MinigameOverlays = overlays
+
+				local lNorm = math.clamp(((bestLine.AbsolutePosition.X + bestLine.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
+				local bNorm = math.clamp(((bestBar.AbsolutePosition.X + bestBar.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
+				return true, lNorm, bNorm, (bestBarW / tWidth), progRatio
 			end
-			return false, 0.5, 0.5, 0.2, progRatio
+
+			return false, 0.5, 0.5, 0.2, 0
 		end)
 
 		if ok then
@@ -771,7 +769,7 @@ function Module.Mount(container, Theme, rootGui)
 	PlatformTag.Size = UDim2.fromOffset(115, 20)
 	PlatformTag.Position = UDim2.new(1, -125, 0, 10)
 	PlatformTag.BackgroundTransparency = 1
-	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v18.0"
+	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v19.0"
 	PlatformTag.TextColor3 = C.Accent
 	PlatformTag.Font = Enum.Font.GothamBold
 	PlatformTag.TextSize = 9
@@ -1044,7 +1042,13 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	local function RefreshDiagRows()
+	-- Dibatasi maksimal 8x per detik (0.125s) agar tidak membebani font rendering Roblox
+	local function FlushDiagUI(force)
+		local now = os.clock()
+		if not force and (now - Runtime.LastUiFlushT) < 0.125 then
+			return
+		end
+		Runtime.LastUiFlushT = now
 		ValSpot.Text = Runtime.DiagSpot
 		ValCast.Text = Runtime.DiagCast
 		ValBite.Text = Runtime.DiagBite
@@ -1052,7 +1056,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 6. SAFE SPOT CAST PICKER (DENGAN AUTO-TIMEOUT & ESCAPE CANCEL)
+	-- 6. SAFE SPOT CAST PICKER
 	-- ========================================================================
 	local function BeginSpotPicker()
 		if Runtime.PickingSpot then return end
@@ -1109,7 +1113,7 @@ function Module.Mount(container, Theme, rootGui)
 			SpotCoordLbl.Text = string.format("Terkunci: X=%d, Y=%d", sx, sy)
 			SpotCoordLbl.TextColor3 = C.Success
 			Runtime.DiagSpot = string.format("X:%d Y:%d (OK)", sx, sy)
-			RefreshDiagRows()
+			FlushDiagUI(true)
 			UpdateReticleVisual()
 
 			FinishPicker(false)
@@ -1118,7 +1122,6 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 		table.insert(Conns, pickConn)
 
-		-- Pengaman anti-stuck: kembalikan UI otomatis jika tidak memilih dalam 15 detik
 		task.delay(15, function()
 			if Runtime.PickingSpot then
 				FinishPicker(true)
@@ -1127,7 +1130,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 7. CORE 4-STEP FISHING LOOP (NON-BLOCKING & SAFE)
+	-- 7. CORE 4-STEP FISHING LOOP (ZERO-LAG ENGINE)
 	-- ========================================================================
 	local function WaitInterruptible(sec, sid)
 		local deadline = os.clock() + sec
@@ -1135,7 +1138,7 @@ function Module.Mount(container, Theme, rootGui)
 			if not Runtime.Running or Runtime.SessionId ~= sid then
 				return false
 			end
-			task.wait(0.025)
+			task.wait(0.03)
 		end
 		return true
 	end
@@ -1151,9 +1154,9 @@ function Module.Mount(container, Theme, rootGui)
 
 				local sx, sy = GetSpotPixel()
 				Runtime.DiagSpot = string.format("X:%d Y:%d", sx, sy)
-				RefreshDiagRows()
+				FlushDiagUI(true)
 
-				local miniAlready = ScanMinigame()
+				local miniAlready = ScanMinigameFast()
 				local _, reelAlready = ScanHUD(true)
 
 				if not miniAlready and not reelAlready then
@@ -1188,7 +1191,9 @@ function Module.Mount(container, Theme, rootGui)
 
 					local t0 = os.clock()
 					local prevRatio, prevT, peakRatio = 0, t0, 0
-					local meterSeen = false
+					local meterChecked = false
+					local hasPowerBar = false
+					local targetSec = Config.PerfectCastEnabled and (Config.HoldCastMs / 1000) or 0.45
 
 					while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -1196,34 +1201,40 @@ function Module.Mount(container, Theme, rootGui)
 							return
 						end
 
-						local found, ratio, greenZone = ReadPowerBar()
 						local now = os.clock()
+						if not meterChecked and (now - t0) >= 0.08 then
+							meterChecked = true
+							hasPowerBar = ReadPowerBarOnce()
+						end
 
-						if found then
-							meterSeen = true
-							ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
-							Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
-							RefreshDiagRows()
+						if hasPowerBar and UICache.PowerMeter and UICache.PowerMeter.Parent then
+							local found, ratio, greenZone = ReadPowerBarOnce()
+							if found then
+								ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+								Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
+								FlushDiagUI(false)
 
-							if not Config.PerfectCastEnabled and ratio >= 0.45 then
-								break
+								if not Config.PerfectCastEnabled and ratio >= 0.45 then
+									break
+								end
+
+								local dt = math.max(now - prevT, 0.001)
+								local vel = (ratio - prevRatio) / dt
+								if ratio > peakRatio then peakRatio = ratio end
+
+								local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
+								if (vel > 0.02 and pred >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+									break
+								end
+								prevRatio, prevT = ratio, now
 							end
-
-							local dt = math.max(now - prevT, 0.001)
-							local vel = (ratio - prevRatio) / dt
-							if ratio > peakRatio then peakRatio = ratio end
-
-							local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
-							if (vel > 0.02 and pred >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
-								break
-							end
-							prevRatio, prevT = ratio, now
-						elseif not meterSeen then
-							local targetSec = Config.PerfectCastEnabled and (Config.HoldCastMs / 1000) or 0.45
+						else
 							local elapsed = now - t0
-							ProgFill.Size = UDim2.new(math.clamp(elapsed / targetSec, 0, 1), 0, 1, 0)
-							Runtime.DiagCast = string.format("Hold %d/%dms", math.floor(elapsed * 1000), Config.HoldCastMs)
-							RefreshDiagRows()
+							if (now - Runtime.LastUiFlushT) >= 0.125 then
+								ProgFill.Size = UDim2.new(math.clamp(elapsed / targetSec, 0, 1), 0, 1, 0)
+								Runtime.DiagCast = string.format("Hold %d/%dms", math.floor(elapsed * 1000), Config.HoldCastMs)
+								FlushDiagUI(true)
+							end
 							if elapsed >= targetSec then
 								break
 							end
@@ -1242,7 +1253,7 @@ function Module.Mount(container, Theme, rootGui)
 					while os.clock() < confirmDeadline do
 						if not Runtime.Running or Runtime.SessionId ~= sid then return end
 						local _, rBanner = ScanHUD(true)
-						local mNow = ScanMinigame()
+						local mNow = ScanMinigameFast()
 						if not isPerfect then
 							isPerfect = HasTextInGame("perfect cast")
 						end
@@ -1250,12 +1261,12 @@ function Module.Mount(container, Theme, rootGui)
 							castOk = true
 							break
 						end
-						task.wait(0.06)
+						task.wait(0.08)
 					end
 
 					if not castOk then
 						Runtime.DiagCast = "Gagal (Ulang)"
-						RefreshDiagRows()
+						FlushDiagUI(true)
 						Log("Umpan belum masuk air. Pastikan Spot Cast tepat di atas air!", true)
 						WaitInterruptible(0.6, sid)
 						return
@@ -1269,56 +1280,78 @@ function Module.Mount(container, Theme, rootGui)
 					else
 						Runtime.DiagCast = "Cast Masuk Air"
 					end
-					RefreshDiagRows()
+					FlushDiagUI(true)
 				end
 
-				-- STEP 3: REEL IN... (TUNGGU UMPAN DIMAKAN IKAN)
-				if not ScanMinigame() then
+				-- STEP 3: REEL IN... (EVENT-DRIVEN LISTENER AGAR NOL LAG)
+				if not ScanMinigameFast() then
 					Runtime.CurrentState = States.WAITING_FOR_BITE
 					Runtime.StateEnteredAt = os.clock()
 					SetActiveStep(3, "Step 3 · Reel In (Menunggu Bite)", "STEP 3/4", C.Accent)
 					Runtime.DiagBite = "Menunggu..."
-					RefreshDiagRows()
+					FlushDiagUI(true)
+
+					local biteFlag = false
+					local pg = GetPlayerGui()
+					local biteConn = nil
+					if pg then
+						biteConn = pg.DescendantAdded:Connect(function(desc)
+							if biteFlag or IsOurHubUI(desc) then return end
+							if desc:IsA("TextLabel") then
+								local t = CleanText(desc.Text)
+								if string.find(t, "click & hold", 1, true) or string.find(t, "hold anywhere", 1, true) then
+									biteFlag = true
+								end
+							end
+						end)
+					end
 
 					local waitT0 = os.clock()
 					local gotBite = false
 
 					while (os.clock() - waitT0) < (Config.BiteTimeoutMs / 1000) do
-						if not Runtime.Running or Runtime.SessionId ~= sid then return end
+						if not Runtime.Running or Runtime.SessionId ~= sid then
+							if biteConn then pcall(function() biteConn:Disconnect() end) end
+							return
+						end
 
-						local miniNow = ScanMinigame()
-						if miniNow then
+						if biteFlag or ScanMinigameFast() then
 							gotBite = true
 							break
 						end
 
-						local _, rBanner = ScanHUD(false)
-						if (os.clock() - waitT0) > 2.5 and not rBanner then
-							if HasTextInGame("click & hold") then
-								gotBite = true
-								break
+						if (os.clock() - waitT0) > 2.5 then
+							local _, rBanner = ScanHUD(false)
+							if not rBanner then
+								if HasTextInGame("click & hold") then
+									gotBite = true
+									break
+								end
+								if biteConn then pcall(function() biteConn:Disconnect() end) end
+								Runtime.DiagBite = "Terlepas"
+								FlushDiagUI(true)
+								Log("Spanduk 'Reel In...' hilang, mengulang lemparan...", true)
+								return
 							end
-							Runtime.DiagBite = "Terlepas"
-							RefreshDiagRows()
-							Log("Spanduk 'Reel In...' hilang, mengulang lemparan...", true)
-							return
 						end
 
-						task.wait(0.06)
+						task.wait(0.08)
 					end
+
+					if biteConn then pcall(function() biteConn:Disconnect() end) end
 
 					if not gotBite then
 						Runtime.DiagBite = "Timeout 30s"
-						RefreshDiagRows()
+						FlushDiagUI(true)
 						Log("Ikan belum memakan umpan (30d), melempar ulang...", true)
 						return
 					end
 
 					Runtime.DiagBite = "BITE!"
-					RefreshDiagRows()
+					FlushDiagUI(true)
 				end
 
-				-- STEP 4: MEKANIK MINI BAR (IKUTI GARIS LURUS TEGAK "|")
+				-- STEP 4: MEKANIK MINI BAR (FAST O(1) TRACKING)
 				Runtime.CurrentState = States.MINIGAME_ACTIVE
 				Runtime.StateEnteredAt = os.clock()
 				SetActiveStep(4, "Step 4 · Mini Bar (Melacak Garis |)", "STEP 4/4", C.Success)
@@ -1335,13 +1368,12 @@ function Module.Mount(container, Theme, rootGui)
 						return
 					end
 
-					local active, lineNorm, barNorm, barWidthNorm, progNorm = ScanMinigame()
+					local active, lineNorm, barNorm, barWidthNorm, progNorm = ScanMinigameFast()
 					local now = os.clock()
 					if progNorm > lastProg then lastProg = progNorm end
 
 					if active then
 						missingFrames = 0
-						ProgFill.Size = UDim2.new(math.clamp(lastProg > 0 and lastProg or lineNorm, 0, 1), 0, 1, 0)
 
 						local dt = math.max(now - prevT, 0.01)
 						local vLine = prevLine and ((lineNorm - prevLine) / dt) or 0
@@ -1376,11 +1408,14 @@ function Module.Mount(container, Theme, rootGui)
 							Input.Release("minigame")
 						end
 
-						Runtime.DiagMini = string.format("|:%d%% Bar:%d%% %s", math.floor(lineNorm * 100), math.floor(barNorm * 100), Input.IsHeld("minigame") and "HOLD" or "REL")
-						RefreshDiagRows()
+						if (now - Runtime.LastUiFlushT) >= 0.125 then
+							ProgFill.Size = UDim2.new(math.clamp(lastProg > 0 and lastProg or lineNorm, 0, 1), 0, 1, 0)
+							Runtime.DiagMini = string.format("|:%d%% Bar:%d%% %s", math.floor(lineNorm * 100), math.floor(barNorm * 100), Input.IsHeld("minigame") and "HOLD" or "REL")
+							FlushDiagUI(true)
+						end
 					else
 						missingFrames = missingFrames + 1
-						if missingFrames >= 8 then
+						if missingFrames >= 6 then
 							break
 						end
 					end
@@ -1394,12 +1429,15 @@ function Module.Mount(container, Theme, rootGui)
 
 				Stats.TotalCatch = Stats.TotalCatch + 1
 				Runtime.DiagMini = "Selesai (#" .. tostring(Stats.TotalCatch) .. ")"
-				RefreshDiagRows()
+				FlushDiagUI(true)
 				Log("Ikan berhasil ditangkap! Total: " .. tostring(Stats.TotalCatch))
 
 				if not WaitInterruptible(Config.PostCatchDelayMs / 1000, sid) then return end
 				ProgFill.Size = UDim2.new(0, 0, 1, 0)
 				UICache.MinigameTrack = nil
+				UICache.LineObj = nil
+				UICache.BarObj = nil
+				UICache.ProgObj = nil
 			end)
 
 			if not ok then
@@ -1408,7 +1446,7 @@ function Module.Mount(container, Theme, rootGui)
 				WaitInterruptible(0.8, sid)
 			end
 
-			task.wait(0.025)
+			task.wait(0.03)
 		end
 
 		Input.ReleaseAll()
@@ -1454,7 +1492,7 @@ function Module.Mount(container, Theme, rootGui)
 
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = C.Danger }):Play()
-		Log("Auto Fishing v18.0 berjalan.")
+		Log("Auto Fishing v19.0 (Zero-Lag) berjalan.")
 		table.insert(Threads, task.spawn(function()
 			RunFishingLoop(sid)
 		end))
