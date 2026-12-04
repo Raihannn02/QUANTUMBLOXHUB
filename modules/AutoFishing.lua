@@ -74,6 +74,17 @@ function Module.Mount(container, Theme, rootGui)
 		SpotNY = nil
 	}
 
+	-- Override default dari database map (maps.lua) bila tersedia
+	do
+		local fp = MapData.Fishing
+		if type(fp) == "table" then
+			Config.HoldCastMs = tonumber(fp.DefaultHoldMs) or Config.HoldCastMs
+			Config.ChargeMaxMs = tonumber(fp.ChargeMaxMs) or Config.ChargeMaxMs
+			Config.RodHotbarSlot = tonumber(fp.RodHotbarSlot) or Config.RodHotbarSlot
+			Config.PostCatchDelayMs = tonumber(fp.PostCatchDelayMs) or Config.PostCatchDelayMs
+		end
+	end
+
 	local Runtime = {
 		Running = false,
 		SessionId = 0,
