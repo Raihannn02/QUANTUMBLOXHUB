@@ -1,11 +1,12 @@
--- QUANTUMBLOXHUB - Core Hub Controller (Android Edition)
+-- QUANTUMBLOXHUB v2.0 - Unified Professional Hub (Android Edition)
 local Players = game:GetService("Players")
 local CoreGui = game:GetService("CoreGui")
 local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
 
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/"
 
--- 1. Single Instance & Safe Parent
+-- 1. Safe Parent & Single Instance Cleanup
 local okHui, hui = pcall(function() return type(gethui) == "function" and gethui() or nil end)
 local GuiParent = (okHui and hui) or (pcall(function() local f = Instance.new("Folder", CoreGui) f:Destroy() end) and CoreGui) or Players.LocalPlayer:WaitForChild("PlayerGui")
 
@@ -14,200 +15,328 @@ if GuiParent:FindFirstChild("QuantumBloxHub_UI") then
 end
 
 local Conns = {}
-local LoadedModules = {}
+local ModuleCleanups = {}
 
--- 2. Main ScreenGui & Frame
+-- Palet Warna Obsidian Slate
+local Theme = {
+	Bg = Color3.fromRGB(13, 17, 23),
+	Surface = Color3.fromRGB(22, 27, 34),
+	SurfaceHover = Color3.fromRGB(30, 37, 46),
+	Border = Color3.fromRGB(48, 54, 61),
+	Accent = Color3.fromRGB(56, 189, 248),
+	AccentDark = Color3.fromRGB(18, 45, 66),
+	Text = Color3.fromRGB(240, 246, 252),
+	SubText = Color3.fromRGB(139, 148, 158),
+	Success = Color3.fromRGB(46, 160, 67),
+	Danger = Color3.fromRGB(218, 54, 51)
+}
+
+-- 2. ScreenGui Utama
 local ScreenGui = Instance.new("ScreenGui")
 ScreenGui.Name = "QuantumBloxHub_UI"
 ScreenGui.ResetOnSpawn = false
 ScreenGui.DisplayOrder = 999999
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 ScreenGui.Parent = GuiParent
 
+-- Floating Pill (Muncul saat Hub di-minimize)
+local PillBtn = Instance.new("TextButton", ScreenGui)
+PillBtn.Name = "FloatingPill"
+PillBtn.Size = UDim2.fromOffset(115, 34)
+PillBtn.Position = UDim2.new(0, 14, 0.25, 0)
+PillBtn.BackgroundColor3 = Theme.Surface
+PillBtn.Text = "  QBH  ·  Open"
+PillBtn.TextColor3 = Theme.Accent
+PillBtn.Font = Enum.Font.GothamBold
+PillBtn.TextSize = 12
+PillBtn.Visible = false
+PillBtn.Active = true
+Instance.new("UICorner", PillBtn).CornerRadius = UDim.new(1, 0)
+local PillStroke = Instance.new("UIStroke", PillBtn)
+PillStroke.Color = Theme.Accent
+PillStroke.Thickness = 1.2
+
+-- Main Window
 local Main = Instance.new("Frame", ScreenGui)
-Main.Size = UDim2.fromOffset(340, 230)
-Main.Position = UDim2.new(0.5, -170, 0.3, 0)
-Main.BackgroundColor3 = Color3.fromRGB(18, 22, 30)
+Main.Name = "MainWindow"
+Main.Size = UDim2.fromOffset(420, 275)
+Main.Position = UDim2.new(0.5, -210, 0.5, -137)
+Main.BackgroundColor3 = Theme.Bg
+Main.BorderSizePixel = 0
 Main.Active = true
-Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 10)
-local Stroke = Instance.new("UIStroke", Main)
-Stroke.Color = Color3.fromRGB(55, 70, 95)
+Instance.new("UICorner", Main).CornerRadius = UDim.new(0, 12)
+local MainStroke = Instance.new("UIStroke", Main)
+MainStroke.Color = Theme.Border
+MainStroke.Thickness = 1.5
 
--- Header & Drag Support
-local TopBar = Instance.new("Frame", Main)
-TopBar.Size = UDim2.new(1, 0, 0, 32)
-TopBar.BackgroundColor3 = Color3.fromRGB(26, 32, 44)
-Instance.new("UICorner", TopBar).CornerRadius = UDim.new(0, 10)
+-- Header Bar
+local Header = Instance.new("Frame", Main)
+Header.Size = UDim2.new(1, 0, 0, 38)
+Header.BackgroundColor3 = Theme.Surface
+Header.BorderSizePixel = 0
+Instance.new("UICorner", Header).CornerRadius = UDim.new(0, 12)
 
-local Title = Instance.new("TextLabel", TopBar)
-Title.Size = UDim2.new(1, -45, 1, 0)
-Title.Position = UDim2.fromOffset(12, 0)
-Title.BackgroundTransparency = 1
-Title.Text = "QUANTUMBLOXHUB  v1.0"
-Title.TextColor3 = Color3.fromRGB(110, 220, 255)
-Title.Font = Enum.Font.GothamBold
-Title.TextSize = 13
-Title.TextXAlignment = Enum.TextXAlignment.Left
+local HeaderFix = Instance.new("Frame", Header)
+HeaderFix.Size = UDim2.new(1, 0, 0, 10)
+HeaderFix.Position = UDim2.new(0, 0, 1, -10)
+HeaderFix.BackgroundColor3 = Theme.Surface
+HeaderFix.BorderSizePixel = 0
 
-local CloseBtn = Instance.new("TextButton", TopBar)
-CloseBtn.Size = UDim2.fromOffset(24, 24)
-CloseBtn.Position = UDim2.new(1, -28, 0, 4)
-CloseBtn.BackgroundColor3 = Color3.fromRGB(190, 55, 55)
-CloseBtn.Text = "X"
+local HeaderLine = Instance.new("Frame", Header)
+HeaderLine.Size = UDim2.new(1, 0, 0, 1)
+HeaderLine.Position = UDim2.new(0, 0, 1, -1)
+HeaderLine.BackgroundColor3 = Theme.Border
+HeaderLine.BorderSizePixel = 0
+
+local LogoDot = Instance.new("Frame", Header)
+LogoDot.Size = UDim2.fromOffset(10, 10)
+LogoDot.Position = UDim2.fromOffset(14, 14)
+LogoDot.BackgroundColor3 = Theme.Accent
+Instance.new("UICorner", LogoDot).CornerRadius = UDim.new(1, 0)
+
+local TitleLbl = Instance.new("TextLabel", Header)
+TitleLbl.Size = UDim2.new(0, 165, 1, 0)
+TitleLbl.Position = UDim2.fromOffset(32, 0)
+TitleLbl.BackgroundTransparency = 1
+TitleLbl.Text = "QUANTUMBLOXHUB"
+TitleLbl.TextColor3 = Theme.Text
+TitleLbl.Font = Enum.Font.GothamBold
+TitleLbl.TextSize = 13
+TitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+local VerBadge = Instance.new("TextLabel", Header)
+VerBadge.Size = UDim2.fromOffset(42, 18)
+VerBadge.Position = UDim2.fromOffset(175, 10)
+VerBadge.BackgroundColor3 = Theme.AccentDark
+VerBadge.Text = "v2.0"
+VerBadge.TextColor3 = Theme.Accent
+VerBadge.Font = Enum.Font.GothamBold
+VerBadge.TextSize = 10
+Instance.new("UICorner", VerBadge).CornerRadius = UDim.new(0, 5)
+
+local MinBtn = Instance.new("TextButton", Header)
+MinBtn.Size = UDim2.fromOffset(26, 24)
+MinBtn.Position = UDim2.new(1, -62, 0, 7)
+MinBtn.BackgroundColor3 = Theme.SurfaceHover
+MinBtn.Text = "—"
+MinBtn.TextColor3 = Theme.SubText
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.TextSize = 12
+Instance.new("UICorner", MinBtn).CornerRadius = UDim.new(0, 6)
+
+local CloseBtn = Instance.new("TextButton", Header)
+CloseBtn.Size = UDim2.fromOffset(26, 24)
+CloseBtn.Position = UDim2.new(1, -32, 0, 7)
+CloseBtn.BackgroundColor3 = Theme.Danger
+CloseBtn.Text = "✕"
 CloseBtn.TextColor3 = Color3.new(1, 1, 1)
 CloseBtn.Font = Enum.Font.GothamBold
-CloseBtn.TextSize = 12
+CloseBtn.TextSize = 11
 Instance.new("UICorner", CloseBtn).CornerRadius = UDim.new(0, 6)
 
-local drag, dStart, pStart = false, nil, nil
-table.insert(Conns, TopBar.InputBegan:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
-		drag, dStart, pStart = true, i.Position, Main.Position
-	end
-end))
-table.insert(Conns, UIS.InputChanged:Connect(function(i)
-	if drag and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
-		local d = i.Position - dStart
-		Main.Position = UDim2.new(pStart.X.Scale, pStart.X.Offset + d.X, pStart.Y.Scale, pStart.Y.Offset + d.Y)
-	end
-end))
-table.insert(Conns, UIS.InputEnded:Connect(function(i)
-	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then drag = false end
+-- Fungsi Drag Universal (Header & Pill)
+local function MakeDraggable(handle, target)
+	local dragging, dStart, pStart = false, nil, nil
+	table.insert(Conns, handle.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging, dStart, pStart = true, i.Position, target.Position
+		end
+	end))
+	table.insert(Conns, UIS.InputChanged:Connect(function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+			local d = i.Position - dStart
+			target.Position = UDim2.new(pStart.X.Scale, pStart.X.Offset + d.X, pStart.Y.Scale, pStart.Y.Offset + d.Y)
+		end
+	end))
+	table.insert(Conns, UIS.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+			dragging = false
+		end
+	end))
+end
+
+MakeDraggable(Header, Main)
+MakeDraggable(PillBtn, PillBtn)
+
+-- Minimize / Restore Logic
+table.insert(Conns, MinBtn.MouseButton1Click:Connect(function()
+	Main.Visible = false
+	PillBtn.Visible = true
 end))
 
--- 3. Sidebar Tab & Content Container
+table.insert(Conns, PillBtn.MouseButton1Click:Connect(function()
+	PillBtn.Visible = false
+	Main.Visible = true
+end))
+
+-- 3. Sidebar Navigation
 local Sidebar = Instance.new("Frame", Main)
-Sidebar.Size = UDim2.new(0, 90, 1, -42)
-Sidebar.Position = UDim2.fromOffset(8, 36)
-Sidebar.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+Sidebar.Size = UDim2.new(0, 108, 1, -48)
+Sidebar.Position = UDim2.fromOffset(8, 43)
+Sidebar.BackgroundColor3 = Theme.Surface
+Sidebar.BorderSizePixel = 0
 Instance.new("UICorner", Sidebar).CornerRadius = UDim.new(0, 8)
+local SideStroke = Instance.new("UIStroke", Sidebar)
+SideStroke.Color = Theme.Border
 
 local ContentArea = Instance.new("Frame", Main)
-ContentArea.Size = UDim2.new(1, -112, 1, -42)
-ContentArea.Position = UDim2.fromOffset(104, 36)
-ContentArea.BackgroundColor3 = Color3.fromRGB(24, 29, 40)
+ContentArea.Size = UDim2.new(1, -130, 1, -48)
+ContentArea.Position = UDim2.fromOffset(122, 43)
+ContentArea.BackgroundColor3 = Theme.Surface
+ContentArea.BorderSizePixel = 0
 Instance.new("UICorner", ContentArea).CornerRadius = UDim.new(0, 8)
+local ContentStroke = Instance.new("UIStroke", ContentArea)
+ContentStroke.Color = Theme.Border
 
 local Tabs = {}
-local ActiveTab = nil
+local function SelectTab(name)
+	for tName, tObj in pairs(Tabs) do
+		local active = (tName == name)
+		tObj.Page.Visible = active
+		tObj.Indicator.Visible = active
+		TweenService:Create(tObj.Btn, TweenInfo.new(0.18), {
+			BackgroundColor3 = active and Theme.SurfaceHover or Theme.Surface,
+			TextColor3 = active and Theme.Text or Theme.SubText
+		}):Play()
+	end
+end
 
-local function CreateTab(name, orderY)
+local function CreateTab(name, orderIdx)
 	local btn = Instance.new("TextButton", Sidebar)
-	btn.Size = UDim2.new(1, -10, 0, 30)
-	btn.Position = UDim2.fromOffset(5, 6 + (orderY * 35))
-	btn.BackgroundColor3 = Color3.fromRGB(34, 42, 56)
-	btn.Text = name
-	btn.TextColor3 = Color3.fromRGB(180, 195, 215)
-	btn.Font = Enum.Font.GothamBold
+	btn.Size = UDim2.new(1, -12, 0, 32)
+	btn.Position = UDim2.fromOffset(6, 8 + (orderIdx * 38))
+	btn.BackgroundColor3 = Theme.Surface
+	btn.Text = "   " .. name
+	btn.TextColor3 = Theme.SubText
+	btn.Font = Enum.Font.GothamSemibold
 	btn.TextSize = 11
+	btn.TextXAlignment = Enum.TextXAlignment.Left
 	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
 
-	local page = Instance.new("Frame", ContentArea)
-	page.Size = UDim2.new(1, -12, 1, -12)
-	page.Position = UDim2.fromOffset(6, 6)
+	local indicator = Instance.new("Frame", btn)
+	indicator.Size = UDim2.new(0, 3, 0, 18)
+	indicator.Position = UDim2.fromOffset(2, 7)
+	indicator.BackgroundColor3 = Theme.Accent
+	indicator.Visible = false
+	Instance.new("UICorner", indicator).CornerRadius = UDim.new(1, 0)
+
+	local page = Instance.new("ScrollingFrame", ContentArea)
+	page.Size = UDim2.new(1, -8, 1, -8)
+	page.Position = UDim2.fromOffset(4, 4)
 	page.BackgroundTransparency = 1
+	page.BorderSizePixel = 0
+	page.ScrollBarThickness = 3
+	page.ScrollBarImageColor3 = Theme.Border
+	page.CanvasSize = UDim2.new(0, 0, 0, 0)
+	page.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	page.Visible = false
 
-	Tabs[name] = { Btn = btn, Page = page }
-
+	Tabs[name] = { Btn = btn, Page = page, Indicator = indicator }
 	table.insert(Conns, btn.MouseButton1Click:Connect(function()
-		for tName, tObj in pairs(Tabs) do
-			local isSel = (tName == name)
-			tObj.Page.Visible = isSel
-			tObj.Btn.BackgroundColor3 = isSel and Color3.fromRGB(45, 130, 210) or Color3.fromRGB(34, 42, 56)
-			tObj.Btn.TextColor3 = isSel and Color3.new(1, 1, 1) or Color3.fromRGB(180, 195, 215)
-		end
-		ActiveTab = name
+		SelectTab(name)
 	end))
-
 	return page
 end
 
--- Buat Daftar Tab Fitur
 local PageFishing = CreateTab("Fishing", 0)
 local PageBFG     = CreateTab("Auto BFG", 1)
 local PageSystem  = CreateTab("System", 2)
 
--- Helper Pembuat Tombol di dalam Tab
-local function AddActionBtn(parent, yPos, text, color, callback)
-	local b = Instance.new("TextButton", parent)
-	b.Size = UDim2.new(1, 0, 0, 34)
-	b.Position = UDim2.fromOffset(0, yPos)
-	b.BackgroundColor3 = color
-	b.Text = text
-	b.TextColor3 = Color3.new(1, 1, 1)
-	b.Font = Enum.Font.GothamBold
-	b.TextSize = 12
-	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
-	table.insert(Conns, b.MouseButton1Click:Connect(callback))
-	return b
+-- Helper Loader Modul Eksternal
+local function LoadModuleIntoPage(relPath, targetPage)
+	local statusLbl = Instance.new("TextLabel", targetPage)
+	statusLbl.Size = UDim2.new(1, -12, 0, 30)
+	statusLbl.Position = UDim2.fromOffset(6, 6)
+	statusLbl.BackgroundTransparency = 1
+	statusLbl.Text = "Memuat " .. relPath .. "..."
+	statusLbl.TextColor3 = Theme.Accent
+	statusLbl.Font = Enum.Font.GothamSemibold
+	statusLbl.TextSize = 11
+
+	task.spawn(function()
+		local url = BASE_URL .. relPath .. "?t=" .. tostring(os.time())
+		local ok, code = pcall(function() return game:HttpGet(url) end)
+		if not ok or type(code) ~= "string" or #code == 0 then
+			statusLbl.Text = "Gagal mengunduh: " .. relPath
+			statusLbl.TextColor3 = Theme.Danger
+			return
+		end
+		local fn, err = loadstring(code, "@" .. relPath)
+		if not fn then
+			statusLbl.Text = "Syntax error: " .. tostring(err)
+			statusLbl.TextColor3 = Theme.Danger
+			return
+		end
+		local okMod, mod = pcall(fn)
+		if okMod and type(mod) == "table" and type(mod.Mount) == "function" then
+			statusLbl:Destroy()
+			local cleanupFn = mod.Mount(targetPage, Theme, ScreenGui)
+			if type(cleanupFn) == "function" then
+				table.insert(ModuleCleanups, cleanupFn)
+			end
+		else
+			statusLbl.Text = "Modul dimuat (format lama)."
+		end
+	end)
 end
 
--- Helper Remote Module Loader dari GitHub
-local function LoadGitHubModule(relPath)
-	if LoadedModules[relPath] then return LoadedModules[relPath] end
-	local url = BASE_URL .. relPath .. "?t=" .. tostring(os.time())
-	local ok, code = pcall(function() return game:HttpGet(url) end)
-	if not ok or type(code) ~= "string" or #code == 0 then
-		warn("[QUANTUMBLOXHUB] Gagal memuat modul:", relPath)
-		return nil
-	end
-	local fn, err = loadstring(code, "@" .. relPath)
-	if not fn then
-		warn("[QUANTUMBLOXHUB] Syntax error di", relPath, ":", err)
-		return nil
-	end
-	local mod = fn()
-	LoadedModules[relPath] = mod
-	return mod
-end
+-- Muat Auto Fishing langsung ke dalam Tab Fishing
+LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing)
 
--- Isi Tab 1: Fishing
-local statusFish = Instance.new("TextLabel", PageFishing)
-statusFish.Size = UDim2.new(1, 0, 0, 24)
-statusFish.BackgroundTransparency = 1
-statusFish.Text = "Module: Auto Fishing v6.3"
-statusFish.TextColor3 = Color3.fromRGB(140, 230, 180)
-statusFish.Font = Enum.Font.GothamSemibold
-statusFish.TextSize = 11
+-- Isi Tab Auto BFG
+local bfgCard = Instance.new("Frame", PageBFG)
+bfgCard.Size = UDim2.new(1, -12, 0, 90)
+bfgCard.Position = UDim2.fromOffset(6, 6)
+bfgCard.BackgroundColor3 = Theme.Bg
+Instance.new("UICorner", bfgCard).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", bfgCard).Color = Theme.Border
 
-AddActionBtn(PageFishing, 30, "Launch Auto Fishing UI", Color3.fromRGB(45, 165, 100), function()
-	statusFish.Text = "Loading modules/AutoFishing.lua..."
-	local mod = LoadGitHubModule("modules/AutoFishing.lua")
-	statusFish.Text = mod and "Auto Fishing Loaded!" or "Gagal memuat (cek Repo/Public)"
-end)
+local bfgTitle = Instance.new("TextLabel", bfgCard)
+bfgTitle.Size = UDim2.new(1, -20, 0, 24)
+bfgTitle.Position = UDim2.fromOffset(10, 8)
+bfgTitle.BackgroundTransparency = 1
+bfgTitle.Text = "Auto BFG Module"
+bfgTitle.TextColor3 = Theme.Text
+bfgTitle.Font = Enum.Font.GothamBold
+bfgTitle.TextSize = 12
+bfgTitle.TextXAlignment = Enum.TextXAlignment.Left
 
--- Isi Tab 2: Auto BFG (Placeholder Siap Pakai)
-local statusBfg = Instance.new("TextLabel", PageBFG)
-statusBfg.Size = UDim2.new(1, 0, 0, 24)
-statusBfg.BackgroundTransparency = 1
-statusBfg.Text = "Module: Auto BFG (Ready to Hook)"
-statusBfg.TextColor3 = Color3.fromRGB(255, 200, 110)
-statusBfg.Font = Enum.Font.GothamSemibold
-statusBfg.TextSize = 11
+local bfgDesc = Instance.new("TextLabel", bfgCard)
+bfgDesc.Size = UDim2.new(1, -20, 0, 44)
+bfgDesc.Position = UDim2.fromOffset(10, 34)
+bfgDesc.BackgroundTransparency = 1
+bfgDesc.Text = "Slot modul siap digunakan. Tambahkan file modules/AutoBFG.lua di repository untuk mengaktifkan fitur ini."
+bfgDesc.TextColor3 = Theme.SubText
+bfgDesc.Font = Enum.Font.Gotham
+bfgDesc.TextSize = 11
+bfgDesc.TextWrapped = true
+bfgDesc.TextXAlignment = Enum.TextXAlignment.Left
 
-AddActionBtn(PageBFG, 30, "Launch Auto BFG", Color3.fromRGB(210, 130, 40), function()
-	statusBfg.Text = "Loading modules/AutoBFG.lua..."
-	local mod = LoadGitHubModule("modules/AutoBFG.lua")
-	statusBfg.Text = mod and "Auto BFG Loaded!" or "File modules/AutoBFG.lua belum ada"
-end)
+-- Isi Tab System
+local sysCard = Instance.new("Frame", PageSystem)
+sysCard.Size = UDim2.new(1, -12, 0, 120)
+sysCard.Position = UDim2.fromOffset(6, 6)
+sysCard.BackgroundColor3 = Theme.Bg
+Instance.new("UICorner", sysCard).CornerRadius = UDim.new(0, 8)
+Instance.new("UIStroke", sysCard).Color = Theme.Border
 
--- Isi Tab 3: System Info
-local infoLbl = Instance.new("TextLabel", PageSystem)
-infoLbl.Size = UDim2.new(1, 0, 1, 0)
-infoLbl.BackgroundTransparency = 1
-infoLbl.Text = "QUANTUMBLOXHUB\nRepo: Raihannn02/QUANTUMBLOXHUB\nStatus: Connected"
-infoLbl.TextColor3 = Color3.fromRGB(200, 210, 225)
-infoLbl.Font = Enum.Font.Gotham
-infoLbl.TextSize = 11
-infoLbl.TextWrapped = true
+local sysText = Instance.new("TextLabel", sysCard)
+sysText.Size = UDim2.new(1, -20, 1, -16)
+sysText.Position = UDim2.fromOffset(10, 8)
+sysText.BackgroundTransparency = 1
+sysText.Text = "QUANTUMBLOXHUB v2.0\nAuthor: Raihannn02\nPlatform: Android Luau\nStatus: Connected & Active\n\nTips: Tekan tombol [—] di pojok kanan atas untuk mengecilkan Hub menjadi tombol melayang."
+sysText.TextColor3 = Theme.SubText
+sysText.Font = Enum.Font.Gotham
+sysText.TextSize = 11
+sysText.TextWrapped = true
+sysText.TextXAlignment = Enum.TextXAlignment.Left
+sysText.TextYAlignment = Enum.TextYAlignment.Top
 
--- Aktifkan Tab pertama secara default
-Tabs["Fishing"].Page.Visible = true
-Tabs["Fishing"].Btn.BackgroundColor3 = Color3.fromRGB(45, 130, 210)
-Tabs["Fishing"].Btn.TextColor3 = Color3.new(1, 1, 1)
+SelectTab("Fishing")
 
--- Cleanup saat ditutup
+-- Cleanup Total saat Tombol X ditekan
 table.insert(Conns, CloseBtn.MouseButton1Click:Connect(function()
+	for _, fn in ipairs(ModuleCleanups) do pcall(fn) end
 	for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
 	ScreenGui:Destroy()
 end))
