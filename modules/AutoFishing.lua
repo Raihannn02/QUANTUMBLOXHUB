@@ -1,14 +1,13 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v14.1 (Own A World - Vertical Line "|" Tracker)
+-- QUANTUMBLOXHUB Module: Auto Fishing v15.0 (15-State Machine + Windows/Mobile Unified Core)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
 local TweenService = game:GetService("TweenService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local LocalPlayer = Players.LocalPlayer
 local Module = {}
 
--- Muat database map dengan syntax aman + fallback mandiri
+-- Muat database map dengan fallback aman
 local MapDB = nil
 do
 	local okHttp, rawCode = pcall(function()
@@ -31,8 +30,7 @@ function Module.Mount(container, Theme, rootGui)
 
 	local MapData = {
 		PlaceId = game.PlaceId,
-		Name = "Own A World",
-		Remotes = {}
+		Name = "Own A World"
 	}
 	if MapDB and type(MapDB.BuildClientMap) == "function" then
 		local okMap, resMap = pcall(MapDB.BuildClientMap, game.PlaceId)
@@ -41,56 +39,106 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
+	-- ========================================================================
+	-- 1. KONFIGURASI & 15-STATE MACHINE DEFINITIONS
+	-- ========================================================================
+	local States = {
+		IDLE = "IDLE",
+		CAST = "CAST",
+		CAST_HOLD = "CAST_HOLD",
+		PERFECT_CAST_CHECK = "PERFECT_CAST_CHECK",
+		RELEASE_CAST = "RELEASE_CAST",
+		WAITING_FOR_BITE = "WAITING_FOR_BITE",
+		BITE_DETECTED = "BITE_DETECTED",
+		MINIGAME_DETECTION = "MINIGAME_DETECTION",
+		MINIGAME_ACTIVE = "MINIGAME_ACTIVE",
+		MINIGAME_HOLD = "MINIGAME_HOLD",
+		MINIGAME_RELEASE = "MINIGAME_RELEASE",
+		CATCH_CONFIRMATION = "CATCH_CONFIRMATION",
+		CATCH_SUCCESS = "CATCH_SUCCESS",
+		RECOVERY = "RECOVERY",
+		STOPPED = "STOPPED"
+	}
+
 	local Config = {
-		BiteMs = 28000,
-		PostMs = 1800,
-		ResumeMs = 220,
-		MaxMiniMs = 60000,
-		ChargeMax = 3800,
-		HoldCastMs = 1100,
-		LatMs = 28,
-		WatchdogBeatTimeout = 25,
-		WatchdogProgTimeout = 150,
-		PerfectCast = true,
+		HoldCastMs = 1050,        -- Kalibrasi durasi cadangan jika bar meter tidak terbaca
+		ChargeMaxMs = 3600,       -- Batas maksimal menahan Cast
+		BiteTimeoutMs = 30000,    -- Batas maksimal menunggu ikan memakan umpan
+		MinigameTimeoutMs = 45000,-- Batas maksimal durasi minigame
+		PostCatchDelayMs = 900,   -- Jeda aman setelah popup CATCH LANDED
+		LatencyLeadMs = 28,       -- Kompensasi latensi rilis Perfect Cast
+		PerfectCastEnabled = true,
 		CastDir = "Right"
 	}
 
-	local State = {
-		Aktif = false,
-		Gen = 0,
-		HoldOn = false,
-		CastHeld = false
+	local Runtime = {
+		Running = false,
+		SessionId = 0,
+		CurrentState = States.STOPPED,
+		PrevState = States.STOPPED,
+		StateEnteredAt = os.clock(),
+		LastError = "None",
+		WindowFocused = true,
+		LastCatchName = "-",
+		CastStatus = "Ready",
+		PerfectStatus = "Standby",
+		BiteStatus = "Standby",
+		MinigameStatus = "Standby",
+		CatchStatus = "Standby",
+		RecoveryStatus = "Standby"
 	}
 
 	local Stats = {
-		Rounds = 0,
-		Casts = 0,
-		Perf = 0,
-		Acc = 0,
-		T0 = 0,
-		Running = false
+		TotalCatch = 0,
+		TotalCasts = 0,
+		PerfectCount = 0,
+		AccumulatedSec = 0,
+		SessionStartT = 0,
+		TimerActive = false
 	}
 
 	-- ========================================================================
-	-- 1. HYBRID SAFE INPUT ENGINE (Cast Hold + Minigame Hold + Anti-Punch Spam)
+	-- 2. EXECUTOR CAPABILITY PROBE & INPUT ABSTRACTION (WINDOWS + MOBILE)
 	-- ========================================================================
-	local vim = nil
-	pcall(function() vim = game:GetService("VirtualInputManager") end)
+	local ExecutorCaps = {
+		VIM = nil,
+		HasVIM = false,
+		HasMouse1Global = (type(mouse1press) == "function" and type(mouse1release) == "function"),
+		HasGetConnections = (type(getconnections) == "function"),
+		IsLClosure = (type(islclosure) == "function") and islclosure or function() return true end,
+		Platform = "Windows"
+	}
 
-	local hasGetConns = (type(getconnections) == "function")
-	local isLClosure = (type(islclosure) == "function") and islclosure or function() return true end
+	pcall(function()
+		ExecutorCaps.VIM = game:GetService("VirtualInputManager")
+		ExecutorCaps.HasVIM = (ExecutorCaps.VIM ~= nil)
+	end)
 
-	local function IsSafeLocalFn(fn)
+	do
+		local touch = false
+		local keyboard = false
+		pcall(function()
+			touch = UIS.TouchEnabled
+			keyboard = UIS.KeyboardEnabled
+		end)
+		if touch and not keyboard then
+			ExecutorCaps.Platform = "Mobile"
+		else
+			ExecutorCaps.Platform = "Windows"
+		end
+	end
+
+	local function IsSafeGameClosure(fn)
 		if type(fn) ~= "function" then return false end
-		if not isLClosure(fn) then return false end
+		if not ExecutorCaps.IsLClosure(fn) then return false end
 		if type(getfenv) == "function" then
 			local ok, env = pcall(getfenv, fn)
 			if ok and type(env) == "table" and env.script then
-				local okName, fullName = pcall(function() return env.script:GetFullName() end)
-				if okName and fullName then
-					if string.find(fullName, "CoreGui", 1, true)
-						or string.find(fullName, "CorePackages", 1, true)
-						or string.find(fullName, "RobloxGui", 1, true) then
+				local okFull, full = pcall(function() return env.script:GetFullName() end)
+				if okFull and full then
+					if string.find(full, "CoreGui", 1, true)
+						or string.find(full, "CorePackages", 1, true)
+						or string.find(full, "RobloxGui", 1, true) then
 						return false
 					end
 				end
@@ -99,12 +147,12 @@ function Module.Mount(container, Theme, rootGui)
 		return true
 	end
 
-	local function FireLocalSignals(sig, ...)
-		if not (sig and hasGetConns) then return end
+	local function InvokeSafeConnections(signal, ...)
+		if not (signal and ExecutorCaps.HasGetConnections) then return end
 		local args = { ... }
 		pcall(function()
-			for _, conn in ipairs(getconnections(sig)) do
-				if conn.Enabled and IsSafeLocalFn(conn.Function) then
+			for _, conn in ipairs(getconnections(signal)) do
+				if conn.Enabled and IsSafeGameClosure(conn.Function) then
 					task.spawn(function()
 						pcall(conn.Function, unpack(args))
 					end)
@@ -154,104 +202,231 @@ function Module.Mount(container, Theme, rootGui)
 		return ok and vis
 	end
 
-	local function ApplyFacingDirection()
-		pcall(function()
-			local char = LocalPlayer and LocalPlayer.Character
-			local hrp = char and char:FindFirstChild("HumanoidRootPart")
-			if not hrp then return end
-			local dirX = (Config.CastDir == "Left") and -10 or 10
-			hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + Vector3.new(dirX, 0, 0))
-		end)
-	end
+	-- Input Abstraction: Unified State & Adapters
+	local InputState = {
+		ActiveChannels = {} -- e.g. ["cast"] = true, ["minigame"] = true
+	}
 
-	local function DispatchPointerHold(fingerId, px, py, isHeld)
-		if not vim then return end
+	local WindowsInputAdapter = {}
+	function WindowsInputAdapter.Hold(px, py, targetBtn, overlayBtns)
 		local inset = GetGuiInset()
-		local ix = px + inset.X
-		local iy = py + inset.Y
+		local ix, iy = px + inset.X, py + inset.Y
 
-		pcall(function()
-			vim:SendMouseMoveEvent(ix, iy, game)
-			vim:SendMouseButtonEvent(ix, iy, 0, isHeld, game, 1)
-		end)
-
-		pcall(function()
-			vim:SendTouchEvent(fingerId, isHeld and 0 or 2, ix, iy)
-		end)
-	end
-
-	local function SetCastButtonHold(castBtn, isHeld)
-		if not (IsSafeGameGui(castBtn) and castBtn:IsA("GuiObject")) then
-			return false
+		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
+			InvokeSafeConnections(targetBtn.MouseButton1Down, px, py)
+		end
+		if type(overlayBtns) == "table" then
+			for _, b in ipairs(overlayBtns) do
+				if IsSafeGameGui(b) and b:IsA("GuiButton") then
+					InvokeSafeConnections(b.MouseButton1Down, px, py)
+				end
+			end
 		end
 
-		local ok = pcall(function()
-			local cam = workspace.CurrentCamera
-			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-			local cx = castBtn.AbsolutePosition.X + (castBtn.AbsoluteSize.X * 0.5)
-			local cy = castBtn.AbsolutePosition.Y + (castBtn.AbsoluteSize.Y * 0.5)
+		local mockInput = {
+			UserInputType = Enum.UserInputType.MouseButton1,
+			UserInputState = Enum.UserInputState.Begin,
+			Position = Vector3.new(px, py, 0),
+			Delta = Vector3.zero,
+			KeyCode = Enum.KeyCode.Unknown
+		}
+		InvokeSafeConnections(UIS.InputBegan, mockInput, false)
 
-			-- Proteksi area tombol Punch (Y > 85%)
-			if (cy / math.max(vp.Y, 1)) > 0.85 then
-				return
-			end
+		if ExecutorCaps.HasVIM then
+			pcall(function()
+				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
+			end)
+		elseif ExecutorCaps.HasMouse1Global then
+			pcall(mouse1press)
+		end
+	end
 
-			if castBtn:IsA("GuiButton") then
-				if isHeld then
-					FireLocalSignals(castBtn.MouseButton1Down, cx, cy)
-				else
-					FireLocalSignals(castBtn.MouseButton1Up, cx, cy)
-					FireLocalSignals(castBtn.MouseButton1Click)
-					FireLocalSignals(castBtn.Activated)
+	function WindowsInputAdapter.Release(px, py, targetBtn, overlayBtns)
+		local inset = GetGuiInset()
+		local ix, iy = px + inset.X, py + inset.Y
+
+		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
+			InvokeSafeConnections(targetBtn.MouseButton1Up, px, py)
+			InvokeSafeConnections(targetBtn.MouseButton1Click)
+			InvokeSafeConnections(targetBtn.Activated)
+		end
+		if type(overlayBtns) == "table" then
+			for _, b in ipairs(overlayBtns) do
+				if IsSafeGameGui(b) and b:IsA("GuiButton") then
+					InvokeSafeConnections(b.MouseButton1Up, px, py)
+					InvokeSafeConnections(b.MouseButton1Click)
+					InvokeSafeConnections(b.Activated)
 				end
 			end
+		end
 
-			DispatchPointerHold(3, cx, cy, isHeld)
+		local mockInput = {
+			UserInputType = Enum.UserInputType.MouseButton1,
+			UserInputState = Enum.UserInputState.End,
+			Position = Vector3.new(px, py, 0),
+			Delta = Vector3.zero,
+			KeyCode = Enum.KeyCode.Unknown
+		}
+		InvokeSafeConnections(UIS.InputEnded, mockInput, false)
 
+		if ExecutorCaps.HasVIM then
+			pcall(function()
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
+			end)
+		elseif ExecutorCaps.HasMouse1Global then
+			pcall(mouse1release)
+		end
+	end
+
+	local MobileInputAdapter = {}
+	function MobileInputAdapter.Hold(px, py, targetBtn, overlayBtns, fingerId)
+		local inset = GetGuiInset()
+		local ix, iy = px + inset.X, py + inset.Y
+
+		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
+			InvokeSafeConnections(targetBtn.MouseButton1Down, px, py)
+		end
+		if type(overlayBtns) == "table" then
+			for _, b in ipairs(overlayBtns) do
+				if IsSafeGameGui(b) and b:IsA("GuiButton") then
+					InvokeSafeConnections(b.MouseButton1Down, px, py)
+				end
+			end
+		end
+
+		local mockInput = {
+			UserInputType = Enum.UserInputType.Touch,
+			UserInputState = Enum.UserInputState.Begin,
+			Position = Vector3.new(px, py, 0),
+			Delta = Vector3.zero,
+			KeyCode = Enum.KeyCode.Unknown
+		}
+		InvokeSafeConnections(UIS.InputBegan, mockInput, false)
+
+		if ExecutorCaps.HasVIM then
+			pcall(function()
+				ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 0, ix, iy)
+				ExecutorCaps.VIM:SendMouseMoveEvent(ix, iy, game)
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, true, game, 1)
+			end)
+		end
+	end
+
+	function MobileInputAdapter.Release(px, py, targetBtn, overlayBtns, fingerId)
+		local inset = GetGuiInset()
+		local ix, iy = px + inset.X, py + inset.Y
+
+		if targetBtn and IsSafeGameGui(targetBtn) and targetBtn:IsA("GuiButton") then
+			InvokeSafeConnections(targetBtn.MouseButton1Up, px, py)
+			InvokeSafeConnections(targetBtn.MouseButton1Click)
+			InvokeSafeConnections(targetBtn.Activated)
+		end
+		if type(overlayBtns) == "table" then
+			for _, b in ipairs(overlayBtns) do
+				if IsSafeGameGui(b) and b:IsA("GuiButton") then
+					InvokeSafeConnections(b.MouseButton1Up, px, py)
+					InvokeSafeConnections(b.MouseButton1Click)
+					InvokeSafeConnections(b.Activated)
+				end
+			end
+		end
+
+		local mockInput = {
+			UserInputType = Enum.UserInputType.Touch,
+			UserInputState = Enum.UserInputState.End,
+			Position = Vector3.new(px, py, 0),
+			Delta = Vector3.zero,
+			KeyCode = Enum.KeyCode.Unknown
+		}
+		InvokeSafeConnections(UIS.InputEnded, mockInput, false)
+
+		if ExecutorCaps.HasVIM then
+			pcall(function()
+				ExecutorCaps.VIM:SendTouchEvent(fingerId or 2, 2, ix, iy)
+				ExecutorCaps.VIM:SendMouseButtonEvent(ix, iy, 0, false, game, 1)
+			end)
+		end
+	end
+
+	local InputAbstraction = {}
+	function InputAbstraction.IsHeld(channel)
+		return InputState.ActiveChannels[channel] == true
+	end
+
+	function InputAbstraction.Hold(channel, opts)
+		if InputState.ActiveChannels[channel] then return true end -- Cegah double Hold
+		opts = opts or {}
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local px = opts.x or (vp.X * 0.50)
+		local py = opts.y or (vp.Y * 0.32)
+
+		InputState.ActiveChannels[channel] = {
+			x = px,
+			y = py,
+			targetBtn = opts.targetBtn,
+			overlayBtns = opts.overlayBtns,
+			fingerId = opts.fingerId or 2
+		}
+
+		if ExecutorCaps.Platform == "Mobile" then
+			MobileInputAdapter.Hold(px, py, opts.targetBtn, opts.overlayBtns, opts.fingerId or 2)
+		else
+			WindowsInputAdapter.Hold(px, py, opts.targetBtn, opts.overlayBtns)
+		end
+
+		if opts.activateTool then
+			pcall(function()
+				local char = LocalPlayer and LocalPlayer.Character
+				local tool = char and char:FindFirstChildOfClass("Tool")
+				if tool then tool:Activate() end
+			end)
+		end
+		return true
+	end
+
+	function InputAbstraction.Release(channel)
+		local data = InputState.ActiveChannels[channel]
+		if not data then return end
+		InputState.ActiveChannels[channel] = nil
+
+		if ExecutorCaps.Platform == "Mobile" then
+			MobileInputAdapter.Release(data.x, data.y, data.targetBtn, data.overlayBtns, data.fingerId)
+		else
+			WindowsInputAdapter.Release(data.x, data.y, data.targetBtn, data.overlayBtns)
+		end
+
+		pcall(function()
 			local char = LocalPlayer and LocalPlayer.Character
 			local tool = char and char:FindFirstChildOfClass("Tool")
-			if tool then
-				if isHeld then tool:Activate() else tool:Deactivate() end
-			end
-		end)
-		return ok
-	end
-
-	local function SetMinigameHold(overlayButtons, isHeld)
-		pcall(function()
-			local cam = workspace.CurrentCamera
-			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-			local cx = vp.X * 0.50
-			local cy = vp.Y * 0.24
-
-			if type(overlayButtons) == "table" then
-				for _, btn in ipairs(overlayButtons) do
-					if IsSafeGameGui(btn) and btn:IsA("GuiButton") then
-						if isHeld then
-							FireLocalSignals(btn.MouseButton1Down, cx, cy)
-						else
-							FireLocalSignals(btn.MouseButton1Up, cx, cy)
-							FireLocalSignals(btn.MouseButton1Click)
-							FireLocalSignals(btn.Activated)
-						end
-					end
-				end
-			end
-
-			DispatchPointerHold(4, cx, cy, isHeld)
+			if tool then tool:Deactivate() end
 		end)
 	end
 
+	function InputAbstraction.Press(channel, opts, durationSec)
+		InputAbstraction.Hold(channel, opts)
+		task.wait(durationSec or 0.05)
+		InputAbstraction.Release(channel)
+	end
+
+	function InputAbstraction.ReleaseAll()
+		for ch, _ in pairs(InputState.ActiveChannels) do
+			pcall(InputAbstraction.Release, ch)
+		end
+		InputState.ActiveChannels = {}
+	end
+
 	-- ========================================================================
-	-- 2. DETEKTOR UI (Tombol CAST, Cast Power Meter, & Garis Lurus Tegak "|")
+	-- 3. CORE FISHING MODULES (ROD, CAST, PERFECT CAST, BITE, MINIGAME, CATCH)
 	-- ========================================================================
-	local CacheUI = {
+	local UICache = {
 		CastBtn = nil,
-		ReelBtn = nil,
-		MeterBg = nil,
-		MiniBar = nil,
-		MiniButtons = {},
-		LastScanT = 0
+		ReelBanner = nil,
+		PowerMeter = nil,
+		MinigameTrack = nil,
+		MinigameOverlays = {},
+		LastFullScanT = 0
 	}
 
 	local function CleanText(str)
@@ -261,19 +436,70 @@ function Module.Mount(container, Theme, rootGui)
 		return string.lower((string.gsub(s, "^%s*(.-)%s*$", "%1")))
 	end
 
-	local function FindCastAndReelButtons(force)
+	-- Module A: Rod Controller (Mendukung Windows Hotbar/Character & Mobile)
+	local RodController = {}
+	function RodController.GetEquippedRod()
+		local char = LocalPlayer and LocalPlayer.Character
+		if not char then return nil end
+		local tool = char:FindFirstChildOfClass("Tool")
+		if tool then
+			return tool
+		end
+		return nil
+	end
+
+	function RodController.EnsureRodEquipped()
+		local equipped = RodController.GetEquippedRod()
+		if equipped then return equipped end
+
+		local char = LocalPlayer and LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local bp = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
+		if hum and bp then
+			local foundRod = nil
+			for _, item in ipairs(bp:GetChildren()) do
+				if item:IsA("Tool") then
+					local n = string.lower(item.Name)
+					if string.find(n, "rod", 1, true) or string.find(n, "fish", 1, true) then
+						foundRod = item
+						break
+					end
+				end
+			end
+			if foundRod then
+				pcall(function() hum:EquipTool(foundRod) end)
+				task.wait(0.18)
+				return RodController.GetEquippedRod()
+			end
+		end
+		return nil
+	end
+
+	function RodController.ApplyFacingDirection()
+		pcall(function()
+			local char = LocalPlayer and LocalPlayer.Character
+			local hrp = char and char:FindFirstChild("HumanoidRootPart")
+			if not hrp then return end
+			local dirX = (Config.CastDir == "Left") and -10 or 10
+			hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + Vector3.new(dirX, 0, 0))
+		end)
+	end
+
+	-- Module B: Cast & Bite UI Scanner
+	local GameStateScanner = {}
+	function GameStateScanner.ScanHUD(force)
 		local now = os.clock()
-		if not force and (now - CacheUI.LastScanT) < 0.25 then
-			local cValid = CacheUI.CastBtn and CacheUI.CastBtn.Parent and IsVisibleTree(CacheUI.CastBtn)
-			local rValid = CacheUI.ReelBtn and CacheUI.ReelBtn.Parent and IsVisibleTree(CacheUI.ReelBtn)
-			return cValid and CacheUI.CastBtn or nil, rValid and CacheUI.ReelBtn or nil
+		if not force and (now - UICache.LastFullScanT) < 0.15 then
+			local cOk = UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn)
+			local rOk = UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner)
+			return cOk and UICache.CastBtn or nil, rOk and UICache.ReelBanner or nil
 		end
 
-		CacheUI.LastScanT = now
+		UICache.LastFullScanT = now
 		local pg = GetPlayerGui()
 		if not pg then return nil, nil end
 
-		local castBtn, reelBtn = nil, nil
+		local castBtn, reelBanner = nil, nil
 		pcall(function()
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
@@ -287,38 +513,60 @@ function Module.Mount(container, Theme, rootGui)
 						if cyNorm <= 0.85 then
 							castBtn = btn
 						end
-					elseif string.find(txt, "reel", 1, true) then
-						reelBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
+					elseif string.find(txt, "reel in", 1, true) then
+						reelBanner = desc
 					end
 				end
 			end
 		end)
 
-		CacheUI.CastBtn = castBtn
-		CacheUI.ReelBtn = reelBtn
-		return castBtn, reelBtn
+		UICache.CastBtn = castBtn
+		UICache.ReelBanner = reelBanner
+		return castBtn, reelBanner
 	end
 
-	local function IsGreenColor(col)
+	function GameStateScanner.HasTextInGame(keywordLower)
+		local roots = {}
+		local pg = GetPlayerGui()
+		if pg then table.insert(roots, pg) end
+		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
+
+		for _, root in ipairs(roots) do
+			local ok, found, fullText = pcall(function()
+				for _, desc in ipairs(root:GetDescendants()) do
+					if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
+						local clean = CleanText(desc.Text)
+						if string.find(clean, keywordLower, 1, true) then
+							return true, desc.Text
+						end
+					end
+				end
+				return false, ""
+			end)
+			if ok and found then
+				return true, fullText
+			end
+		end
+		return false, ""
+	end
+
+	-- Module C: Perfect Cast Detector (Memeriksa BillboardGui Character & PlayerGui)
+	local PerfectCastDetector = {}
+	local function IsGreenish(col)
 		if typeof(col) ~= "Color3" then return false end
-		return (col.G > col.R * 1.15) and (col.G > col.B * 1.15) and (col.G > 0.28)
+		return (col.G > col.R * 1.12) and (col.G > col.B * 1.12) and (col.G > 0.28)
 	end
 
-	local lastMeterScanT = 0
-	local function ReadCastMeterReal()
-		local function parseMeterContainer(bg)
-			local ok, fillRatio, targetCenter = pcall(function()
+	function PerfectCastDetector.ReadPowerBar()
+		local function parseBar(bg)
+			local ok, ratio, target = pcall(function()
 				if not (bg and bg:IsA("GuiObject") and bg.Parent and not IsOurHubUI(bg) and IsVisibleTree(bg)) then
 					return nil, nil
 				end
-				local bgW, bgH = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
-				local isVert = (bgH >= bgW * 1.5) and (bgW >= 3 and bgW <= 75) and (bgH >= 24 and bgH <= 320)
-				local isHoriz = (bgW >= bgH * 1.5) and (bgH >= 3 and bgH <= 55) and (bgW >= 30 and bgW <= 260)
-				if not (isVert or isHoriz) then return nil, nil end
-
-				local cam = workspace.CurrentCamera
-				local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-				if isHoriz and bgW > vp.X * 0.22 then return nil, nil end
+				local w, h = bg.AbsoluteSize.X, bg.AbsoluteSize.Y
+				-- Power meter di atas kepala karakter berbentuk batang vertikal tipis
+				local isVert = (h >= w * 1.6) and (w >= 3 and w <= 65) and (h >= 24 and h <= 280)
+				if not isVert then return nil, nil end
 
 				local detectedFill = nil
 				local greenTarget = 0.88
@@ -326,159 +574,121 @@ function Module.Mount(container, Theme, rootGui)
 				for _, ch in ipairs(bg:GetDescendants()) do
 					if ch:IsA("GuiObject") and ch.Visible and ch ~= bg then
 						local cw, chH = ch.AbsoluteSize.X, ch.AbsoluteSize.Y
-						local green = IsGreenColor(ch.BackgroundColor3) or (ch:IsA("ImageLabel") and IsGreenColor(ch.ImageColor3))
-
-						if isVert and cw >= bgW * 0.25 and cw <= bgW + 8 then
+						if cw >= w * 0.25 and cw <= w + 8 then
 							local relTop = ch.AbsolutePosition.Y - bg.AbsolutePosition.Y
-							if green and relTop <= bgH * 0.35 and chH >= 3 and chH <= bgH * 0.40 then
-								greenTarget = math.clamp(1 - ((relTop + chH * 0.5) / bgH), 0.72, 0.96)
-							elseif chH >= 2 and chH < bgH * 0.98 and not (relTop <= 4 and chH < bgH * 0.30) then
-								local r = math.clamp(chH / bgH, 0, 1)
-								if not detectedFill or r > detectedFill then detectedFill = r end
-							elseif chH >= 1 and chH <= 14 then
-								local r = math.clamp(1 - ((relTop + chH * 0.5) / bgH), 0, 1)
-								if not detectedFill or r > detectedFill then detectedFill = r end
-							end
-						elseif isHoriz and chH >= bgH * 0.25 and chH <= bgH + 8 then
-							local relLeft = ch.AbsolutePosition.X - bg.AbsolutePosition.X
-							if green and relLeft >= bgW * 0.55 and cw >= 3 and cw <= bgW * 0.40 then
-								greenTarget = math.clamp((relLeft + cw * 0.5) / bgW, 0.72, 0.96)
-							elseif cw >= 2 and cw < bgW * 0.98 and not (relLeft >= bgW * 0.65 and cw < bgW * 0.30) then
-								local r = math.clamp(cw / bgW, 0, 1)
-								if not detectedFill or r > detectedFill then detectedFill = r end
-							elseif cw >= 1 and cw <= 14 then
-								local r = math.clamp((relLeft + cw * 0.5) / bgW, 0, 1)
-								if not detectedFill or r > detectedFill then detectedFill = r end
+							local green = IsGreenish(ch.BackgroundColor3) or (ch:IsA("ImageLabel") and IsGreenish(ch.ImageColor3))
+
+							if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
+								greenTarget = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
+							elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
+								local r = math.clamp(chH / h, 0, 1)
+								if not detectedFill or r > detectedFill then
+									detectedFill = r
+								end
 							end
 						end
 					end
 				end
 				return detectedFill, greenTarget
 			end)
-			if ok and fillRatio ~= nil then
-				return fillRatio, targetCenter
+			if ok and ratio ~= nil then
+				return ratio, target
 			end
 			return nil, nil
 		end
 
-		if CacheUI.MeterBg then
-			local r, tgt = parseMeterContainer(CacheUI.MeterBg)
-			if r ~= nil then return true, r, tgt end
+		if UICache.PowerMeter then
+			local r, t = parseBar(UICache.PowerMeter)
+			if r ~= nil then return true, r, t end
 		end
-
-		local now = os.clock()
-		if (now - lastMeterScanT) < 0.08 then
-			return false, 0, 0.88
-		end
-		lastMeterScanT = now
 
 		local roots = {}
+		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
 		local pg = GetPlayerGui()
 		if pg then table.insert(roots, pg) end
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
 
 		for _, root in ipairs(roots) do
-			local foundObj, foundR, foundTgt = nil, nil, nil
+			local foundObj, foundR, foundT = nil, nil, nil
 			pcall(function()
 				for _, obj in ipairs(root:GetDescendants()) do
 					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj.Visible then
-						local r, tgt = parseMeterContainer(obj)
+						local r, t = parseBar(obj)
 						if r ~= nil then
-							foundObj, foundR, foundTgt = obj, r, tgt
+							foundObj, foundR, foundT = obj, r, t
 							break
 						end
 					end
 				end
 			end)
 			if foundObj and foundR ~= nil then
-				CacheUI.MeterBg = foundObj
-				return true, foundR, foundTgt
+				UICache.PowerMeter = foundObj
+				return true, foundR, foundT
 			end
 		end
 		return false, 0, 0.88
 	end
 
-	local function CheckPerfectTextReal()
-		local roots = {}
-		local pg = GetPlayerGui()
-		if pg then table.insert(roots, pg) end
-		if LocalPlayer and LocalPlayer.Character then table.insert(roots, LocalPlayer.Character) end
-
-		for _, root in ipairs(roots) do
-			local ok, found = pcall(function()
-				for _, desc in ipairs(root:GetDescendants()) do
-					if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and IsVisibleTree(desc) then
-						if string.find(string.upper(CleanText(desc.Text)), "PERFECT", 1, true) then
-							return true
-						end
-					end
-				end
-				return false
-			end)
-			if ok and found then return true end
-		end
-		return false
-	end
-
-	-- Detektor Geometris Garis Lurus Tegak "|" + Bar Zona Hijau Minigame
+	-- Module D: Minigame Detector & Controller ("Click & Hold Anywhere!" + Garis "|")
+	local MinigameDetector = {}
 	local lastMiniScanT = 0
-	local function ScanMinigameReal()
-		local pg = GetPlayerGui()
-		if not pg then return false, 0.5, 0.5, 0.2 end
 
-		local ok, active, linePos, barPos, barWidthNorm = pcall(function()
+	function MinigameDetector.Scan()
+		local pg = GetPlayerGui()
+		if not pg then return false, 0.5, 0.5, 0.2, 0 end
+
+		local ok, active, lineNorm, barNorm, barWidthNorm, progNorm = pcall(function()
 			local cam = workspace.CurrentCamera
 			local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
 
-			local trackContainer = CacheUI.MiniBar
-			if not (trackContainer and trackContainer.Parent and not IsOurHubUI(trackContainer) and IsVisibleTree(trackContainer) and trackContainer.AbsoluteSize.X > vp.X * 0.18) then
-				trackContainer = nil
+			-- Cek instruksi "Click & Hold Anywhere!"
+			local hasPrompt = false
+			local promptLbl = nil
+			for _, desc in ipairs(pg:GetDescendants()) do
+				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
+					local txt = CleanText(desc.Text)
+					if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
+						hasPrompt = true
+						promptLbl = desc
+						break
+					end
+				end
+			end
+
+			local track = UICache.MinigameTrack
+			if not (track and track.Parent and not IsOurHubUI(track) and IsVisibleTree(track) and track.AbsoluteSize.X > vp.X * 0.18) then
+				track = nil
 				local now = os.clock()
-				if (now - lastMiniScanT) < 0.08 then
-					return false, 0.5, 0.5, 0.2
+				if not hasPrompt and (now - lastMiniScanT) < 0.08 then
+					return false, 0.5, 0.5, 0.2, 0
 				end
 				lastMiniScanT = now
 
-				local anchorLbl = nil
-				for _, desc in ipairs(pg:GetDescendants()) do
-					if not IsOurHubUI(desc) and desc:IsA("TextLabel") and IsVisibleTree(desc) then
-						local txt = CleanText(desc.Text)
-						if string.find(txt, "hold anywhere", 1, true)
-							or string.find(txt, "click & hold", 1, true)
-							or string.find(txt, "tap & hold", 1, true)
-							or string.find(txt, "hold to", 1, true) then
-							anchorLbl = desc
-							break
-						end
-					end
-				end
-
-				local searchScope = (anchorLbl and anchorLbl.Parent) or pg
-				for _, obj in ipairs(searchScope:GetDescendants()) do
-					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= anchorLbl and obj.Visible then
+				local scope = (promptLbl and promptLbl.Parent) or pg
+				for _, obj in ipairs(scope:GetDescendants()) do
+					if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= promptLbl and obj.Visible then
 						local ow, oh = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
 						local cy = (obj.AbsolutePosition.Y + oh * 0.5) / math.max(vp.Y, 1)
-						if ow >= vp.X * 0.20 and oh >= 10 and oh <= 90 and cy >= 0.55 and cy <= 0.96 and IsVisibleTree(obj) then
-							local subItems = 0
+						if ow >= vp.X * 0.22 and oh >= 12 and oh <= 85 and cy >= 0.60 and cy <= 0.95 and IsVisibleTree(obj) then
+							local childFrames = 0
 							for _, ch in ipairs(obj:GetDescendants()) do
 								if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= obj and ch.AbsoluteSize.X >= 1 and ch.AbsoluteSize.X < ow * 0.85 then
-									subItems = subItems + 1
+									childFrames = childFrames + 1
 								end
 							end
-							if subItems >= 2 then
-								trackContainer = obj
-								CacheUI.MiniBar = obj
+							if childFrames >= 2 then
+								track = obj
+								UICache.MinigameTrack = obj
 
-								local screenRoot = obj:FindFirstAncestorWhichIsA("ScreenGui") or obj.Parent
-								local btns = {}
-								if screenRoot then
-									for _, b in ipairs(screenRoot:GetDescendants()) do
+								local sGui = obj:FindFirstAncestorWhichIsA("ScreenGui") or obj.Parent
+								local overlays = {}
+								if sGui then
+									for _, b in ipairs(sGui:GetDescendants()) do
 										if b:IsA("GuiButton") and b.Visible then
-											table.insert(btns, b)
+											table.insert(overlays, b)
 										end
 									end
 								end
-								CacheUI.MiniButtons = btns
+								UICache.MinigameOverlays = overlays
 								break
 							end
 						end
@@ -486,70 +696,83 @@ function Module.Mount(container, Theme, rootGui)
 				end
 			end
 
-			if not trackContainer then
-				return false, 0.5, 0.5, 0.2
+			if not track then
+				return false, 0.5, 0.5, 0.2, 0
 			end
 
-			local trackLeft = trackContainer.AbsolutePosition.X
-			local trackWidth = math.max(trackContainer.AbsoluteSize.X, 1)
-			local trackHeight = math.max(trackContainer.AbsoluteSize.Y, 1)
+			local tLeft = track.AbsolutePosition.X
+			local tWidth = math.max(track.AbsoluteSize.X, 1)
+			local tHeight = math.max(track.AbsoluteSize.Y, 1)
 
-			local verticalLine = nil
-			local catchBar = nil
+			local lineCandidate = nil
+			local barCandidate = nil
+			local progRatio = 0
 
-			for _, ch in ipairs(trackContainer:GetDescendants()) do
-				-- Hanya periksa elemen grafis (Frame / ImageLabel) yang bergerak di dalam track
-				if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= trackContainer then
+			-- Cek seluruh anak track (serta sibling tipis tepat di bawah track untuk progress bar)
+			local searchContainer = track.Parent or track
+			for _, ch in ipairs(searchContainer:GetDescendants()) do
+				if (ch:IsA("Frame") or ch:IsA("ImageLabel")) and ch.Visible and ch ~= track then
 					local w = ch.AbsoluteSize.X
 					local h = ch.AbsoluteSize.Y
+					local relX = ch.AbsolutePosition.X - tLeft
+					local relY = ch.AbsolutePosition.Y - track.AbsolutePosition.Y
 
-					if h >= trackHeight * 0.35 and w >= 1 and w < trackWidth * 0.85 then
-						local centerNorm = math.clamp(((ch.AbsolutePosition.X + w * 0.5) - trackLeft) / trackWidth, 0, 1)
+					-- Pastikan berada dalam rentang horizontal track
+					if relX >= -8 and (relX + w) <= (tWidth + 8) and relY >= -12 and relY <= (tHeight + 18) then
+						local centerNorm = math.clamp(((ch.AbsolutePosition.X + w * 0.5) - tLeft) / tWidth, 0, 1)
 
-						-- 1. Garis Lurus Tegak "|": lebar tipis (1-14 px, <= 6% track) & rasio tinggi vertikal (h >= w * 1.5)
-						if w <= math.max(14, trackWidth * 0.055) and h >= w * 1.5 then
-							if not verticalLine or w < verticalLine.w then
-								verticalLine = {
-									w = w,
-									center = centerNorm
-								}
+						-- 1. Progress Bar Tipis di bagian bawah track (tinggi kecil, lebar memanjang horizontal)
+						if h >= 2 and h < tHeight * 0.35 and w > h * 2 and relY >= tHeight * 0.55 then
+							local p = math.clamp(w / tWidth, 0, 1)
+							if p > progRatio and p < 0.995 then
+								progRatio = p
 							end
-						-- 2. Bar Penangkap (Zona Hijau): lebar >= 16 px & tinggi >= 50% track (menghindari progress bar tipis di bawah)
-						elseif w >= 16 and w <= trackWidth * 0.72 and h >= trackHeight * 0.50 then
-							local green = IsGreenColor(ch.BackgroundColor3) or (ch:IsA("ImageLabel") and IsGreenColor(ch.ImageColor3))
-							if not catchBar or (green and not catchBar.green) or (green == catchBar.green and w > catchBar.w) then
-								catchBar = {
-									w = w,
-									center = centerNorm,
-									green = green
-								}
+						-- 2. Garis Tegak "|" (tipis <= 14px dan tinggi vertikal >= 45% track)
+						elseif w >= 1 and w <= math.max(14, tWidth * 0.045) and h >= tHeight * 0.45 then
+							if not lineCandidate or w < lineCandidate.w then
+								lineCandidate = { w = w, center = centerNorm }
+							end
+						-- 3. Bar Penangkap (berubah warna Hijau/Kuning/Merah, lebar 16px - 75% track, tinggi >= 45% track)
+						elseif w >= 16 and w <= tWidth * 0.75 and h >= tHeight * 0.45 then
+							if not barCandidate or w > barCandidate.w then
+								barCandidate = { w = w, center = centerNorm }
 							end
 						end
 					end
 				end
 			end
 
-			if verticalLine and catchBar then
-				return true, verticalLine.center, catchBar.center, (catchBar.w / trackWidth)
+			if lineCandidate and barCandidate then
+				return true, lineCandidate.center, barCandidate.center, (barCandidate.w / tWidth), progRatio
 			end
-			return false, 0.5, 0.5, 0.2
+			return false, 0.5, 0.5, 0.2, progRatio
 		end)
 
 		if ok then
-			return active, linePos, barPos, barWidthNorm
+			return active, lineNorm, barNorm, barWidthNorm, progNorm
 		end
-		return false, 0.5, 0.5, 0.2
+		return false, 0.5, 0.5, 0.2, 0
+	end
+
+	-- Module E: Catch Detector (Memverifikasi Pop-up "CATCH LANDED" / "You caught")
+	local CatchDetector = {}
+	function CatchDetector.CheckModal()
+		local hasLanded, txt1 = GameStateScanner.HasTextInGame("catch landed")
+		if hasLanded then return true, txt1 end
+		local hasCaught, txt2 = GameStateScanner.HasTextInGame("you caught")
+		if hasCaught then return true, txt2 end
+		return false, ""
 	end
 
 	-- ========================================================================
-	-- 3. UI PANEL (Tab Fishing QUANTUMBLOXHUB)
+	-- 4. CONTROL PANEL UI (Mempertahankan Tema QUANTUMBLOXHUB)
 	-- ========================================================================
 	local ListLayout = Instance.new("UIListLayout", container)
-	ListLayout.Padding = UDim.new(0, 6)
+	ListLayout.Padding = UDim.new(0, 5)
 	ListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
 	local Pad = Instance.new("UIPadding", container)
-	Pad.PaddingTop = UDim.new(0, 6)
+	Pad.PaddingTop = UDim.new(0, 5)
 	Pad.PaddingLeft = UDim.new(0, 6)
 	Pad.PaddingRight = UDim.new(0, 8)
 	Pad.PaddingBottom = UDim.new(0, 8)
@@ -565,6 +788,7 @@ function Module.Mount(container, Theme, rootGui)
 		return card
 	end
 
+	-- Card 1: State Machine & Platform Header
 	local StatusCard = MakeCard(1, 44)
 	local Stripe = Instance.new("Frame", StatusCard)
 	Stripe.Size = UDim2.new(0, 4, 1, -12)
@@ -572,30 +796,30 @@ function Module.Mount(container, Theme, rootGui)
 	Stripe.BackgroundColor3 = Theme.SubText
 	Instance.new("UICorner", Stripe).CornerRadius = UDim.new(1, 0)
 
-	local PhaseLbl = Instance.new("TextLabel", StatusCard)
-	PhaseLbl.Size = UDim2.new(1, -24, 0, 18)
-	PhaseLbl.Position = UDim2.fromOffset(18, 5)
-	PhaseLbl.BackgroundTransparency = 1
-	PhaseLbl.Text = "IDLE  ·  " .. tostring(MapData.Name)
-	PhaseLbl.TextColor3 = Theme.Text
-	PhaseLbl.Font = Enum.Font.GothamBold
-	PhaseLbl.TextSize = 11
-	PhaseLbl.TextXAlignment = Enum.TextXAlignment.Left
+	local StateLbl = Instance.new("TextLabel", StatusCard)
+	StateLbl.Size = UDim2.new(1, -24, 0, 18)
+	StateLbl.Position = UDim2.fromOffset(18, 4)
+	StateLbl.BackgroundTransparency = 1
+	StateLbl.Text = "STATE: STOPPED  ·  " .. ExecutorCaps.Platform
+	StateLbl.TextColor3 = Theme.Text
+	StateLbl.Font = Enum.Font.GothamBold
+	StateLbl.TextSize = 11
+	StateLbl.TextXAlignment = Enum.TextXAlignment.Left
 
-	local defaultDiag = string.format("v14.1 · ID:%d · Garis | Tracker · DB:%s", MapData.PlaceId, MapDB and "OK" or "Local")
-	local DiagLbl = Instance.new("TextLabel", StatusCard)
-	DiagLbl.Size = UDim2.new(1, -24, 0, 14)
-	DiagLbl.Position = UDim2.fromOffset(18, 24)
-	DiagLbl.BackgroundTransparency = 1
-	DiagLbl.Text = defaultDiag
-	DiagLbl.TextColor3 = Theme.Accent
-	DiagLbl.Font = Enum.Font.Gotham
-	DiagLbl.TextSize = 10
-	DiagLbl.TextXAlignment = Enum.TextXAlignment.Left
+	local SubStateLbl = Instance.new("TextLabel", StatusCard)
+	SubStateLbl.Size = UDim2.new(1, -24, 0, 14)
+	SubStateLbl.Position = UDim2.fromOffset(18, 23)
+	SubStateLbl.BackgroundTransparency = 1
+	SubStateLbl.Text = string.format("v15.0 · %s · VIM:%s", MapData.Name, ExecutorCaps.HasVIM and "OK" or "Fallback")
+	SubStateLbl.TextColor3 = Theme.Accent
+	SubStateLbl.Font = Enum.Font.Gotham
+	SubStateLbl.TextSize = 10
+	SubStateLbl.TextXAlignment = Enum.TextXAlignment.Left
 
+	-- Progress Bar
 	local ProgWrap = Instance.new("Frame", container)
 	ProgWrap.LayoutOrder = 2
-	ProgWrap.Size = UDim2.new(1, 0, 0, 6)
+	ProgWrap.Size = UDim2.new(1, 0, 0, 5)
 	ProgWrap.BackgroundColor3 = Theme.Bg
 	Instance.new("UICorner", ProgWrap).CornerRadius = UDim.new(1, 0)
 
@@ -604,9 +828,10 @@ function Module.Mount(container, Theme, rootGui)
 	ProgFill.BackgroundColor3 = Theme.Accent
 	Instance.new("UICorner", ProgFill).CornerRadius = UDim.new(1, 0)
 
+	-- Stat Tiles: TOTAL CATCH | PERFECT | SESSION
 	local StatRow = Instance.new("Frame", container)
 	StatRow.LayoutOrder = 3
-	StatRow.Size = UDim2.new(1, 0, 0, 42)
+	StatRow.Size = UDim2.new(1, 0, 0, 40)
 	StatRow.BackgroundTransparency = 1
 
 	local function CreateStatTile(xScale, label)
@@ -618,7 +843,7 @@ function Module.Mount(container, Theme, rootGui)
 		Instance.new("UIStroke", tile).Color = Theme.Border
 
 		local val = Instance.new("TextLabel", tile)
-		val.Size = UDim2.new(1, 0, 0, 20)
+		val.Size = UDim2.new(1, 0, 0, 19)
 		val.Position = UDim2.fromOffset(0, 3)
 		val.BackgroundTransparency = 1
 		val.Text = "0"
@@ -627,8 +852,8 @@ function Module.Mount(container, Theme, rootGui)
 		val.TextSize = 12
 
 		local cap = Instance.new("TextLabel", tile)
-		cap.Size = UDim2.new(1, 0, 0, 14)
-		cap.Position = UDim2.fromOffset(0, 24)
+		cap.Size = UDim2.new(1, 0, 0, 13)
+		cap.Position = UDim2.fromOffset(0, 23)
 		cap.BackgroundTransparency = 1
 		cap.Text = label
 		cap.TextColor3 = Theme.SubText
@@ -637,14 +862,15 @@ function Module.Mount(container, Theme, rootGui)
 		return val
 	end
 
-	local TileRph = CreateStatTile(0, "ROUNDS/H")
+	local TileCatch = CreateStatTile(0, "TOTAL CATCH")
 	local TilePerf = CreateStatTile(0.341, "PERFECT")
 	local TileTime = CreateStatTile(0.682, "SESSION")
 	TileTime.Text = "00:00:00"
 
+	-- Start / Stop Button
 	local StartBtn = Instance.new("TextButton", container)
 	StartBtn.LayoutOrder = 4
-	StartBtn.Size = UDim2.new(1, 0, 0, 34)
+	StartBtn.Size = UDim2.new(1, 0, 0, 32)
 	StartBtn.BackgroundColor3 = Theme.Success
 	StartBtn.Text = "▶   START AUTO FISHING"
 	StartBtn.TextColor3 = Color3.new(1, 1, 1)
@@ -652,8 +878,22 @@ function Module.Mount(container, Theme, rootGui)
 	StartBtn.TextSize = 12
 	Instance.new("UICorner", StartBtn).CornerRadius = UDim.new(0, 8)
 
-	-- Toggle Perfect Cast
-	local PerfCard = MakeCard(5, 32)
+	-- Stage Telemetry Card (Cast, Perfect, Bite, Minigame, Catch, Recovery)
+	local TelemetryCard = MakeCard(5, 52)
+	local TelemetryLbl = Instance.new("TextLabel", TelemetryCard)
+	TelemetryLbl.Size = UDim2.new(1, -14, 1, -6)
+	TelemetryLbl.Position = UDim2.fromOffset(7, 3)
+	TelemetryLbl.BackgroundTransparency = 1
+	TelemetryLbl.Text = "Cast: Ready | Perfect: Standby | Bite: Standby\nMinigame: Standby | Catch: 0 | Recovery: OK"
+	TelemetryLbl.TextColor3 = Theme.Text
+	TelemetryLbl.Font = Enum.Font.Code
+	TelemetryLbl.TextSize = 9
+	TelemetryLbl.TextWrapped = true
+	TelemetryLbl.TextXAlignment = Enum.TextXAlignment.Left
+	TelemetryLbl.TextYAlignment = Enum.TextYAlignment.Center
+
+	-- Perfect Cast Toggle
+	local PerfCard = MakeCard(6, 30)
 	local PerfLbl = Instance.new("TextLabel", PerfCard)
 	PerfLbl.Size = UDim2.new(1, -60, 1, 0)
 	PerfLbl.Position = UDim2.fromOffset(10, 0)
@@ -665,33 +905,33 @@ function Module.Mount(container, Theme, rootGui)
 	PerfLbl.TextXAlignment = Enum.TextXAlignment.Left
 
 	local SwitchBg = Instance.new("TextButton", PerfCard)
-	SwitchBg.Size = UDim2.fromOffset(40, 20)
-	SwitchBg.Position = UDim2.new(1, -48, 0.5, -10)
+	SwitchBg.Size = UDim2.fromOffset(38, 18)
+	SwitchBg.Position = UDim2.new(1, -46, 0.5, -9)
 	SwitchBg.BackgroundColor3 = Theme.Success
 	SwitchBg.Text = ""
 	Instance.new("UICorner", SwitchBg).CornerRadius = UDim.new(1, 0)
 
 	local SwitchKnob = Instance.new("Frame", SwitchBg)
-	SwitchKnob.Size = UDim2.fromOffset(16, 16)
+	SwitchKnob.Size = UDim2.fromOffset(14, 14)
 	SwitchKnob.Position = UDim2.fromOffset(22, 2)
 	SwitchKnob.BackgroundColor3 = Color3.new(1, 1, 1)
 	Instance.new("UICorner", SwitchKnob).CornerRadius = UDim.new(1, 0)
 
-	-- Kalibrasi Hold Perfect Cast (ms)
-	local HoldCard = MakeCard(6, 32)
+	-- Fallback Hold Calibration (-25 / +25 ms)
+	local HoldCard = MakeCard(7, 30)
 	local HoldLbl = Instance.new("TextLabel", HoldCard)
 	HoldLbl.Size = UDim2.new(1, -95, 1, 0)
 	HoldLbl.Position = UDim2.fromOffset(10, 0)
 	HoldLbl.BackgroundTransparency = 1
-	HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+	HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	HoldLbl.TextColor3 = Theme.Text
 	HoldLbl.Font = Enum.Font.GothamSemibold
 	HoldLbl.TextSize = 11
 	HoldLbl.TextXAlignment = Enum.TextXAlignment.Left
 
 	local MinusBtn = Instance.new("TextButton", HoldCard)
-	MinusBtn.Size = UDim2.fromOffset(34, 22)
-	MinusBtn.Position = UDim2.new(1, -78, 0.5, -11)
+	MinusBtn.Size = UDim2.fromOffset(34, 20)
+	MinusBtn.Position = UDim2.new(1, -78, 0.5, -10)
 	MinusBtn.BackgroundColor3 = Theme.SurfaceHover
 	MinusBtn.Text = "-25"
 	MinusBtn.TextColor3 = Theme.Text
@@ -700,8 +940,8 @@ function Module.Mount(container, Theme, rootGui)
 	Instance.new("UICorner", MinusBtn).CornerRadius = UDim.new(0, 6)
 
 	local PlusBtn = Instance.new("TextButton", HoldCard)
-	PlusBtn.Size = UDim2.fromOffset(34, 22)
-	PlusBtn.Position = UDim2.new(1, -40, 0.5, -11)
+	PlusBtn.Size = UDim2.fromOffset(34, 20)
+	PlusBtn.Position = UDim2.new(1, -40, 0.5, -10)
 	PlusBtn.BackgroundColor3 = Theme.SurfaceHover
 	PlusBtn.Text = "+25"
 	PlusBtn.TextColor3 = Theme.Text
@@ -709,8 +949,8 @@ function Module.Mount(container, Theme, rootGui)
 	PlusBtn.TextSize = 10
 	Instance.new("UICorner", PlusBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Arah Lemparan (Kiri / Kanan)
-	local DirCard = MakeCard(7, 32)
+	-- Cast Direction
+	local DirCard = MakeCard(8, 30)
 	local DirLbl = Instance.new("TextLabel", DirCard)
 	DirLbl.Size = UDim2.new(1, -95, 1, 0)
 	DirLbl.Position = UDim2.fromOffset(10, 0)
@@ -722,8 +962,8 @@ function Module.Mount(container, Theme, rootGui)
 	DirLbl.TextXAlignment = Enum.TextXAlignment.Left
 
 	local DirBtn = Instance.new("TextButton", DirCard)
-	DirBtn.Size = UDim2.fromOffset(80, 22)
-	DirBtn.Position = UDim2.new(1, -86, 0.5, -11)
+	DirBtn.Size = UDim2.fromOffset(80, 20)
+	DirBtn.Position = UDim2.new(1, -86, 0.5, -10)
 	DirBtn.BackgroundColor3 = Theme.AccentDark
 	DirBtn.Text = "⇄ Ganti Arah"
 	DirBtn.TextColor3 = Theme.Accent
@@ -731,13 +971,13 @@ function Module.Mount(container, Theme, rootGui)
 	DirBtn.TextSize = 10
 	Instance.new("UICorner", DirBtn).CornerRadius = UDim.new(0, 6)
 
-	-- Log Box
-	local LogCard = MakeCard(8, 42)
+	-- Error & Diagnostic Log Card
+	local LogCard = MakeCard(9, 40)
 	local LogLbl = Instance.new("TextLabel", LogCard)
-	LogLbl.Size = UDim2.new(1, -16, 1, -8)
-	LogLbl.Position = UDim2.fromOffset(8, 4)
+	LogLbl.Size = UDim2.new(1, -14, 1, -6)
+	LogLbl.Position = UDim2.fromOffset(7, 3)
 	LogLbl.BackgroundTransparency = 1
-	LogLbl.Text = "[SYSTEM] v14.1 siap. Bar otomatis mengikuti garis tegak |."
+	LogLbl.Text = "[SYSTEM] State Machine v15.0 siap (" .. ExecutorCaps.Platform .. ")."
 	LogLbl.TextColor3 = Theme.SubText
 	LogLbl.Font = Enum.Font.Code
 	LogLbl.TextSize = 10
@@ -746,324 +986,610 @@ function Module.Mount(container, Theme, rootGui)
 	LogLbl.TextYAlignment = Enum.TextYAlignment.Top
 
 	local function Log(msg, isErr)
+		if isErr then
+			Runtime.LastError = tostring(msg)
+		end
 		LogLbl.Text = (isErr and "[ERR] " or "[LOG] ") .. tostring(msg)
 		LogLbl.TextColor3 = isErr and Theme.Danger or Theme.SubText
 	end
 
-	-- ========================================================================
-	-- 4. MAIN 4-STAGE FISHING LOOP
-	-- ========================================================================
-	local lastBeat, lastProg = os.clock(), os.clock()
+	local function RefreshTelemetryUI()
+		StateLbl.Text = string.format("STATE: %s  ·  %s", Runtime.CurrentState, ExecutorCaps.Platform)
+		TelemetryLbl.Text = string.format(
+			"Cast: %s | Perf: %s | Bite: %s\nMini: %s | Catch: %s | Rec: %s",
+			Runtime.CastStatus,
+			Runtime.PerfectStatus,
+			Runtime.BiteStatus,
+			Runtime.MinigameStatus,
+			Runtime.CatchStatus,
+			Runtime.RecoveryStatus
+		)
+	end
 
-	local function WaitMs(ms, g)
-		local t = os.clock() + (ms / 1000)
-		while os.clock() < t do
-			if not State.Aktif or State.Gen ~= g then return false end
+	-- ========================================================================
+	-- 5. STATE MACHINE CONTROLLER & RECOVERY MANAGER
+	-- ========================================================================
+	local function TransitionTo(newState, stripeColor)
+		if Runtime.CurrentState == newState then return end
+		Runtime.PrevState = Runtime.CurrentState
+		Runtime.CurrentState = newState
+		Runtime.StateEnteredAt = os.clock()
+		if stripeColor then
+			Stripe.BackgroundColor3 = stripeColor
+		end
+		RefreshTelemetryUI()
+	end
+
+	local function WaitInterruptible(sec, sid)
+		local deadline = os.clock() + sec
+		while os.clock() < deadline do
+			if not Runtime.Running or Runtime.SessionId ~= sid then
+				return false
+			end
 			task.wait(0.016)
 		end
 		return true
 	end
 
-	local function ReleaseAll()
-		pcall(function()
-			if State.CastHeld then
-				SetCastButtonHold(CacheUI.CastBtn, false)
-				State.CastHeld = false
-			end
-			if State.HoldOn then
-				SetMinigameHold(CacheUI.MiniButtons, false)
-				State.HoldOn = false
-			end
-			ProgFill.Size = UDim2.new(0, 0, 1, 0)
-			DiagLbl.Text = defaultDiag
-		end)
-	end
+	local function RunStateMachine(sid)
+		TransitionTo(States.IDLE, Theme.SubText)
 
-	local function RunCycle(g)
-		while State.Aktif and State.Gen == g do
+		while Runtime.Running and Runtime.SessionId == sid do
 			local ok, err = pcall(function()
-				local castBtn, reelBtn = FindCastAndReelButtons(true)
-				local miniNow = ScanMinigameReal()
+				-- ------------------------------------------------------------
+				-- 1. IDLE -> Verifikasi Fokus & Joran (Tool)
+				-- ------------------------------------------------------------
+				if Runtime.CurrentState == States.IDLE then
+					if not Runtime.WindowFocused then
+						Runtime.RecoveryStatus = "Paused (Unfocused)"
+						RefreshTelemetryUI()
+						WaitInterruptible(0.3, sid)
+						return
+					end
 
-				if not miniNow then
-					-- ========================================================
-					-- TAHAP 1 & 2: HOLD TOMBOL CAST -> PERFECT CAST
-					-- ========================================================
-					if not reelBtn then
-						if not castBtn then
-							PhaseLbl.Text = "WAITING ROD  ·  Pasang Joran Dulu"
-							Stripe.BackgroundColor3 = Theme.Danger
-							Log("Pasang Fishing Rod agar tombol CAST muncul di kanan bawah.", true)
-							WaitMs(1000, g)
+					local rod = RodController.EnsureRodEquipped()
+					if not rod then
+						Runtime.CastStatus = "No Rod"
+						Runtime.RecoveryStatus = "Waiting Rod"
+						RefreshTelemetryUI()
+						Log("Pasang Fishing Rod di hotbar/tangan untuk memulai.", true)
+						WaitInterruptible(0.8, sid)
+						return
+					end
+
+					-- Cek apakah sudah terlanjur berada di state tengah (misal saat script baru dinyalakan)
+					local miniAlready = MinigameDetector.Scan()
+					local _, reelAlready = GameStateScanner.ScanHUD(true)
+					if miniAlready then
+						TransitionTo(States.MINIGAME_DETECTION, Theme.Success)
+					elseif reelAlready then
+						TransitionTo(States.WAITING_FOR_BITE, Theme.Accent)
+					else
+						TransitionTo(States.CAST, Color3.fromRGB(251, 191, 36))
+					end
+
+				-- ------------------------------------------------------------
+				-- 2. CAST -> Mulai Input Hold pada Tombol CAST (Mobile) / Layar (Windows)
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.CAST then
+					InputAbstraction.ReleaseAll()
+					local rod = RodController.EnsureRodEquipped()
+					if not rod then
+						TransitionTo(States.RECOVERY, Theme.Danger)
+						return
+					end
+
+					RodController.ApplyFacingDirection()
+					if not WaitInterruptible(0.15, sid) then return end
+
+					local castBtn, reelBanner = GameStateScanner.ScanHUD(true)
+					if reelBanner then
+						TransitionTo(States.WAITING_FOR_BITE, Theme.Accent)
+						return
+					end
+
+					local cam = workspace.CurrentCamera
+					local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+					local holdOpts = {
+						activateTool = true,
+						fingerId = 3
+					}
+
+					if castBtn then
+						-- Mobile / Touch UI dengan tombol CAST di kanan bawah
+						local cx = castBtn.AbsolutePosition.X + (castBtn.AbsoluteSize.X * 0.5)
+						local cy = castBtn.AbsolutePosition.Y + (castBtn.AbsoluteSize.Y * 0.5)
+						if (cy / math.max(vp.Y, 1)) > 0.85 then
+							Log("Koordinat tombol CAST terlalu dekat tombol Punch, menggunakan Tool:Activate.", true)
+						else
+							holdOpts.x = cx
+							holdOpts.y = cy
+							holdOpts.targetBtn = castBtn
+						end
+					else
+						-- Windows PC: Tahan klik di area layar atas-tengah yang aman dari HUD/Hotbar
+						holdOpts.x = vp.X * 0.50
+						holdOpts.y = vp.Y * 0.32
+					end
+
+					InputAbstraction.Hold("cast", holdOpts)
+					Runtime.CastStatus = "Holding"
+					Runtime.PerfectStatus = "Charging..."
+					TransitionTo(States.CAST_HOLD, Color3.fromRGB(251, 191, 36))
+
+				-- ------------------------------------------------------------
+				-- 3. CAST_HOLD & 4. PERFECT_CAST_CHECK
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.CAST_HOLD or Runtime.CurrentState == States.PERFECT_CAST_CHECK then
+					TransitionTo(States.PERFECT_CAST_CHECK, Color3.fromRGB(251, 191, 36))
+
+					local t0 = os.clock()
+					local prevRatio, prevT, peakRatio = 0, t0, 0
+					local meterSeen = false
+					local achievedPerfect = false
+
+					while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
+						if not Runtime.Running or Runtime.SessionId ~= sid then
+							InputAbstraction.ReleaseAll()
 							return
 						end
 
-						PhaseLbl.Text = "1. CASTING  ·  Menahan Perfect Cast"
-						Stripe.BackgroundColor3 = Color3.fromRGB(251, 191, 36)
-						lastBeat = os.clock()
+						local found, ratio, greenZone = PerfectCastDetector.ReadPowerBar()
+						local now = os.clock()
 
-						ApplyFacingDirection()
-						if not WaitMs(Config.ResumeMs, g) then return end
+						if found then
+							meterSeen = true
+							ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+							Runtime.PerfectStatus = string.format("Bar %.0f%%", ratio * 100)
+							RefreshTelemetryUI()
 
-						SetCastButtonHold(castBtn, true)
-						State.CastHeld = true
-
-						local t0 = os.clock()
-						local prevFt, prevT, peakFt = 0, t0, 0
-						local meterDetected = false
-
-						while (os.clock() - t0) < (Config.ChargeMax / 1000) do
-							if not State.Aktif or State.Gen ~= g then ReleaseAll() return end
-							lastBeat = os.clock()
-
-							local found, ft, targetZone = ReadCastMeterReal()
-							local now = os.clock()
-
-							if found then
-								meterDetected = true
-								ProgFill.Size = UDim2.new(math.clamp(ft, 0, 1), 0, 1, 0)
-
-								if not Config.PerfectCast and ft >= 0.45 then
-									break
-								end
-
-								local dt = math.max(now - prevT, 0.001)
-								local vel = (ft - prevFt) / dt
-								if ft > peakFt then peakFt = ft end
-
-								local predFt = ft + (vel * (Config.LatMs / 1000))
-								local hitZone = (vel > 0.02 and predFt >= targetZone)
-								local hitPeak = (ft >= 0.94)
-								local hitDrop = (peakFt >= 0.85 and ft < peakFt - 0.02)
-
-								if hitZone or hitPeak or hitDrop then
-									Log(string.format("Meter %.0f%% -> Perfect Release!", ft * 100))
-									break
-								end
-
-								prevFt, prevT = ft, now
-							elseif not meterDetected then
-								local holdTarget = Config.PerfectCast and (Config.HoldCastMs / 1000) or 0.45
-								local elapsed = now - t0
-								ProgFill.Size = UDim2.new(math.clamp(elapsed / holdTarget, 0, 1), 0, 1, 0)
-								if elapsed >= holdTarget then
-									Log(string.format("Hold %d ms -> Cast dilepas!", Config.HoldCastMs))
-									break
-								end
+							if not Config.PerfectCastEnabled and ratio >= 0.45 then
+								break
 							end
 
-							task.wait(0.016)
+							local dt = math.max(now - prevT, 0.001)
+							local vel = (ratio - prevRatio) / dt
+							if ratio > peakRatio then peakRatio = ratio end
+
+							local predictedRatio = ratio + (vel * (Config.LatencyLeadMs / 1000))
+							if (vel > 0.02 and predictedRatio >= greenZone) or ratio >= 0.93 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+								achievedPerfect = true
+								Log(string.format("Power Bar %.0f%% mencapai Zona Hijau!", ratio * 100))
+								break
+							end
+
+							prevRatio, prevT = ratio, now
+						elseif not meterSeen then
+							local targetSec = Config.PerfectCastEnabled and (Config.HoldCastMs / 1000) or 0.45
+							local elapsed = now - t0
+							ProgFill.Size = UDim2.new(math.clamp(elapsed / targetSec, 0, 1), 0, 1, 0)
+							if elapsed >= targetSec then
+								achievedPerfect = Config.PerfectCastEnabled
+								Log(string.format("Fallback Hold %d ms tercapai.", Config.HoldCastMs))
+								break
+							end
 						end
 
-						ReleaseAll()
-						if not WaitMs(320, g) then return end
-
-						Stats.Casts = Stats.Casts + 1
-						if CheckPerfectTextReal() then
-							Stats.Perf = Stats.Perf + 1
-							Log("PERFECT CAST berhasil!")
-						end
+						task.wait(0.016)
 					end
 
-					-- ========================================================
-					-- TAHAP 3: MENUNGGU UMPAN DIMAKAN (REELS IN...)
-					-- ========================================================
-					PhaseLbl.Text = "2. WAITING  ·  Menunggu Umpan Dimakan"
-					Stripe.BackgroundColor3 = Theme.Accent
-					local biteT0 = os.clock()
-					local gotBite = false
+					TransitionTo(States.RELEASE_CAST, Theme.Accent)
 
-					while (os.clock() - biteT0) < (Config.BiteMs / 1000) do
-						if not State.Aktif or State.Gen ~= g then return end
-						lastBeat = os.clock()
+				-- ------------------------------------------------------------
+				-- 5. RELEASE_CAST -> Lepaskan Hold & Konfirmasi Lemparan Masuk Air
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.RELEASE_CAST then
+					InputAbstraction.Release("cast")
+					ProgFill.Size = UDim2.new(0, 0, 1, 0)
+					Runtime.CastStatus = "Released"
 
-						local activeMini = ScanMinigameReal()
-						if activeMini then
-							gotBite = true
+					-- Tunggu maksimal 1.0 detik untuk konfirmasi banner "Reel In..." atau minigame
+					local confirmDeadline = os.clock() + 1.0
+					local castConfirmed = false
+					local gotPerfectText = false
+
+					while os.clock() < confirmDeadline do
+						if not Runtime.Running or Runtime.SessionId ~= sid then return end
+						local _, reelBanner = GameStateScanner.ScanHUD(true)
+						local miniNow = MinigameDetector.Scan()
+						if not gotPerfectText then
+							gotPerfectText = GameStateScanner.HasTextInGame("perfect cast")
+						end
+						if reelBanner or miniNow then
+							castConfirmed = true
+							break
+						end
+						task.wait(0.04)
+					end
+
+					if not castConfirmed then
+						Runtime.CastStatus = "Failed"
+						Log("Cast tidak terkonfirmasi oleh game, masuk ke Recovery...", true)
+						TransitionTo(States.RECOVERY, Theme.Danger)
+						return
+					end
+
+					Stats.TotalCasts = Stats.TotalCasts + 1
+					if gotPerfectText then
+						Stats.PerfectCount = Stats.PerfectCount + 1
+						Runtime.PerfectStatus = "PERFECT!"
+						Log("PERFECT CAST! terkonfirmasi oleh game.")
+					else
+						Runtime.PerfectStatus = "Normal Cast"
+					end
+
+					Runtime.CastStatus = "In Water"
+					Runtime.BiteStatus = "Waiting..."
+					TransitionTo(States.WAITING_FOR_BITE, Theme.Accent)
+
+				-- ------------------------------------------------------------
+				-- 6. WAITING_FOR_BITE -> Tunggu Ikan Memakan Umpan (Tanpa Spam!)
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.WAITING_FOR_BITE then
+					local waitStart = os.clock()
+					local biteTriggered = false
+
+					while (os.clock() - waitStart) < (Config.BiteTimeoutMs / 1000) do
+						if not Runtime.Running or Runtime.SessionId ~= sid then return end
+
+						-- Deteksi kemunculan Minigame ("Click & Hold Anywhere!")
+						local miniActive = MinigameDetector.Scan()
+						local hasClickHoldPrompt = GameStateScanner.HasTextInGame("click & hold")
+						if miniActive or hasClickHoldPrompt then
+							biteTriggered = true
 							break
 						end
 
-						local cBtn, rBtn = FindCastAndReelButtons(false)
-						if (os.clock() - biteT0) > 4.5 and cBtn and not rBtn and not activeMini then
-							Log("Umpan kembali ke CAST, mengulang lemparan...")
-							break
+						-- Pastikan banner "Reel In..." masih aktif; jika hilang tanpa minigame berarti umpan batal
+						local _, reelBanner = GameStateScanner.ScanHUD(false)
+						if (os.clock() - waitStart) > 2.5 and not reelBanner and not miniActive then
+							Runtime.BiteStatus = "Line Lost"
+							Log("Banner 'Reel In...' hilang sebelum bite, memulihkan...", true)
+							TransitionTo(States.RECOVERY, Theme.Danger)
+							return
 						end
 
 						task.wait(0.03)
 					end
 
-					if not gotBite then
-						return
-					end
-				end
-
-				-- ============================================================
-				-- TAHAP 4: ADU MEKANIK MINIGAME (BAR MENGIKUTI GARIS TEGAK "|")
-				-- ============================================================
-				PhaseLbl.Text = "3. MINIGAME  ·  Bar Mengikuti Garis |"
-				Stripe.BackgroundColor3 = Theme.Success
-				Log("Minigame aktif! Bar melacak garis tegak |...")
-
-				local miniT0 = os.clock()
-				local prevLine, prevBar, prevMT = nil, nil, os.clock()
-				local absentFrames = 0
-
-				while (os.clock() - miniT0) < (Config.MaxMiniMs / 1000) do
-					if not State.Aktif or State.Gen ~= g then ReleaseAll() return end
-					lastBeat = os.clock()
-
-					local active, linePos, barPos, barWidth = ScanMinigameReal()
-					local now = os.clock()
-
-					if active then
-						absentFrames = 0
-						ProgFill.Size = UDim2.new(linePos, 0, 1, 0)
-						DiagLbl.Text = string.format("Garis |: %.0f%%  |  Bar: %.0f%%  |  %s", linePos * 100, barPos * 100, State.HoldOn and "HOLD" or "RELEASE")
-
-						local dt = math.max(now - prevMT, 0.01)
-						local vLine = prevLine and ((linePos - prevLine) / dt) or 0
-						local vBar = prevBar and ((barPos - prevBar) / dt) or 0
-						prevLine, prevBar, prevMT = linePos, barPos, now
-
-						-- Prediksi posisi 85ms ke depan agar bar tetap menempel di garis |
-						local lookAhead = 0.085
-						local predLine = linePos + (vLine * lookAhead)
-						local predBar = barPos + (vBar * lookAhead)
-						local predDiff = predLine - predBar
-						local deadzone = math.clamp(barWidth * 0.08, 0.01, 0.028)
-
-						local wantHold = State.HoldOn
-						if barPos >= 0.92 and linePos < 0.90 then
-							wantHold = false
-						elseif predDiff > deadzone then
-							wantHold = true
-						elseif predDiff < -deadzone then
-							wantHold = false
-						end
-
-						if wantHold ~= State.HoldOn then
-							SetMinigameHold(CacheUI.MiniButtons, wantHold)
-							State.HoldOn = wantHold
-						end
+					if biteTriggered then
+						Runtime.BiteStatus = "BITE!"
+						TransitionTo(States.BITE_DETECTED, Theme.Success)
 					else
-						absentFrames = absentFrames + 1
-						if absentFrames > 14 then
+						Runtime.BiteStatus = "Timeout"
+						Log("Timeout menunggu ikan (30d), mengulang siklus lewat Recovery.", true)
+						TransitionTo(States.RECOVERY, Theme.Danger)
+					end
+
+				-- ------------------------------------------------------------
+				-- 7. BITE_DETECTED -> 8. MINIGAME_DETECTION
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.BITE_DETECTED or Runtime.CurrentState == States.MINIGAME_DETECTION then
+					TransitionTo(States.MINIGAME_DETECTION, Theme.Success)
+					Runtime.MinigameStatus = "Scanning UI..."
+
+					local detectStart = os.clock()
+					local detected = false
+					while (os.clock() - detectStart) < 2.0 do
+						if not Runtime.Running or Runtime.SessionId ~= sid then return end
+						local active = MinigameDetector.Scan()
+						if active then
+							detected = true
 							break
 						end
+						task.wait(0.02)
 					end
 
-					task.wait(0.016)
+					if detected then
+						Log("Minigame aktif! Melacak garis tegak '|'...")
+						TransitionTo(States.MINIGAME_ACTIVE, Theme.Success)
+					else
+						Runtime.MinigameStatus = "Not Detected"
+						Log("UI Minigame tidak terbaca setelah bite, masuk Recovery.", true)
+						TransitionTo(States.RECOVERY, Theme.Danger)
+					end
+
+				-- ------------------------------------------------------------
+				-- 9. MINIGAME_ACTIVE <-> 10. MINIGAME_HOLD / 11. MINIGAME_RELEASE
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.MINIGAME_ACTIVE
+					or Runtime.CurrentState == States.MINIGAME_HOLD
+					or Runtime.CurrentState == States.MINIGAME_RELEASE then
+
+					local miniStart = os.clock()
+					local prevLine, prevBar, prevT = nil, nil, os.clock()
+					local missingFrames = 0
+					local lastKnownProgress = 0
+
+					local cam = workspace.CurrentCamera
+					local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+					local holdPointX = vp.X * 0.50
+					local holdPointY = vp.Y * 0.32
+
+					while (os.clock() - miniStart) < (Config.MinigameTimeoutMs / 1000) do
+						if not Runtime.Running or Runtime.SessionId ~= sid then
+							InputAbstraction.ReleaseAll()
+							return
+						end
+
+						local active, lineNorm, barNorm, barWidthNorm, progNorm = MinigameDetector.Scan()
+						local now = os.clock()
+						if progNorm > lastKnownProgress then
+							lastKnownProgress = progNorm
+						end
+
+						-- Cek apakah pop-up CATCH LANDED sudah muncul
+						if CatchDetector.CheckModal() then
+							lastKnownProgress = 1
+							break
+						end
+
+						if active then
+							missingFrames = 0
+							ProgFill.Size = UDim2.new(math.clamp(lastKnownProgress > 0 and lastKnownProgress or lineNorm, 0, 1), 0, 1, 0)
+
+							local dt = math.max(now - prevT, 0.01)
+							local vLine = prevLine and ((lineNorm - prevLine) / dt) or 0
+							local vBar = prevBar and ((barNorm - prevBar) / dt) or 0
+							prevLine, prevBar, prevT = lineNorm, barNorm, now
+
+							-- Prediksi pergerakan 85ms ke depan agar bar penangkap selalu menutupi garis "|"
+							local lookAhead = 0.085
+							local predLine = lineNorm + (vLine * lookAhead)
+							local predBar = barNorm + (vBar * lookAhead)
+							local diff = predLine - predBar
+							local deadzone = math.clamp(barWidthNorm * 0.10, 0.012, 0.03)
+
+							local currentlyHeld = InputAbstraction.IsHeld("minigame")
+							local wantHold = currentlyHeld
+
+							if barNorm >= 0.92 and lineNorm < 0.90 then
+								wantHold = false
+							elseif diff > deadzone then
+								wantHold = true
+							elseif diff < -deadzone then
+								wantHold = false
+							end
+
+							if wantHold and not currentlyHeld then
+								InputAbstraction.Hold("minigame", {
+									x = holdPointX,
+									y = holdPointY,
+									overlayBtns = UICache.MinigameOverlays,
+									fingerId = 4
+								})
+								TransitionTo(States.MINIGAME_HOLD, Theme.Success)
+							elseif not wantHold and currentlyHeld then
+								InputAbstraction.Release("minigame")
+								TransitionTo(States.MINIGAME_RELEASE, Theme.Accent)
+							end
+
+							Runtime.MinigameStatus = string.format("| %.0f%% vs Bar %.0f%%", lineNorm * 100, barNorm * 100)
+							SubStateLbl.Text = string.format("Minigame: Garis | %.0f%% · Bar %.0f%% · Prog %.0f%%", lineNorm * 100, barNorm * 100, lastKnownProgress * 100)
+						else
+							missingFrames = missingFrames + 1
+							if missingFrames >= 10 then
+								break
+							end
+						end
+
+						task.wait(0.016)
+					end
+
+					InputAbstraction.Release("minigame")
+					SubStateLbl.Text = string.format("v15.0 · %s · VIM:%s", MapData.Name, ExecutorCaps.HasVIM and "OK" or "Fallback")
+					TransitionTo(States.CATCH_CONFIRMATION, Theme.Accent)
+
+				-- ------------------------------------------------------------
+				-- 12. CATCH_CONFIRMATION -> Validasi Hasil Tangkapan
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.CATCH_CONFIRMATION then
+					InputAbstraction.ReleaseAll()
+					Runtime.CatchStatus = "Verifying..."
+
+					local verifyDeadline = os.clock() + 1.4
+					local confirmedCatch = false
+					local modalInfo = ""
+
+					while os.clock() < verifyDeadline do
+						if not Runtime.Running or Runtime.SessionId ~= sid then return end
+						local hasModal, mText = CatchDetector.CheckModal()
+						if hasModal then
+							confirmedCatch = true
+							modalInfo = mText
+							break
+						end
+						task.wait(0.05)
+					end
+
+					-- Pastikan tidak ada sisa UI minigame atau Reel In yang menggantung
+					local stillMini = MinigameDetector.Scan()
+					local _, stillReel = GameStateScanner.ScanHUD(true)
+
+					if confirmedCatch then
+						Runtime.LastCatchName = modalInfo
+						TransitionTo(States.CATCH_SUCCESS, Theme.Success)
+					elseif not stillMini and not stillReel then
+						-- Jika UI kembali siap dan minigame sudah hilang setelah progress tinggi
+						TransitionTo(States.CATCH_SUCCESS, Theme.Success)
+					else
+						Runtime.CatchStatus = "Failed / Incomplete"
+						Log("Tangkapan tidak terkonfirmasi, masuk ke Recovery.", true)
+						TransitionTo(States.RECOVERY, Theme.Danger)
+					end
+
+				-- ------------------------------------------------------------
+				-- 13. CATCH_SUCCESS -> Catat Hasil & Kembali ke CAST
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.CATCH_SUCCESS then
+					Stats.TotalCatch = Stats.TotalCatch + 1
+					Runtime.CatchStatus = "Caught #" .. tostring(Stats.TotalCatch)
+					Runtime.RecoveryStatus = "OK"
+					ProgFill.Size = UDim2.new(1, 0, 1, 0)
+					Log("Berhasil menangkap ikan! Total: " .. tostring(Stats.TotalCatch))
+
+					if not WaitInterruptible(Config.PostCatchDelayMs / 1000, sid) then return end
+					ProgFill.Size = UDim2.new(0, 0, 1, 0)
+					UICache.MinigameTrack = nil
+					TransitionTo(States.CAST, Color3.fromRGB(251, 191, 36))
+
+				-- ------------------------------------------------------------
+				-- 14. RECOVERY -> Pemulihan Aman dari Segala Kegagalan
+				-- ------------------------------------------------------------
+				elseif Runtime.CurrentState == States.RECOVERY then
+					InputAbstraction.ReleaseAll()
+					ProgFill.Size = UDim2.new(0, 0, 1, 0)
+					UICache.CastBtn = nil
+					UICache.ReelBanner = nil
+					UICache.PowerMeter = nil
+					UICache.MinigameTrack = nil
+
+					Runtime.RecoveryStatus = "Recovering..."
+					RefreshTelemetryUI()
+
+					if not WaitInterruptible(0.65, sid) then return end
+
+					local rod = RodController.EnsureRodEquipped()
+					if not rod then
+						Runtime.RecoveryStatus = "Need Rod"
+						TransitionTo(States.IDLE, Theme.Danger)
+						return
+					end
+
+					Runtime.RecoveryStatus = "Recovered"
+					TransitionTo(States.IDLE, Theme.SubText)
 				end
-
-				ReleaseAll()
-
-				-- ============================================================
-				-- SELESAI 1 PUTARAN & RESET
-				-- ============================================================
-				PhaseLbl.Text = "4. CAUGHT  ·  Ikan Didapat! Resetting..."
-				ProgFill.Size = UDim2.new(1, 0, 1, 0)
-				Stats.Rounds = Stats.Rounds + 1
-				lastProg, lastBeat = os.clock(), os.clock()
-				Log("Siklus selesai! Menyiapkan lemparan berikutnya...")
-				WaitMs(Config.PostMs, g)
-				ProgFill.Size = UDim2.new(0, 0, 1, 0)
 			end)
 
 			if not ok then
-				ReleaseAll()
-				Log(err, true)
-				WaitMs(1000, g)
+				InputAbstraction.ReleaseAll()
+				Log("Runtime error: " .. tostring(err), true)
+				TransitionTo(States.RECOVERY, Theme.Danger)
+				WaitInterruptible(0.8, sid)
 			end
+
+			task.wait(0.016)
 		end
 
-		ReleaseAll()
-		PhaseLbl.Text = "IDLE  ·  " .. tostring(MapData.Name)
-		Stripe.BackgroundColor3 = Theme.SubText
+		InputAbstraction.ReleaseAll()
+		TransitionTo(States.STOPPED, Theme.SubText)
 	end
 
-	local function Stop()
-		if not State.Aktif then return end
-		State.Aktif = false
-		State.Gen = State.Gen + 1
-		if Stats.Running then
-			Stats.Acc = Stats.Acc + (os.clock() - Stats.T0)
-			Stats.Running = false
+	-- ========================================================================
+	-- 6. KONTROL START / STOP & EVENT BINDING
+	-- ========================================================================
+	local function StopAutoFishing()
+		if not Runtime.Running then return end
+		Runtime.Running = false
+		Runtime.SessionId = Runtime.SessionId + 1
+		if Stats.TimerActive then
+			Stats.AccumulatedSec = Stats.AccumulatedSec + (os.clock() - Stats.SessionStartT)
+			Stats.TimerActive = false
 		end
-		ReleaseAll()
+		InputAbstraction.ReleaseAll()
+		ProgFill.Size = UDim2.new(0, 0, 1, 0)
+		TransitionTo(States.STOPPED, Theme.SubText)
 		StartBtn.Text = "▶   START AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Success }):Play()
-		Log("Auto Fishing dihentikan.")
+		Log("Auto Fishing dihentikan. Seluruh input telah dilepaskan.")
 	end
 
-	local function Start()
-		if State.Aktif then return end
-		State.Aktif = true
-		State.Gen = State.Gen + 1
-		local g = State.Gen
-		if not Stats.Running then
-			Stats.Running = true
-			Stats.T0 = os.clock()
+	local function StartAutoFishing()
+		if Runtime.Running then return end
+		Runtime.Running = true
+		Runtime.SessionId = Runtime.SessionId + 1
+		local sid = Runtime.SessionId
+
+		if not Stats.TimerActive then
+			Stats.TimerActive = true
+			Stats.SessionStartT = os.clock()
 		end
-		lastBeat, lastProg = os.clock(), os.clock()
+
 		StartBtn.Text = "■   STOP AUTO FISHING"
 		TweenService:Create(StartBtn, TweenInfo.new(0.18), { BackgroundColor3 = Theme.Danger }):Play()
-		Log("Auto Fishing v14.1 berjalan.")
-		table.insert(Threads, task.spawn(function() RunCycle(g) end))
+		Log("Auto Fishing v15.0 dimulai pada " .. ExecutorCaps.Platform .. ".")
+		table.insert(Threads, task.spawn(function()
+			RunStateMachine(sid)
+		end))
 	end
 
 	table.insert(Conns, StartBtn.MouseButton1Click:Connect(function()
-		if State.Aktif then Stop() else Start() end
+		if Runtime.Running then
+			StopAutoFishing()
+		else
+			StartAutoFishing()
+		end
 	end))
 
 	table.insert(Conns, SwitchBg.MouseButton1Click:Connect(function()
-		Config.PerfectCast = not Config.PerfectCast
+		Config.PerfectCastEnabled = not Config.PerfectCastEnabled
 		TweenService:Create(SwitchBg, TweenInfo.new(0.18), {
-			BackgroundColor3 = Config.PerfectCast and Theme.Success or Theme.Border
+			BackgroundColor3 = Config.PerfectCastEnabled and Theme.Success or Theme.Border
 		}):Play()
 		TweenService:Create(SwitchKnob, TweenInfo.new(0.18), {
-			Position = Config.PerfectCast and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2)
+			Position = Config.PerfectCastEnabled and UDim2.fromOffset(22, 2) or UDim2.fromOffset(2, 2)
 		}):Play()
 	end))
 
 	table.insert(Conns, MinusBtn.MouseButton1Click:Connect(function()
 		Config.HoldCastMs = math.max(300, Config.HoldCastMs - 25)
-		HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+		HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	end))
 
 	table.insert(Conns, PlusBtn.MouseButton1Click:Connect(function()
 		Config.HoldCastMs = math.min(3500, Config.HoldCastMs + 25)
-		HoldLbl.Text = "Cast Hold: " .. tostring(Config.HoldCastMs) .. " ms"
+		HoldLbl.Text = "Fallback Hold: " .. tostring(Config.HoldCastMs) .. " ms"
 	end))
 
 	table.insert(Conns, DirBtn.MouseButton1Click:Connect(function()
 		Config.CastDir = (Config.CastDir == "Right") and "Left" or "Right"
 		DirLbl.Text = "Arah Lemparan: " .. Config.CastDir
-		ApplyFacingDirection()
+		RodController.ApplyFacingDirection()
 		Log("Arah lemparan diubah ke: " .. Config.CastDir)
 	end))
 
+	table.insert(Conns, UIS.WindowFocused:Connect(function()
+		Runtime.WindowFocused = true
+	end))
+
+	table.insert(Conns, UIS.WindowFocusReleased:Connect(function()
+		Runtime.WindowFocused = false
+		InputAbstraction.ReleaseAll()
+	end))
+
+	-- Timer & Watchdog ringan (1 detik sekali)
 	table.insert(Threads, task.spawn(function()
 		while container and container.Parent do
-			local el = Stats.Acc + (Stats.Running and (os.clock() - Stats.T0) or 0)
-			local rph = el > 5 and math.floor((Stats.Rounds / el) * 3600 + 0.5) or 0
-			local pp = Stats.Casts > 0 and math.floor((Stats.Perf / Stats.Casts) * 100 + 0.5) or 0
-			TileRph.Text = tostring(rph)
-			TilePerf.Text = tostring(pp) .. "%"
-			TileTime.Text = string.format("%02d:%02d:%02d", math.floor(el / 3600), math.floor((el % 3600) / 60), math.floor(el % 60))
+			local elapsed = Stats.AccumulatedSec + (Stats.TimerActive and (os.clock() - Stats.SessionStartT) or 0)
+			local perfPct = Stats.TotalCasts > 0 and math.floor((Stats.PerfectCount / Stats.TotalCasts) * 100 + 0.5) or 0
 
-			if State.Aktif and ((os.clock() - lastBeat) > Config.WatchdogBeatTimeout or (os.clock() - lastProg) > Config.WatchdogProgTimeout) then
-				Log("Watchdog restart siklus!", true)
-				lastBeat, lastProg = os.clock(), os.clock()
-				State.Gen = State.Gen + 1
-				local ng = State.Gen
-				table.insert(Threads, task.spawn(function() RunCycle(ng) end))
+			TileCatch.Text = tostring(Stats.TotalCatch)
+			TilePerf.Text = tostring(perfPct) .. "%"
+			TileTime.Text = string.format(
+				"%02d:%02d:%02d",
+				math.floor(elapsed / 3600),
+				math.floor((elapsed % 3600) / 60),
+				math.floor(elapsed % 60)
+			)
+
+			-- Watchdog anti-hang jika suatu state menggantung > 55 detik
+			if Runtime.Running and (os.clock() - Runtime.StateEnteredAt) > 55 then
+				Log("Watchdog mendeteksi state macet (" .. Runtime.CurrentState .. "), memulihkan...", true)
+				InputAbstraction.ReleaseAll()
+				Runtime.SessionId = Runtime.SessionId + 1
+				local newSid = Runtime.SessionId
+				TransitionTo(States.RECOVERY, Theme.Danger)
+				table.insert(Threads, task.spawn(function()
+					RunStateMachine(newSid)
+				end))
 			end
+
 			task.wait(1)
 		end
 	end))
 
 	return function()
-		Stop()
+		StopAutoFishing()
 		for _, c in ipairs(Conns) do pcall(function() c:Disconnect() end) end
 		for _, t in ipairs(Threads) do pcall(task.cancel, t) end
 	end
