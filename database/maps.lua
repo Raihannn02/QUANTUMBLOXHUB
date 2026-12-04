@@ -23,8 +23,18 @@ MapDatabase.Profiles = {
 				DefaultHoldMs = 1050,
 				ChargeMaxMs = 3600,
 				TargetFill = 0.88,
-				RodHotbarSlot = 3,
+				RodHotbarSlot = 2,          -- QuickBar: 1=Fist, 2=Fishing (terpilih = Brackets kuning)
 				CastAimsAtCursor = true,   -- lemparan jatuh di posisi kursor (harus di area air)
+				-- Nama elemen asli hasil inspeksi (PlayerGui). Dipakai AutoFishing untuk deteksi akurat.
+				Names = {
+					QuickBar = "QuickBar",         -- SproutHud.WorldHud.QuickBar (slot ImageButton + Brackets)
+					CastMeter = "CastMeter",       -- SproutHud.Dialogs.CastMeter (6x104; fill putih dari bawah; zona hijau 14px di atas)
+					FishingInput = "FishingInput", -- ScreenGui layer klik fullscreen
+					CatchInput = "CatchInput",     -- FishingInput.CatchInput (TextButton fullscreen)
+					ReelPanel = "ReelPanel",       -- SproutHud.Dialogs.ReelPanel
+					ReelZone = "ReelZone",         -- bar penangkap (hijau saat jarum di dalam)
+					FishNeedle = "FishNeedle"      -- garis "|" (8x60, menjulur di atas/bawah track)
+				},
 				SpotFallback = { SideOffsetX = 0.06, OffsetY = 0.09 }, -- relatif viewport dari karakter
 				UIKeywords = {
 					CastButton = "cast",
@@ -38,8 +48,7 @@ MapDatabase.Profiles = {
 					Vertical = true,
 					MinWidth = 3, MaxWidth = 65,
 					MinHeight = 24, MaxHeight = 280,
-					ZoneAtTop = true,       -- zona hijau di ujung atas, menyala terang saat masuk area perfect
-					ZoneLitMinG = 0.6
+					ZoneAtTop = true        -- zona perfect = 14px teratas dari 104px (>= ~86% fill)
 				},
 				Minigame = {
 					TrackMinWidthScale = 0.18,   -- lebar track minimal terhadap lebar viewport
@@ -222,16 +231,17 @@ function MapDatabase.DumpUI(keywords, maxLines)
 	end
 
 	for scope in pairs(scopes) do
-		if scope.Name ~= "QUANTUMBLOXHUB" then
+		if scope.Name ~= "QUANTUMBLOXHUB" and scope.Name ~= "SproutWorld" and scope.Name ~= "SproutBackdrop" then
 			table.insert(lines, "== " .. scope:GetFullName())
 			pcall(function()
 				for _, d in ipairs(scope:GetDescendants()) do
 					if #lines >= maxLines then break end
 					if d:IsA("GuiObject") and visibleTree(d) then
 						local txt = (d:IsA("TextLabel") or d:IsA("TextButton")) and cleanText(d.Text) or ""
+						if d:FindFirstAncestor("Chat") then continue end
 						table.insert(lines, string.format(
-							"%s [%s] pos=%d,%d size=%dx%d bg=%s%s%s",
-							d.Name, d.ClassName,
+							"%s/%s [%s] pos=%d,%d size=%dx%d bg=%s%s%s",
+							d.Parent and d.Parent.Name or "?", d.Name, d.ClassName,
 							d.AbsolutePosition.X, d.AbsolutePosition.Y,
 							d.AbsoluteSize.X, d.AbsoluteSize.Y,
 							col(d.BackgroundColor3),
