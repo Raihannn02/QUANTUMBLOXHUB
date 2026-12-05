@@ -265,31 +265,55 @@ TabFishing:Toggle({
     end,
 })
 
--- daftar bait diambil dari konten game (array { id, name }), fallback ke daftar statis
-local baitValues = { "Worm Bait", "Shrimp Lure", "Glowing Lure" }
-local baitMap = {
-    ["Worm Bait"] = 3633,
-    ["Shrimp Lure"] = 3634,
-    ["Glowing Lure"] = 3635,
-}
-pcall(function()
-    local Fishing = require(ReplicatedStorage.Sprout.Content.Fishing)
-    if Fishing and Fishing.BAITS then
-        local list = {}
-        local map = {}
-        for _, entry in pairs(Fishing.BAITS) do
-            if type(entry) == "table" and entry.name and entry.id then
-                local name = tostring(entry.name)
-                table.insert(list, name)
-                map[name] = entry.id
+-- Bait list filtered by player's actual inventory (u298.inv.inv)
+local baitValues = { "No Bait Owned" }
+local baitMap = {}
+
+local function getOwnedBaits()
+    local list = {}
+    local map = {}
+    local ok = pcall(function()
+        local Fishing = require(ReplicatedStorage.Sprout.Content.Fishing)
+        if not (Fishing and Fishing.BAITS) then
+            return
+        end
+
+        local counts = nil
+        if type(filtergc) == "function" then
+            local st = filtergc("table", { Keys = { "world", "uid", "inv" } }, true)
+            local invArr = st and st.inv and st.inv.inv
+            if type(invArr) == "table" then
+                counts = {}
+                for _, slot in pairs(invArr) do
+                    if type(slot) == "table" then
+                        local id = slot[1] or slot.id
+                        local qty = slot[2] or slot.count or slot.qty or 0
+                        if id and qty > 0 then
+                            counts[id] = (counts[id] or 0) + qty
+                        end
+                    end
+                end
             end
         end
-        if #list > 0 then
-            baitValues = list
-            baitMap = map
+
+        for _, entry in ipairs(Fishing.BAITS) do
+            if type(entry) == "table" and entry.name and entry.id then
+                if counts == nil or (counts[entry.id] or 0) > 0 then
+                    local name = tostring(entry.name)
+                    table.insert(list, name)
+                    map[name] = entry.id
+                end
+            end
         end
+    end)
+
+    if ok and #list == 0 then
+        list = { "No Bait Owned" }
     end
-end)
+    return list, map
+end
+
+baitValues, baitMap = getOwnedBaits()
 
 local selectedBait = cfg.bait
 if not table.find(baitValues, selectedBait) then
@@ -299,9 +323,9 @@ end
 
 TabFishing:Section({ Title = "Bait & Timing", Icon = "anchor" })
 
-TabFishing:Dropdown({
+local BaitDropdown = TabFishing:Dropdown({
     Title = "Bait Selection",
-    Desc = "Choose the bait or lure used for automatic casts",
+    Desc = "Only shows baits currently in your inventory",
     Values = baitValues,
     Value = selectedBait,
     Flag = "bait",
@@ -1006,8 +1030,24 @@ end
 
 if netOk and net then
     STATE.connect(net.OnClientEvent, function(cmd, a1, a2, a3)
-        if cmd == "inv" and type(a1) == "table" and a1.gems then
-            STATE.data.gems = a1.gems
+        if cmd == "inv" and type(a1) == "table" then
+            if a1.gems then
+                STATE.data.gems = a1.gems
+            end
+            task.defer(function()
+                local newList, newMap = getOwnedBaits()
+                if table.concat(newList, "|") ~= table.concat(baitValues, "|") then
+                    baitValues, baitMap = newList, newMap
+                    if not table.find(baitValues, cfg.bait) then
+                        cfg.bait = baitValues[1]
+                    end
+                    pcall(function()
+                        if BaitDropdown and BaitDropdown.Refresh then
+                            BaitDropdown:Refresh(baitValues)
+                        end
+                    end)
+                end
+            end)
         elseif cmd == "worldInit" and type(a1) == "table" and a1.name then
             STATE.data.world = tostring(a1.name)
         elseif cmd == "fishBolt" then
@@ -1107,10 +1147,15 @@ task.spawn(function()
                         end
                     end
                 end
-                local baitId = baitMap[cfg.bait] or 3633
-                setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
-                net:FireServer("use", targetTile.x, targetTile.y, baitId)
-                nextCastAt = os.clock() + (cfg.castDelay or 1.5)
+                local baitId = baitMap[cfg.bait]
+                if not baitId then
+                    setFishStatus("No bait in inventory.")
+                    nextCastAt = os.clock() + 1.5
+                else
+                    setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
+                    net:FireServer("use", targetTile.x, targetTile.y, baitId)
+                    nextCastAt = os.clock() + (cfg.castDelay or 1.5)
+                end
             else
                 local castNearby = getClientRefs().net and getClientRefs().net.castNearby
                 if type(castNearby) == "function" then
