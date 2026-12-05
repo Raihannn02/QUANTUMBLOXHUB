@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v22.0 (Target Bait & Active Bait Fix + Zero-Lag Engine)
+-- QUANTUMBLOXHUB Module: Auto Fishing v23.0 (Map-Driven Architecture, Catalog Icon Sync & Remote Integration)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -7,6 +7,39 @@ local CoreGui = game:GetService("CoreGui")
 
 local LocalPlayer = Players.LocalPlayer
 local Module = {}
+
+local GITHUB_BASE = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/"
+
+local function LoadDependency(relPath)
+	-- 1. Try local workspace file first if available
+	if type(isfile) == "function" and type(readfile) == "function" and isfile(relPath) then
+		local okRead, code = pcall(readfile, relPath)
+		if okRead and type(code) == "string" then
+			local fn = loadstring(code)
+			if type(fn) == "function" then
+				local okRun, lib = pcall(fn)
+				if okRun and type(lib) == "table" then
+					return lib
+				end
+			end
+		end
+	end
+
+	-- 2. Fetch from GitHub repository
+	local okHttp, rawCode = pcall(function()
+		return game:HttpGet(GITHUB_BASE .. relPath .. "?t=" .. tostring(os.time()))
+	end)
+	if okHttp and type(rawCode) == "string" and #rawCode > 20 then
+		local fn = loadstring(rawCode)
+		if type(fn) == "function" then
+			local okRun, lib = pcall(fn)
+			if okRun and type(lib) == "table" then
+				return lib
+			end
+		end
+	end
+	return nil
+end
 
 function Module.Mount(container, Theme, rootGui)
 	Theme = Theme or {}
@@ -29,7 +62,7 @@ function Module.Mount(container, Theme, rootGui)
 	local Conns = {}
 	local Threads = {}
 
-	-- Clean up any leftover spot markers or duplicate UI elements before mounting
+	-- Clean up leftover spot markers or duplicate UI instances
 	pcall(function()
 		local oldCoreMarker = CoreGui:FindFirstChild("QBH_SpotMarker")
 		if oldCoreMarker then
@@ -50,21 +83,32 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	-- Non-blocking map metadata loader
-	table.insert(Threads, task.spawn(function()
-		local okHttp, rawCode = pcall(function()
-			return game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/database/maps.lua?t=" .. tostring(os.time()))
-		end)
-		if okHttp and type(rawCode) == "string" and #rawCode > 20 then
-			local fn = loadstring(rawCode)
-			if type(fn) == "function" then
-				local okRun, lib = pcall(fn)
-				if okRun and type(lib) == "table" and type(lib.BuildClientMap) == "function" then
-					pcall(lib.BuildClientMap, game.PlaceId)
-				end
-			end
-		end
-	end))
+	-- Load Map Registry & Client Map Inspector asynchronously with safe fallbacks
+	local MapsLib = LoadDependency("database/maps.lua")
+	local MapInspector = LoadDependency("modules/MapInspector.lua")
+
+	local MapProfile = nil
+	if MapsLib and type(MapsLib.BuildClientMap) == "function" then
+		MapProfile = MapsLib.BuildClientMap(game.PlaceId)
+	else
+		MapProfile = {
+			MapId = "OWN_A_WORLD",
+			DisplayName = "Own A World",
+			CurrentPlaceVersion = game.PlaceVersion,
+			VersionDrifted = false,
+			BaitKeywords = {
+				"bait", "worm", "shrimp", "minnow", "grub", "leech",
+				"lure", "glow worm", "abyssal bait", "magnet bait",
+				"cricket", "larva", "prawn", "squid", "krill", "roe",
+			},
+			NonBaitExclusions = {
+				"rod", "pole", "wrench", "lock", "door", "block", "seed",
+				"tree", "gem", "coin", "xp", "level", "quest", "shop", "menu",
+			},
+			BaitIconMap = {},
+			Remotes = {},
+		}
+	end
 
 	-- ========================================================================
 	-- 1. CONFIGURATION, STATE MACHINE & VERIFIED BAIT DATA MODELS
@@ -129,8 +173,8 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	local BaitInventory = {
-		Items = {}, -- { key, name, count, slotIndex, guiBtn, slotFrame, countLabel, source, isEquipped }
-		UnverifiedStackSlots = 0,
+		Items = {}, -- { key, name, count, imageId, guiBtn, slotFrame, countLabel, source, isEquipped }
+		UnverifiedSlots = {}, -- { imageId, quantity, zone, slotObj }
 		LastScanT = 0,
 		InFlight = false,
 		SyncScheduled = false,
@@ -142,7 +186,7 @@ function Module.Mount(container, Theme, rootGui)
 		Status = "UNKNOWN",
 		BaitName = "Scanning...",
 		QuantityText = "N/A",
-		DetectionDetail = "Initializing client inventory scan...",
+		DetectionDetail = "Initializing map-aware inventory scan...",
 		Key = nil,
 		Count = 0,
 		IsEquipped = false,
@@ -540,7 +584,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 4. CLIENT-SIDE BAIT INVENTORY DETECTION & VERIFIED STATUS ENGINE
+	-- 4. MAP-AWARE BAIT INVENTORY DETECTION & VERIFIED STATUS ENGINE
 	-- ========================================================================
 	local UICache = {
 		FishingGui = nil,
@@ -570,30 +614,15 @@ function Module.Mount(container, Theme, rootGui)
 		return string.lower(StripRichText(str))
 	end
 
-	local BAIT_KEYWORDS = {
-		"bait", "worm", "shrimp", "minnow", "grub", "leech",
-		"lure", "glow worm", "abyssal bait", "magnet bait", "cricket",
-		"larva", "prawn", "squid", "krill", "roe", "maggot", "chum",
-	}
-
-	local NON_BAIT_EXCLUSIONS = {
-		"rod", "pole", "wrench", "lock", "door", "block", "seed",
-		"tree", "gem", "coin", "xp", "level", "quest", "shop", "menu",
-	}
-
 	local function IsVerifiedBaitName(rawStr)
+		if MapInspector and type(MapInspector.IsBaitName) == "function" then
+			return MapInspector.IsBaitName(MapProfile, rawStr)
+		end
 		local lower = CleanText(rawStr)
 		if lower == "" or #lower < 3 or #lower > 48 then
 			return false
 		end
-		for _, bad in ipairs(NON_BAIT_EXCLUSIONS) do
-			if lower == bad or string.find(lower, " " .. bad, 1, true) or string.find(lower, bad .. " ", 1, true) then
-				if not string.find(lower, "bait", 1, true) then
-					return false
-				end
-			end
-		end
-		for _, kw in ipairs(BAIT_KEYWORDS) do
+		for _, kw in ipairs(MapProfile.BaitKeywords or { "bait", "worm", "shrimp", "lure" }) do
 			if string.find(lower, kw, 1, true) then
 				return true
 			end
@@ -601,7 +630,6 @@ function Module.Mount(container, Theme, rootGui)
 		return false
 	end
 
-	-- Strictly parse standalone stack quantities (e.g. "560", "x560", "×12") without matching "LV 22" or "0/120"
 	local function ParseStrictStackNumber(txt)
 		local clean = CleanText(txt)
 		if string.find(clean, "/", 1, true) or string.find(clean, ":", 1, true) or string.find(clean, "%", 1, true) then
@@ -618,12 +646,18 @@ function Module.Mount(container, Theme, rootGui)
 		return nil
 	end
 
-	-- Inspect a UI slot container for verifiable name, category, quantity, and equipment indicators
+	-- Extract name, icon rbxassetid, quantity, and equipped state from a UI slot
 	local function ExtractSlotMetadata(slotObj)
 		local verifiedName = nil
+		local resolveSource = nil
 		local stackCount = nil
 		local countLabel = nil
 		local isSlotEquipped = false
+		local slotImageId = nil
+
+		if (slotObj:IsA("ImageLabel") or slotObj:IsA("ImageButton")) and slotObj.Image ~= "" then
+			slotImageId = string.match(slotObj.Image, "(%d+)")
+		end
 
 		local function CheckAttributes(inst)
 			if not inst then
@@ -638,6 +672,7 @@ function Module.Mount(container, Theme, rootGui)
 				if type(v) == "string" and v ~= "" then
 					if isBaitCat or IsVerifiedBaitName(v) then
 						verifiedName = StripRichText(v)
+						resolveSource = "Attribute"
 						break
 					end
 				end
@@ -660,22 +695,27 @@ function Module.Mount(container, Theme, rootGui)
 
 		CheckAttributes(slotObj)
 
-		-- Check instance name itself (e.g., if game names the slot frame "GlowWorm" or "ShrimpBait")
 		if not verifiedName and IsVerifiedBaitName(slotObj.Name) then
 			verifiedName = StripRichText(slotObj.Name)
+			resolveSource = "Instance Name"
 		end
 
-		-- Inspect immediate children and descendants within slot
 		for _, ch in ipairs(slotObj:GetDescendants()) do
 			if not verifiedName then
 				CheckAttributes(ch)
 			end
 			if not verifiedName and IsVerifiedBaitName(ch.Name) then
 				verifiedName = StripRichText(ch.Name)
+				resolveSource = "Child Name"
+			end
+
+			if (ch:IsA("ImageLabel") or ch:IsA("ImageButton")) and ch.Visible and ch.Image ~= "" and not slotImageId then
+				slotImageId = string.match(ch.Image, "(%d+)")
 			end
 
 			if ch:IsA("StringValue") and not verifiedName and IsVerifiedBaitName(ch.Value) then
 				verifiedName = StripRichText(ch.Value)
+				resolveSource = "StringValue"
 			elseif ch:IsA("IntValue") or ch:IsA("NumberValue") then
 				local nLower = string.lower(ch.Name)
 				if (nLower == "amount" or nLower == "count" or nLower == "quantity" or nLower == "stack") and not stackCount then
@@ -693,6 +733,7 @@ function Module.Mount(container, Theme, rootGui)
 					isSlotEquipped = true
 				elseif not verifiedName and IsVerifiedBaitName(rawT) then
 					verifiedName = rawT
+					resolveSource = "UI Label"
 				else
 					local parsed = ParseStrictStackNumber(rawT)
 					if parsed ~= nil and stackCount == nil then
@@ -703,10 +744,18 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		return verifiedName, stackCount, countLabel, isSlotEquipped
+		-- Resolve icon-only slot via MapProfile.BaitIconMap (populated from ReplicatedStorage or custom mapping)
+		if not verifiedName and slotImageId and MapProfile and type(MapProfile.BaitIconMap) == "table" then
+			local iconMeta = MapProfile.BaitIconMap[slotImageId]
+			if type(iconMeta) == "table" and type(iconMeta.name) == "string" then
+				verifiedName = iconMeta.name
+				resolveSource = "Icon ID (" .. (iconMeta.source or "Map") .. ")"
+			end
+		end
+
+		return verifiedName, stackCount, countLabel, isSlotEquipped, slotImageId, resolveSource
 	end
 
-	-- Read verifiable equipment state from Character, Rod Tool, Player Attributes, or verified UI slots
 	local function DetectActualEquippedBait()
 		-- 1. Check LocalPlayer, Character, and Equipped Rod Tool Attributes / ValueBase objects
 		local okAttr, attrResult = pcall(function()
@@ -809,12 +858,11 @@ function Module.Mount(container, Theme, rootGui)
 		return nil
 	end
 
-	-- Compute the exact 6-state Active Bait status without fabricating equipment status
 	local function EvaluateActiveBaitStatus()
 		local eqInfo = DetectActualEquippedBait()
 		local items = BaitInventory.Items
 
-		-- Case 1: Game exposes an explicitly equipped bait
+		-- 1. Explicitly equipped in game
 		if eqInfo and eqInfo.IsEquipped then
 			local qty = eqInfo.Count
 			if qty ~= nil and qty <= 0 then
@@ -838,7 +886,7 @@ function Module.Mount(container, Theme, rootGui)
 			return
 		end
 
-		-- Case 2: Verified bait items exist in Backpack / Inventory UI, but none is equipped
+		-- 2. Verified bait found in Backpack or Inventory UI, not equipped on rod
 		if #items > 0 then
 			local focusItem = nil
 			if Config.SelectedBaitKey ~= "AUTO" then
@@ -861,7 +909,7 @@ function Module.Mount(container, Theme, rootGui)
 				ActiveBaitState.Status = "DEPLETED"
 				ActiveBaitState.BaitName = focusItem.name
 				ActiveBaitState.QuantityText = "0"
-				ActiveBaitState.DetectionDetail = "Bait found in " .. focusItem.source .. " but stock is 0"
+				ActiveBaitState.DetectionDetail = "Bait in " .. focusItem.source .. " has 0 stock"
 				ActiveBaitState.Key = focusItem.key
 				ActiveBaitState.Count = 0
 				ActiveBaitState.IsEquipped = false
@@ -871,22 +919,22 @@ function Module.Mount(container, Theme, rootGui)
 			ActiveBaitState.Status = "IN INVENTORY"
 			ActiveBaitState.BaitName = focusItem.name
 			ActiveBaitState.QuantityText = tostring(focusItem.count or 0)
-			ActiveBaitState.DetectionDetail = string.format("In %s (Not equipped on rod)", focusItem.source)
+			ActiveBaitState.DetectionDetail = string.format("Verified in %s (Not equipped on rod)", focusItem.source)
 			ActiveBaitState.Key = focusItem.key
 			ActiveBaitState.Count = focusItem.count or 0
 			ActiveBaitState.IsEquipped = false
 			return
 		end
 
-		-- Case 3: Stackable icon-only slots exist in Hotbar/Inventory (e.g. Own A World image slots),
-		-- but the game does not expose text names or attributes to the client
-		if BaitInventory.UnverifiedStackSlots > 0 then
+		-- 3. Stackable icon-only slots exist in Hotbar/Inventory not yet mapped in BaitIconMap
+		if #BaitInventory.UnverifiedSlots > 0 then
+			local topSlot = BaitInventory.UnverifiedSlots[1]
 			ActiveBaitState.Status = "UNKNOWN"
-			ActiveBaitState.BaitName = "Unverified (Icon-Only UI)"
-			ActiveBaitState.QuantityText = "N/A"
+			ActiveBaitState.BaitName = "Unmapped Icon (" .. tostring(topSlot.imageId) .. ")"
+			ActiveBaitState.QuantityText = tostring(topSlot.quantity or "N/A")
 			ActiveBaitState.DetectionDetail = string.format(
-				"Detected %d stackable UI slot(s), but game exposes image IDs only without item names",
-				BaitInventory.UnverifiedStackSlots
+				"%d icon-only slot(s) found — use Map Inspector below to scan catalog or bind icon ID",
+				#BaitInventory.UnverifiedSlots
 			)
 			ActiveBaitState.Key = nil
 			ActiveBaitState.Count = 0
@@ -894,7 +942,7 @@ function Module.Mount(container, Theme, rootGui)
 			return
 		end
 
-		-- Case 4: Client inventory/backpack scanned cleanly with zero bait found
+		-- 4. No bait found anywhere in client state
 		ActiveBaitState.Status = "NO BAIT"
 		ActiveBaitState.BaitName = "None"
 		ActiveBaitState.QuantityText = "0"
@@ -935,9 +983,9 @@ function Module.Mount(container, Theme, rootGui)
 
 		local foundList = {}
 		local seenKeys = {}
-		local unverifiedStacks = 0
+		local unverifiedList = {}
 
-		local function AddVerifiedBait(key, displayName, count, slotIdx, guiBtn, slotFrame, countLbl, sourceTag, isEq)
+		local function AddVerifiedBait(key, displayName, count, imageId, guiBtn, slotFrame, countLbl, sourceTag, isEq)
 			if seenKeys[key] then
 				return
 			end
@@ -946,7 +994,7 @@ function Module.Mount(container, Theme, rootGui)
 				key = key,
 				name = displayName,
 				count = count or 0,
-				slotIndex = slotIdx,
+				imageId = imageId,
 				guiBtn = guiBtn,
 				slotFrame = slotFrame,
 				countLabel = countLbl,
@@ -982,11 +1030,12 @@ function Module.Mount(container, Theme, rootGui)
 								amt = tonumber(valObj.Value)
 							end
 						end
+						local texId = string.match(tostring(item.TextureId or ""), "(%d+)")
 						AddVerifiedBait(
 							"tool_" .. item.Name,
 							StripRichText(item.Name),
 							tonumber(amt) or 1,
-							nil,
+							texId,
 							nil,
 							nil,
 							nil,
@@ -998,14 +1047,14 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end)
 
-		-- 2. Scan all visible PlayerGui ScreenGuis (supports GuiButton, Frame, ImageLabel, CanvasGroup)
+		-- 2. Scan visible PlayerGui slots (supports Text labels, Attributes, and MapProfile.BaitIconMap)
 		local pg = GetPlayerGui()
 		if pg then
 			pcall(function()
 				local vp = GetViewportSize()
 				local minSlotPx = math.max(20, math.floor(vp.Y * 0.025))
 				local maxSlotPx = math.max(130, math.floor(vp.Y * 0.16))
-				local hotbarCandidates = {}
+				local seenPos = {}
 
 				for _, obj in ipairs(pg:GetDescendants()) do
 					if not IsOurHubUI(obj) and obj.Visible and (
@@ -1019,51 +1068,48 @@ function Module.Mount(container, Theme, rootGui)
 								local cy = obj.AbsolutePosition.Y + h * 0.5
 								local isHotbarBand = (cy >= vp.Y * 0.78 and cx >= vp.X * 0.20 and cx <= vp.X * 0.80)
 
-								local vName, sCount, cLbl, isEq = ExtractSlotMetadata(obj)
+								local vName, sCount, cLbl, isEq, imgId, resSrc = ExtractSlotMetadata(obj)
 								local btn = obj:IsA("GuiButton") and obj
 									or obj:FindFirstAncestorWhichIsA("GuiButton")
 									or obj:FindFirstChildWhichIsA("GuiButton")
 
 								if vName then
-									local sourceTag = isHotbarBand and "Hotbar UI" or "Inventory UI"
+									local sourceTag = resSrc or (isHotbarBand and "Hotbar UI" or "Inventory UI")
 									local key = "ui_" .. string.lower(vName)
-									AddVerifiedBait(key, vName, sCount or 1, nil, btn, obj, cLbl, sourceTag, isEq)
-								elseif isHotbarBand and sCount and sCount > 1 then
-									table.insert(hotbarCandidates, {
-										obj = obj,
-										btn = btn or obj,
-										x = cx,
-										count = sCount,
-									})
+									AddVerifiedBait(key, vName, sCount or 1, imgId, btn, obj, cLbl, sourceTag, isEq)
+								elseif imgId and sCount and sCount > 0 then
+									local posKey = math.floor(obj.AbsolutePosition.X / 12) .. "_" .. math.floor(obj.AbsolutePosition.Y / 12)
+									if not seenPos[posKey] then
+										seenPos[posKey] = true
+										table.insert(unverifiedList, {
+											imageId = imgId,
+											quantity = sCount,
+											zone = isHotbarBand and "Hotbar" or "Inventory",
+											slotObj = obj,
+											guiBtn = btn,
+										})
+									end
 								end
 							end
 						end
 					end
 				end
-
-				-- Deduplicate unlabeled stackable hotbar slots purely for accurate UNKNOWN telemetry
-				table.sort(hotbarCandidates, function(a, b)
-					return a.x < b.x
-				end)
-				local lastX = -999
-				for _, hc in ipairs(hotbarCandidates) do
-					if math.abs(hc.x - lastX) >= 18 then
-						lastX = hc.x
-						unverifiedStacks = unverifiedStacks + 1
-					end
-				end
 			end)
 		end
 
+		table.sort(unverifiedList, function(a, b)
+			return a.slotObj.AbsolutePosition.X < b.slotObj.AbsolutePosition.X
+		end)
+
 		BaitInventory.Items = foundList
-		BaitInventory.UnverifiedStackSlots = unverifiedStacks
+		BaitInventory.UnverifiedSlots = unverifiedList
 		EvaluateActiveBaitStatus()
 
 		BaitInventory.InFlight = false
 		return foundList
 	end
 
-	-- Perform real in-game equip action for a verified bait item
+	-- Perform real in-game equip action (Map Remote -> Tool Equip -> Verified UI Slot Click)
 	local function PerformRealBaitEquip(baitItem)
 		if not baitItem or (baitItem.count or 0) <= 0 then
 			return false, "Bait is depleted or unavailable"
@@ -1077,7 +1123,38 @@ function Module.Mount(container, Theme, rootGui)
 		local statusMessage = "Equipment state could not be verified by client"
 
 		local ok, err = pcall(function()
-			-- Case 1: Roblox Tool in Backpack -> Equip into Character
+			-- Priority 1: Captured Map RemoteEvent (if configured in MapProfile.Remotes)
+			if MapInspector and MapProfile and MapProfile.Remotes and MapProfile.Remotes.EquipBaitPath then
+				local remoteObj = MapInspector.ResolveRemoteByPath(MapProfile.Remotes.EquipBaitPath)
+				if remoteObj then
+					local payload = {}
+					if type(MapProfile.Remotes.EquipBaitArgs) == "table" then
+						for i, v in ipairs(MapProfile.Remotes.EquipBaitArgs) do
+							payload[i] = (v == "__BAIT_NAME__") and baitItem.name or v
+						end
+					else
+						payload = { baitItem.name }
+					end
+					if remoteObj:IsA("RemoteEvent") then
+						remoteObj:FireServer(unpack(payload))
+					elseif remoteObj:IsA("RemoteFunction") then
+						task.spawn(function()
+							pcall(function()
+								remoteObj:InvokeServer(unpack(payload))
+							end)
+						end)
+					end
+					task.wait(0.10)
+					SyncBaitInventory(true)
+					if ActiveBaitState.Status == "EQUIPPED" then
+						equippedVerified = true
+						statusMessage = "Equipped via Map Remote (" .. remoteObj.Name .. ")"
+						return
+					end
+				end
+			end
+
+			-- Priority 2: Roblox Tool in Backpack -> Equip into Character
 			if baitItem.source == "Backpack" or baitItem.source == "Character" then
 				local char = LocalPlayer and LocalPlayer.Character
 				local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -1096,7 +1173,7 @@ function Module.Mount(container, Theme, rootGui)
 						equippedVerified = true
 						statusMessage = "Equipped tool into Character"
 					else
-						statusMessage = "Server/game prevented equipping tool"
+						statusMessage = "Game prevented equipping tool"
 					end
 				else
 					statusMessage = "Bait tool no longer exists in Backpack"
@@ -1104,7 +1181,7 @@ function Module.Mount(container, Theme, rootGui)
 				return
 			end
 
-			-- Case 2: Interactive Inventory/Hotbar GuiButton
+			-- Priority 3: Interactive Inventory/Hotbar GuiButton
 			if baitItem.guiBtn and baitItem.guiBtn.Parent and IsVisibleTree(baitItem.guiBtn) then
 				local pos = baitItem.guiBtn.AbsolutePosition
 				local sz = baitItem.guiBtn.AbsoluteSize
@@ -1112,7 +1189,6 @@ function Module.Mount(container, Theme, rootGui)
 				Input.TapSpot(pos.X + sz.X * 0.5 + inset.X, pos.Y + sz.Y * 0.5 + inset.Y, baitItem.guiBtn)
 				task.wait(0.10)
 
-				-- Check if an Inventory detail panel appeared with an explicit Equip/Use button
 				local pg = GetPlayerGui()
 				if pg then
 					for _, desc in ipairs(pg:GetDescendants()) do
@@ -1132,13 +1208,12 @@ function Module.Mount(container, Theme, rootGui)
 					end
 				end
 
-				-- Re-verify against real client state rather than faking success
 				SyncBaitInventory(true)
 				if ActiveBaitState.Status == "EQUIPPED" then
 					equippedVerified = true
 					statusMessage = "Verified equipped in game UI"
 				else
-					statusMessage = "Slot clicked, but game UI did not expose equipped confirmation"
+					statusMessage = "Slot activated, awaiting in-game equipped state"
 				end
 				return
 			end
@@ -1158,7 +1233,6 @@ function Module.Mount(container, Theme, rootGui)
 		return equippedVerified, statusMessage
 	end
 
-	-- Coordinate Auto Equip & Auto Switch Bait safely before casting
 	local function EnsureBaitReadyForCast()
 		SyncBaitInventory(false)
 
@@ -1189,7 +1263,6 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end
 
-		-- Handle depleted target bait via Auto Switch Bait
 		if targetItem and (targetItem.count or 0) <= 0 then
 			if Config.AutoSwitchBait then
 				local fallback = nil
@@ -1897,11 +1970,11 @@ function Module.Mount(container, Theme, rootGui)
 	BadgeTxt.TextXAlignment = Enum.TextXAlignment.Left
 
 	local PlatformTag = Instance.new("TextLabel", TopStatusRow)
-	PlatformTag.Size = UDim2.fromOffset(140, 22)
-	PlatformTag.Position = UDim2.new(1, -140, 0, 0)
+	PlatformTag.Size = UDim2.fromOffset(200, 22)
+	PlatformTag.Position = UDim2.new(1, -200, 0, 0)
 	PlatformTag.BackgroundTransparency = 1
-	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v22.0"
-	PlatformTag.TextColor3 = C.Accent
+	PlatformTag.Text = string.format("%s · v23.0 · Build %d", string.upper(ExecutorCaps.Platform), game.PlaceVersion)
+	PlatformTag.TextColor3 = MapProfile.VersionDrifted and C.Warning or C.Accent
 	PlatformTag.Font = Enum.Font.GothamBold
 	PlatformTag.TextSize = 10
 	PlatformTag.TextXAlignment = Enum.TextXAlignment.Right
@@ -2005,7 +2078,7 @@ function Module.Mount(container, Theme, rootGui)
 	TileTime.Text = "00:00"
 
 	-- ========================================================================
-	-- 8. SECTION 2: TARGET SPOT & REDESIGNED BAIT SYSTEM
+	-- 8. SECTION 2: TARGET SPOT & MAP-SYNCED BAIT SYSTEM
 	-- ========================================================================
 	local SpotBaitBody = CreateCardSection(Host, 2, "2. Target Spot & Bait System")
 
@@ -2119,7 +2192,7 @@ function Module.Mount(container, Theme, rootGui)
 	eyeSlash.BorderSizePixel = 0
 	eyeSlash.Visible = false
 
-	-- Row 2: Active Bait Redesign (Bait Name, Available Quantity, Equipment Status, Detection Status)
+	-- Row 2: Active Bait Status Card (6-State Real-Time Telemetry)
 	local ActiveBaitCard = Instance.new("Frame", SpotBaitBody)
 	ActiveBaitCard.LayoutOrder = 2
 	ActiveBaitCard.Size = UDim2.new(1, 0, 0, 78)
@@ -2181,14 +2254,14 @@ function Module.Mount(container, Theme, rootGui)
 	abDetectRow.Position = UDim2.fromOffset(12, 52)
 	abDetectRow.Size = UDim2.new(1, -24, 0, 18)
 	abDetectRow.BackgroundTransparency = 1
-	abDetectRow.Text = "Detection: Initializing client inventory scan..."
+	abDetectRow.Text = "Detection: Initializing map-aware inventory scan..."
 	abDetectRow.TextColor3 = C.SubText
 	abDetectRow.Font = Enum.Font.Gotham
 	abDetectRow.TextSize = 10
 	abDetectRow.TextTruncate = Enum.TextTruncate.AtEnd
 	abDetectRow.TextXAlignment = Enum.TextXAlignment.Left
 
-	-- Row 3: Target Bait Redesign (Clean Non-Overlapping Dropdown + Sync Bait Button)
+	-- Row 3: Target Bait Dropdown + Sync Bait Button
 	local TargetBaitRow = Instance.new("Frame", SpotBaitBody)
 	TargetBaitRow.LayoutOrder = 3
 	TargetBaitRow.Size = UDim2.new(1, 0, 0, 36)
@@ -2287,7 +2360,6 @@ function Module.Mount(container, Theme, rootGui)
 
 		abDetectRow.Text = "Detection: " .. tostring(ActiveBaitState.DetectionDetail)
 
-		-- Update Target Bait dropdown header cleanly
 		local items = BaitInventory.Items
 		local activeDisplay = "Auto (Highest Stock)"
 		if Config.SelectedBaitKey ~= "AUTO" then
@@ -2310,8 +2382,8 @@ function Module.Mount(container, Theme, rootGui)
 				end
 			end
 			activeDisplay = string.format("Auto: %s (Qty: %d)", top.name, top.count or 0)
-		elseif BaitInventory.UnverifiedStackSlots > 0 then
-			activeDisplay = "Auto (Unverified UI Slots)"
+		elseif #BaitInventory.UnverifiedSlots > 0 then
+			activeDisplay = "Auto (Unmapped Icon Slots)"
 		end
 		baitSelectedLbl.Text = activeDisplay .. (baitDropdownOpen and "  ^" or "  v")
 
@@ -2379,8 +2451,8 @@ function Module.Mount(container, Theme, rootGui)
 			emptyLbl.Size = UDim2.new(1, 0, 0, 28)
 			emptyLbl.BackgroundTransparency = 1
 			emptyLbl.TextWrapped = true
-			if BaitInventory.UnverifiedStackSlots > 0 then
-				emptyLbl.Text = "  Game UI displays icon-only slots without readable bait names. Open Backpack/Tooltip or verify in-game."
+			if #BaitInventory.UnverifiedSlots > 0 then
+				emptyLbl.Text = "  Icon-only UI slots detected. Click 'Scan Game Catalog' or map the slot icon in Section 3."
 			else
 				emptyLbl.Text = "  No verified bait detected. Open Backpack/Inventory and click Sync Bait."
 			end
@@ -2401,12 +2473,11 @@ function Module.Mount(container, Theme, rootGui)
 		RefreshBaitUI(true)
 	end))
 
-	-- Row 4 & 5: Interactive Bait Toggles (ON/OFF)
 	CreateInteractiveToggle(
 		SpotBaitBody,
 		4,
 		"Auto Equip Bait",
-		"Attempt to equip verified target bait before casting",
+		"Equip verified target bait via Map Remote, Tool, or UI slot before casting",
 		Config.AutoEquipBait,
 		function(v)
 			Config.AutoEquipBait = v
@@ -2433,9 +2504,212 @@ function Module.Mount(container, Theme, rootGui)
 	)
 
 	-- ========================================================================
-	-- 9. SECTION 3: CAST & MINIGAME CALIBRATION (TOGGLES & DRAGGABLE SLIDERS)
+	-- 9. SECTION 3: MAP MECHANISM CALIBRATION (CATALOG, SLOTS & REMOTE SPY)
 	-- ========================================================================
-	local CalibBody = CreateCardSection(Host, 3, "3. Cast & Minigame Calibration")
+	local MapCalibBody = CreateCardSection(Host, 3, "3. Map Mechanism Calibration (Explorer & Remote Sync)")
+
+	local MapMetaRow = Instance.new("Frame", MapCalibBody)
+	MapMetaRow.LayoutOrder = 1
+	MapMetaRow.Size = UDim2.new(1, 0, 0, 28)
+	MapMetaRow.BackgroundColor3 = C.Input
+	Instance.new("UICorner", MapMetaRow).CornerRadius = UDim.new(0, 8)
+	Instance.new("UIStroke", MapMetaRow).Color = C.Border
+
+	local MapMetaLbl = Instance.new("TextLabel", MapMetaRow)
+	MapMetaLbl.Position = UDim2.fromOffset(12, 0)
+	MapMetaLbl.Size = UDim2.new(1, -24, 1, 0)
+	MapMetaLbl.BackgroundTransparency = 1
+	MapMetaLbl.TextColor3 = C.SubText
+	MapMetaLbl.Font = Enum.Font.GothamSemibold
+	MapMetaLbl.TextSize = 10
+	MapMetaLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	MapMetaLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	local function RefreshMapCalibrationStatus()
+		local iconCount = 0
+		if MapProfile and type(MapProfile.BaitIconMap) == "table" then
+			for _ in pairs(MapProfile.BaitIconMap) do
+				iconCount = iconCount + 1
+			end
+		end
+		local remoteStatus = (MapProfile and MapProfile.Remotes and MapProfile.Remotes.EquipBaitPath) and "Bound" or "UI Mode"
+		MapMetaLbl.Text = string.format(
+			"Map: %s  ·  Mapped Icons: %d  ·  Equip Hook: %s",
+			tostring(MapProfile.DisplayName or "Unknown"),
+			iconCount,
+			remoteStatus
+		)
+	end
+	RefreshMapCalibrationStatus()
+
+	-- Action Buttons Row: Scan Catalog | Capture Remote (10s)
+	local CalibBtnRow = Instance.new("Frame", MapCalibBody)
+	CalibBtnRow.LayoutOrder = 2
+	CalibBtnRow.Size = UDim2.new(1, 0, 0, 32)
+	CalibBtnRow.BackgroundTransparency = 1
+
+	local ScanCatalogBtn = Instance.new("TextButton", CalibBtnRow)
+	ScanCatalogBtn.Size = UDim2.new(0.49, 0, 1, 0)
+	ScanCatalogBtn.Position = UDim2.new(0, 0, 0, 0)
+	ScanCatalogBtn.BackgroundColor3 = C.SurfaceHover
+	ScanCatalogBtn.AutoButtonColor = false
+	ScanCatalogBtn.Text = "Scan Game Catalog"
+	ScanCatalogBtn.TextColor3 = C.Accent
+	ScanCatalogBtn.Font = Enum.Font.GothamBold
+	ScanCatalogBtn.TextSize = 11
+	Instance.new("UICorner", ScanCatalogBtn).CornerRadius = UDim.new(0, 8)
+	Instance.new("UIStroke", ScanCatalogBtn).Color = C.Accent
+
+	local CaptureRemoteBtn = Instance.new("TextButton", CalibBtnRow)
+	CaptureRemoteBtn.Size = UDim2.new(0.49, 0, 1, 0)
+	CaptureRemoteBtn.Position = UDim2.new(0.51, 0, 0, 0)
+	CaptureRemoteBtn.BackgroundColor3 = C.Input
+	CaptureRemoteBtn.AutoButtonColor = false
+	CaptureRemoteBtn.Text = "Capture Equip Remote (10s)"
+	CaptureRemoteBtn.TextColor3 = C.Text
+	CaptureRemoteBtn.Font = Enum.Font.GothamBold
+	CaptureRemoteBtn.TextSize = 10
+	Instance.new("UICorner", CaptureRemoteBtn).CornerRadius = UDim.new(0, 8)
+	local capRemoteStroke = Instance.new("UIStroke", CaptureRemoteBtn)
+	capRemoteStroke.Color = C.Border
+	capRemoteStroke.Thickness = 1
+
+	-- Unmapped UI Slot Binder (Allows 1-click mapping of icon-only Hotbar/Inventory slots)
+	local SlotBinderWrap = Instance.new("Frame", MapCalibBody)
+	SlotBinderWrap.LayoutOrder = 3
+	SlotBinderWrap.Size = UDim2.new(1, 0, 0, 0)
+	SlotBinderWrap.AutomaticSize = Enum.AutomaticSize.Y
+	SlotBinderWrap.BackgroundTransparency = 1
+
+	local slotBinderLayout = Instance.new("UIListLayout", SlotBinderWrap)
+	slotBinderLayout.Padding = UDim.new(0, 5)
+	slotBinderLayout.SortOrder = Enum.SortOrder.LayoutOrder
+
+	local function RebuildUnmappedSlotBinder()
+		for _, ch in ipairs(SlotBinderWrap:GetChildren()) do
+			if ch:IsA("Frame") then
+				ch:Destroy()
+			end
+		end
+
+		local unmapped = BaitInventory.UnverifiedSlots
+		if #unmapped == 0 then
+			return
+		end
+
+		for idx, slot in ipairs(unmapped) do
+			if idx > 4 then
+				break
+			end
+			local row = Instance.new("Frame", SlotBinderWrap)
+			row.LayoutOrder = idx
+			row.Size = UDim2.new(1, 0, 0, 30)
+			row.BackgroundColor3 = C.Input
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 7)
+			Instance.new("UIStroke", row).Color = C.Border
+
+			local lbl = Instance.new("TextLabel", row)
+			lbl.Position = UDim2.fromOffset(10, 0)
+			lbl.Size = UDim2.new(1, -118, 1, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = string.format("%s Icon %s (Qty: %d)", slot.zone, tostring(slot.imageId), slot.quantity or 0)
+			lbl.TextColor3 = C.SubText
+			lbl.Font = Enum.Font.Code
+			lbl.TextSize = 10
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+
+			local bindBtn = Instance.new("TextButton", row)
+			bindBtn.AnchorPoint = Vector2.new(1, 0.5)
+			bindBtn.Position = UDim2.new(1, -6, 0.5, 0)
+			bindBtn.Size = UDim2.fromOffset(102, 22)
+			bindBtn.BackgroundColor3 = C.AccentDark
+			bindBtn.AutoButtonColor = false
+			bindBtn.Text = "Map as Bait"
+			bindBtn.TextColor3 = C.Accent
+			bindBtn.Font = Enum.Font.GothamBold
+			bindBtn.TextSize = 10
+			Instance.new("UICorner", bindBtn).CornerRadius = UDim.new(0, 5)
+
+			table.insert(Conns, bindBtn.MouseButton1Click:Connect(function()
+				local mappedName = string.format("%s Bait (#%s)", slot.zone, tostring(slot.imageId))
+				if MapsLib and type(MapsLib.RegisterBaitIcon) == "function" then
+					MapsLib.RegisterBaitIcon(MapProfile, slot.imageId, mappedName, "User Mapped")
+					MapsLib.SavePersistedCache(MapProfile)
+				else
+					MapProfile.BaitIconMap[tostring(slot.imageId)] = { name = mappedName, source = "User Mapped" }
+				end
+				SyncBaitInventory(true)
+				RefreshBaitUI(true)
+				RefreshMapCalibrationStatus()
+				RebuildUnmappedSlotBinder()
+				if Log then
+					Log(string.format("Mapped icon %s -> %s (Saved to cache).", tostring(slot.imageId), mappedName))
+				end
+			end))
+		end
+	end
+
+	table.insert(Conns, ScanCatalogBtn.MouseButton1Click:Connect(function()
+		if not MapInspector then
+			if Log then
+				Log("MapInspector module unavailable.", true)
+			end
+			return
+		end
+		local added = MapInspector.ScanReplicatedCatalog(MapProfile, MapsLib)
+		SyncBaitInventory(true)
+		RefreshBaitUI(true)
+		RefreshMapCalibrationStatus()
+		RebuildUnmappedSlotBinder()
+		if Log then
+			Log(string.format("Catalog scan complete: %d bait icon mapping(s) registered.", added))
+		end
+	end))
+
+	local capturingRemote = false
+	table.insert(Conns, CaptureRemoteBtn.MouseButton1Click:Connect(function()
+		if capturingRemote or not MapInspector then
+			return
+		end
+		capturingRemote = true
+		CaptureRemoteBtn.Text = "Listening (Equip Bait Now)..."
+		CaptureRemoteBtn.TextColor3 = C.Warning
+		capRemoteStroke.Color = C.Warning
+		if Log then
+			Log("Listening for 10s — manually equip a bait in-game now to capture its RemoteEvent...")
+		end
+
+		MapInspector.CaptureEquipRemoteOnce(10, function(pathStr, method, args)
+			capturingRemote = false
+			CaptureRemoteBtn.Text = "Capture Equip Remote (10s)"
+			CaptureRemoteBtn.TextColor3 = C.Text
+			capRemoteStroke.Color = C.Border
+
+			MapProfile.Remotes.EquipBaitPath = pathStr
+			MapProfile.Remotes.EquipBaitArgs = args
+			if MapsLib and type(MapsLib.SavePersistedCache) == "function" then
+				MapsLib.SavePersistedCache(MapProfile)
+			end
+			RefreshMapCalibrationStatus()
+			if Log then
+				Log(string.format("Captured Equip Remote (%s): %s", tostring(method), tostring(pathStr)))
+			end
+		end, function(reason)
+			capturingRemote = false
+			CaptureRemoteBtn.Text = "Capture Equip Remote (10s)"
+			CaptureRemoteBtn.TextColor3 = C.Text
+			capRemoteStroke.Color = C.Border
+			if Log then
+				Log(tostring(reason), true)
+			end
+		end)
+	end))
+
+	-- ========================================================================
+	-- 10. SECTION 4: CAST & MINIGAME CALIBRATION (TOGGLES & DRAGGABLE SLIDERS)
+	-- ========================================================================
+	local CalibBody = CreateCardSection(Host, 4, "4. Cast & Minigame Calibration")
 
 	CreateInteractiveToggle(
 		CalibBody,
@@ -2534,9 +2808,9 @@ function Module.Mount(container, Theme, rootGui)
 	)
 
 	-- ========================================================================
-	-- 10. SECTION 4: LIVE TRACK & CONSOLE (SINGLE ACTIVE PANEL)
+	-- 11. SECTION 5: LIVE TRACK & CONSOLE (SINGLE ACTIVE PANEL)
 	-- ========================================================================
-	local ConsoleBody = CreateCardSection(Host, 4, "4. Live Track & Console")
+	local ConsoleBody = CreateCardSection(Host, 5, "5. Live Track & Console")
 
 	local DiagGrid = Instance.new("Frame", ConsoleBody)
 	DiagGrid.LayoutOrder = 1
@@ -2655,17 +2929,27 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	-- Initial Bait Inventory Sync & Event-Driven Hooks
+	-- Run initial ReplicatedStorage catalog discovery + Inventory Sync
+	if MapInspector and type(MapInspector.ScanReplicatedCatalog) == "function" then
+		pcall(MapInspector.ScanReplicatedCatalog, MapProfile, MapsLib)
+	end
 	SyncBaitInventory(true)
 	RefreshBaitUI(true)
+	RefreshMapCalibrationStatus()
+	RebuildUnmappedSlotBinder()
+
+	if MapProfile.VersionDrifted then
+		Log(string.format("Game updated to Build %d — verify bait mappings if needed.", game.PlaceVersion), true)
+	end
 
 	table.insert(Conns, SyncNowBtn.MouseButton1Click:Connect(function()
 		local items = SyncBaitInventory(true)
 		RefreshBaitUI(true)
+		RebuildUnmappedSlotBinder()
 		if #items > 0 then
 			Log(string.format("Bait synced: %d verified bait item(s) detected.", #items))
-		elseif BaitInventory.UnverifiedStackSlots > 0 then
-			Log("Game UI uses icon-only slots without readable bait names.", true)
+		elseif #BaitInventory.UnverifiedSlots > 0 then
+			Log(string.format("%d unmapped UI slot(s) found — use 'Map as Bait' in Section 3.", #BaitInventory.UnverifiedSlots), true)
 		else
 			Log("No bait items detected in Backpack or visible Inventory UI.", true)
 		end
@@ -2709,7 +2993,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 11. PIXEL-ACCURATE SPOT CAST PICKER
+	-- 12. PIXEL-ACCURATE SPOT CAST PICKER
 	-- ========================================================================
 	local function BeginSpotPicker()
 		if Runtime.PickingSpot then
@@ -2804,7 +3088,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 12. CORE 4-STEP FISHING LOOP (SEPARATE PERFECT / NORMAL CAST PIPELINES)
+	-- 13. CORE 4-STEP FISHING LOOP (SEPARATE PERFECT / NORMAL CAST PIPELINES)
 	-- ========================================================================
 	local function WaitInterruptible(sec, sid)
 		local deadline = os.clock() + sec
@@ -3233,7 +3517,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 13. LIFECYCLE CONTROLS, EVENT BINDINGS & WATCHDOG
+	-- 14. LIFECYCLE CONTROLS, EVENT BINDINGS & WATCHDOG
 	-- ========================================================================
 	StopFishing = function()
 		Runtime.Running = false
@@ -3287,7 +3571,7 @@ function Module.Mount(container, Theme, rootGui)
 		if MasterToggleCtrl then
 			MasterToggleCtrl:Set(true, true)
 		end
-		Log(string.format("Auto Fishing v22.0 started (Perfect Cast: %s).", Config.PerfectCastEnabled and "ON" or "OFF"))
+		Log(string.format("Auto Fishing v23.0 started (Perfect Cast: %s).", Config.PerfectCastEnabled and "ON" or "OFF"))
 		Runtime.ActiveLoopThread = task.spawn(function()
 			RunFishingLoop(sid)
 		end)
