@@ -8,6 +8,7 @@ local RunService = game:GetService("RunService")
 local Lighting = game:GetService("Lighting")
 local Stats = game:GetService("Stats")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -80,6 +81,8 @@ cfg.perfectCast = (cfg.perfectCast == nil) and true or cfg.perfectCast
 cfg.autoReel = cfg.autoReel or false
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
+cfg.webhookEnabled = cfg.webhookEnabled or false
+cfg.webhookUrl = cfg.webhookUrl or ""
 cfg.hidePlayers = cfg.hidePlayers or false
 cfg.potato = cfg.potato or false
 cfg.boostFps = cfg.boostFps or false
@@ -109,8 +112,36 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.3.0"
+local HUB_VERSION = "v1.4.0"
 local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
+
+-- Signature QuantumBlue theme matching the QB logo (#38BDF8 cyan -> #2563EB electric blue)
+pcall(function()
+    if WindUI.AddTheme then
+        WindUI:AddTheme({
+            Name = "QuantumBlue",
+            Accent = Color3.fromHex("#0F172A"),
+            Background = Color3.fromHex("#090E1A"),
+            Button = Color3.fromHex("#1D4ED8"),
+            Checkbox = Color3.fromHex("#38BDF8"),
+            Dialog = Color3.fromHex("#0F172A"),
+            ElementBackground = Color3.fromHex("#111C33"),
+            ElementBackgroundTransparency = 0,
+            Icon = Color3.fromHex("#7DD3FC"),
+            LabelBackground = Color3.fromHex("#0B1324"),
+            LabelBackgroundTransparency = 0.25,
+            Outline = Color3.fromHex("#38BDF8"),
+            PanelBackground = Color3.fromHex("#1E3A8A"),
+            PanelBackgroundTransparency = 0.88,
+            Placeholder = Color3.fromHex("#64748B"),
+            Primary = Color3.fromHex("#2563EB"),
+            Slider = Color3.fromHex("#38BDF8"),
+            SliderIcon = Color3.fromHex("#BAE6FD"),
+            Text = Color3.fromHex("#F8FAFC"),
+            Toggle = Color3.fromHex("#2563EB"),
+        })
+    end
+end)
 
 local function loadHubLogo()
     if type(getcustomasset) ~= "function" then
@@ -140,9 +171,9 @@ local Window = WindUI:CreateWindow({
     Author = "Own A World  •  " .. HUB_VERSION,
     Folder = "QUANTUMBLOXHUB",
     Size = UDim2.fromOffset(620, 480),
-    Theme = "Dark",
+    Theme = "QuantumBlue",
     ToggleKey = Enum.KeyCode.RightShift,
-    Topbar = { Height = 52, ButtonsType = "Mac" },
+    Topbar = { Height = 52, ButtonsType = "Default" },
     User = { Enabled = true, Anonymous = false },
 })
 STATE.window = Window
@@ -518,6 +549,88 @@ TabFishing:Button({
     end,
 })
 
+local function sendWebhook(title, description, fields, color)
+    local url = tostring(cfg.webhookUrl or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if url == "" then
+        return false, "Webhook URL is empty"
+    end
+    local req = (type(request) == "function" and request)
+        or (type(http_request) == "function" and http_request)
+        or (type(syn) == "table" and type(syn.request) == "function" and syn.request)
+    if not req then
+        return false, "HTTP request function unavailable"
+    end
+
+    task.spawn(function()
+        pcall(function()
+            local payload = {
+                username = "QUANTUMBLOXHUB",
+                avatar_url = LOGO_URL,
+                embeds = {
+                    {
+                        title = title,
+                        description = description,
+                        color = color or 2450411, -- #2563EB
+                        fields = fields or {},
+                        thumbnail = { url = LOGO_URL },
+                        footer = { text = "QUANTUMBLOXHUB " .. HUB_VERSION .. "  •  Own A World" },
+                        timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+                    },
+                },
+            }
+            req({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode(payload),
+            })
+        end)
+    end)
+    return true
+end
+
+TabFishing:Section({ Title = "Discord Webhook", Icon = "send" })
+
+TabFishing:Input({
+    Title = "Webhook URL",
+    Desc = "Paste your Discord webhook URL for catch notifications",
+    Value = cfg.webhookUrl,
+    Placeholder = "https://discord.com/api/webhooks/...",
+    Flag = "webhook_url",
+    Callback = function(value)
+        cfg.webhookUrl = tostring(value or "")
+    end,
+})
+
+TabFishing:Toggle({
+    Title = "Enable Webhook",
+    Desc = "Automatically sends a Discord embed whenever a fish is caught",
+    Value = cfg.webhookEnabled,
+    Flag = "webhook_enabled",
+    Callback = function(state)
+        cfg.webhookEnabled = state
+        STATE.notify("Discord Webhook", state and "Enabled" or "Disabled")
+    end,
+})
+
+TabFishing:Button({
+    Title = "Test Webhook",
+    Desc = "Send a test notification to verify your webhook URL",
+    Callback = function()
+        local ok, err = sendWebhook(
+            "Webhook Connected",
+            "QUANTUMBLOXHUB webhook test succeeded!",
+            {
+                { name = "Player", value = LocalPlayer.Name, inline = true },
+                { name = "World", value = tostring(STATE.data.world or "Unknown"), inline = true },
+                { name = "Gems", value = tostring(STATE.data.gems or 0), inline = true },
+            },
+            3719160 -- #38BDF8
+        )
+        STATE.notify("Discord Webhook", ok and "Test message sent!" or tostring(err))
+    end,
+})
+
 TabFishing:Section({ Title = "Live Status", Icon = "radio" })
 
 local FishStatus = TabFishing:Paragraph({
@@ -688,9 +801,9 @@ TabSettings:Section({ Title = "Interface", Icon = "palette" })
 
 TabSettings:Dropdown({
     Title = "Theme",
-    Desc = "Switch between Dark and Light appearance",
-    Values = { "Dark", "Light" },
-    Value = "Dark",
+    Desc = "Switch between QuantumBlue, Dark, and Light appearance",
+    Values = { "QuantumBlue", "Dark", "Light" },
+    Value = "QuantumBlue",
     Flag = "theme",
     Callback = function(selected)
         pcall(function()
@@ -902,8 +1015,28 @@ if netOk and net then
         elseif cmd == "fishResult" then
             STATE.fish.active = false
             STATE.fish.phase = "done"
+            STATE.fish.caughtCount = (STATE.fish.caughtCount or 0) + 1
             if cfg.autoFishing then
                 setFishStatus("Caught! Waiting for next cast…")
+            end
+            if cfg.webhookEnabled and tostring(cfg.webhookUrl or "") ~= "" then
+                local info = type(a1) == "table" and a1 or {}
+                local fishName = tostring(info.name or info.fishName or info.fish or info.id or "Fish")
+                local weight = info.weight or info.kg
+                local rarity = info.rarity or info.tier
+                local fields = {
+                    { name = "Fish", value = fishName, inline = true },
+                    { name = "Bait", value = tostring(cfg.bait or "Unknown"), inline = true },
+                    { name = "World", value = tostring(STATE.data.world or "Unknown"), inline = true },
+                }
+                if weight then
+                    table.insert(fields, { name = "Weight", value = string.format("%.2f kg", tonumber(weight) or 0), inline = true })
+                end
+                if rarity then
+                    table.insert(fields, { name = "Rarity", value = tostring(rarity), inline = true })
+                end
+                table.insert(fields, { name = "Session Catches", value = tostring(STATE.fish.caughtCount), inline = true })
+                sendWebhook("Fish Caught!", "**" .. LocalPlayer.Name .. "** reeled in a catch.", fields, 2450411)
             end
         elseif cmd == "fishState" and type(a1) == "table" then
             local phase = a1.phase or "done"
