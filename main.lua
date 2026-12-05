@@ -122,7 +122,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.4.0"
+local HUB_VERSION = "v1.5.0"
 local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
 
 -- Signature QuantumBlue theme matching the QB logo (#38BDF8 cyan -> #2563EB electric blue)
