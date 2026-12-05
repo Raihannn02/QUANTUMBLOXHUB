@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v23.2 (Self-Contained, Spritesheet Slot Sync & Zero-Crash Engine)
+-- QUANTUMBLOXHUB Module: Auto Fishing v23.3 (Self-Contained, Spritesheet Slot Sync & Zero-Crash Engine)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -15,7 +15,25 @@ local Module = {}
 -- BUILT-IN SAFE MAP REGISTRY & PERSISTENT CACHE (ZERO EXTERNAL GITHUB DEPENDENCY)
 -- ============================================================================
 local MapsLib = {}
-local CACHE_FILE = "QUANTUMBLOXHUB_mapcache_v2.json"
+local CACHE_FILE = "QUANTUMBLOXHUB_mapcache.json"
+local LEGACY_CACHE_FILE = "QUANTUMBLOXHUB_mapcache_v2.json"
+
+local function ReadCacheTable(fileName)
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return nil
+	end
+	local ok, decoded = pcall(function()
+		if not isfile(fileName) then
+			return nil
+		end
+		local raw = readfile(fileName)
+		return HttpService:JSONDecode(raw)
+	end)
+	if ok and type(decoded) == "table" then
+		return decoded
+	end
+	return nil
+end
 
 local function NormalizeSlotSignature(rawSig)
 	if type(rawSig) ~= "string" or rawSig == "" then
@@ -35,38 +53,32 @@ local function DetectGameTitle()
 end
 
 local function LoadPersistedCache(profile)
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then
-		return
+	for _, fileName in ipairs({ CACHE_FILE, LEGACY_CACHE_FILE }) do
+		local decoded = ReadCacheTable(fileName)
+		if decoded then
+			local entry = decoded[tostring(game.PlaceId)] or decoded[profile.MapId]
+			if type(entry) == "table" then
+				pcall(function()
+					if type(entry.BaitIconMap) == "table" then
+						for sig, meta in pairs(entry.BaitIconMap) do
+							if type(meta) == "table" and type(meta.name) == "string" then
+								profile.BaitIconMap[tostring(sig)] = meta
+							end
+						end
+					end
+					if type(entry.Remotes) == "table" then
+						if type(entry.Remotes.EquipBaitPath) == "string" then
+							profile.Remotes.EquipBaitPath = entry.Remotes.EquipBaitPath
+						end
+						if type(entry.Remotes.DiscoveredRemotes) == "table" then
+							profile.Remotes.DiscoveredRemotes = entry.Remotes.DiscoveredRemotes
+						end
+					end
+				end)
+				return
+			end
+		end
 	end
-	pcall(function()
-		if not isfile(CACHE_FILE) then
-			return
-		end
-		local raw = readfile(CACHE_FILE)
-		local decoded = HttpService:JSONDecode(raw)
-		if type(decoded) ~= "table" then
-			return
-		end
-		local entry = decoded[tostring(game.PlaceId)] or decoded[profile.MapId]
-		if type(entry) ~= "table" then
-			return
-		end
-		if type(entry.BaitIconMap) == "table" then
-			for sig, meta in pairs(entry.BaitIconMap) do
-				if type(meta) == "table" and type(meta.name) == "string" then
-					profile.BaitIconMap[tostring(sig)] = meta
-				end
-			end
-		end
-		if type(entry.Remotes) == "table" then
-			if type(entry.Remotes.EquipBaitPath) == "string" then
-				profile.Remotes.EquipBaitPath = entry.Remotes.EquipBaitPath
-			end
-			if type(entry.Remotes.DiscoveredRemotes) == "table" then
-				profile.Remotes.DiscoveredRemotes = entry.Remotes.DiscoveredRemotes
-			end
-		end
-	end)
 end
 
 function MapsLib.SavePersistedCache(profile)
@@ -74,16 +86,12 @@ function MapsLib.SavePersistedCache(profile)
 		return false
 	end
 	local ok = pcall(function()
-		local rootData = {}
-		if type(isfile) == "function" and type(readfile) == "function" and isfile(CACHE_FILE) then
-			local okRead, existing = pcall(readfile, CACHE_FILE)
-			if okRead and type(existing) == "string" then
-				local okDec, dec = pcall(function()
-					return HttpService:JSONDecode(existing)
-				end)
-				if okDec and type(dec) == "table" then
-					rootData = dec
-				end
+		-- Merge legacy cache first so old mappings are preserved, then overlay current file
+		local rootData = ReadCacheTable(LEGACY_CACHE_FILE) or {}
+		local primary = ReadCacheTable(CACHE_FILE)
+		if primary then
+			for k, v in pairs(primary) do
+				rootData[k] = v
 			end
 		end
 
@@ -138,6 +146,11 @@ function MapsLib.BuildClientMap(placeId)
 		ActivePlaceId = placeId or game.PlaceId,
 		CurrentPlaceVersion = game.PlaceVersion,
 		VersionDrifted = false,
+		UIHints = {
+			HotbarMinY = 0.78,
+			HotbarMinX = 0.20,
+			HotbarMaxX = 0.80,
+		},
 		BaitKeywords = {
 			"bait", "worm", "shrimp", "minnow", "grub", "leech",
 			"lure", "glow worm", "abyssal bait", "magnet bait",
@@ -167,6 +180,55 @@ local function StripRichTextGlobal(str)
 	s = string.gsub(s, "<[^>]+>", "")
 	s = string.gsub(s, "&amp;", "&")
 	return (string.gsub(s, "^%s*(.-)%s*$", "%1"))
+end
+
+-- ============================================================================
+-- HUD TEXT LEXICON (multi-keyword fallback so UI text updates don't break sync)
+-- All helpers expect an already lowercased, rich-text-stripped string.
+-- ============================================================================
+local LEX = {
+	Cast = { "cast" },
+	CastExclude = { "broadcast", "recast" },
+	Reel = { "reel" },
+	Bite = {
+		"click & hold", "click and hold", "hold anywhere",
+		"hold to", "reel in", "bite",
+	},
+	Perfect = { "perfect" },
+}
+
+local function MatchesLexicon(lowerTxt, list)
+	for _, kw in ipairs(list) do
+		if string.find(lowerTxt, kw, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function IsCastText(lowerTxt)
+	if not MatchesLexicon(lowerTxt, LEX.Cast) then
+		return false
+	end
+	return not MatchesLexicon(lowerTxt, LEX.CastExclude)
+end
+
+local function IsReelText(lowerTxt)
+	return MatchesLexicon(lowerTxt, LEX.Reel)
+end
+
+local function IsBiteText(lowerTxt)
+	return MatchesLexicon(lowerTxt, LEX.Bite)
+end
+
+local function IsPerfectText(lowerTxt)
+	return MatchesLexicon(lowerTxt, LEX.Perfect)
+end
+
+local function IsActionPromptText(lowerTxt)
+	-- "Hold anywhere / click & hold" style prompts only: these indicate the
+	-- minigame is actually active (unlike a persistent "reel in" banner).
+	return MatchesLexicon(lowerTxt, { "click & hold", "click and hold", "hold anywhere", "hold to" })
 end
 
 function MapInspector.IsBaitName(profile, rawStr)
@@ -276,8 +338,20 @@ function MapInspector.DiscoverGameRemotes(profile)
 
 	if profile and profile.Remotes then
 		profile.Remotes.DiscoveredRemotes = found
-		if not profile.Remotes.EquipBaitPath and #found > 0 then
-			profile.Remotes.EquipBaitPath = found[1].path
+		if #found > 0 then
+			-- Only auto-bind an equip remote when it is a strong, clearly-named match
+			local top = found[1]
+			local lowerPath = string.lower(top.path)
+			local strong = top.score >= 2
+				and (string.find(lowerPath, "bait", 1, true) or string.find(lowerPath, "equip", 1, true))
+			if strong then
+				profile.Remotes.EquipBaitPath = top.path
+			elseif profile.Remotes.EquipBaitPath then
+				local cur = string.lower(profile.Remotes.EquipBaitPath)
+				if not (string.find(cur, "bait", 1, true) or string.find(cur, "equip", 1, true)) then
+					profile.Remotes.EquipBaitPath = nil
+				end
+			end
 		end
 		MapsLib.SavePersistedCache(profile)
 	end
@@ -307,8 +381,19 @@ end
 -- ============================================================================
 -- MAIN MODULE MOUNT
 -- ============================================================================
-function Module.Mount(container, Theme, rootGui)
+function Module.Mount(container, Theme, rootGui, hub, deps)
 	Theme = Theme or {}
+
+	-- Optional external dependencies (database/maps.lua + modules/MapInspector.lua)
+	-- loaded by main.lua. Fall back to the embedded copies when absent.
+	if type(deps) == "table" then
+		if type(deps.MapsLib) == "table" and type(deps.MapsLib.BuildClientMap) == "function" then
+			MapsLib = deps.MapsLib
+		end
+		if type(deps.MapInspector) == "table" and type(deps.MapInspector.IsBaitName) == "function" then
+			MapInspector = deps.MapInspector
+		end
+	end
 	local C = {
 		Bg = Theme.Bg or Color3.fromRGB(10, 14, 26),
 		Panel = Theme.Panel or Color3.fromRGB(18, 26, 45),
@@ -382,6 +467,8 @@ function Module.Mount(container, Theme, rootGui)
 		AutoEquipBait = true,
 		AutoSwitchBait = true,
 		AutoFaceSpot = true,
+		PreCastAimTap = true,
+		PreferCastButton = false,
 		SelectedBaitKey = "AUTO",
 	}
 
@@ -397,6 +484,8 @@ function Module.Mount(container, Theme, rootGui)
 		WindowFocused = true,
 		LastUiFlushT = 0,
 		LastConsoleMsg = "",
+		CastFailStreak = 0,
+		MiniFailStreak = 0,
 		DiagSpot = "Not Set",
 		DiagCast = "Standby",
 		DiagBite = "Standby",
@@ -1409,12 +1498,25 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 
 		local hotbarRowY = nil
+		local vpNow = GetViewportSize()
+		local hotbarMinY = (MapProfile and MapProfile.UIHints and MapProfile.UIHints.HotbarMinY) or nil
+		if hotbarMinY then
+			-- Prefer the topmost row inside the map's hotbar band (UIHints.HotbarMinY)
+			for _, slot in ipairs(allDetectedSlots) do
+				if slot.cy >= vpNow.Y * hotbarMinY then
+					if not hotbarRowY or slot.cy < hotbarRowY then
+						hotbarRowY = slot.cy
+					end
+				end
+			end
+		end
+		if not hotbarRowY and #allDetectedSlots > 0 then
+			hotbarRowY = allDetectedSlots[1].cy
+		end
+
 		local hotbarCounter = 0
 		for _, slot in ipairs(allDetectedSlots) do
-			if not hotbarRowY then
-				hotbarRowY = slot.cy
-			end
-			if math.abs(slot.cy - hotbarRowY) <= 18 then
+			if hotbarRowY and math.abs(slot.cy - hotbarRowY) <= 18 then
 				hotbarCounter = hotbarCounter + 1
 				slot.hotbarIndex = hotbarCounter
 				slot.zone = "Hotbar #" .. tostring(hotbarCounter)
@@ -1641,25 +1743,27 @@ function Module.Mount(container, Theme, rootGui)
 		end)
 	end
 
-	local function ScanHUD()
+	local function ScanHUD(force)
 		local cOk = UICache.CastBtn and UICache.CastBtn.Parent and IsVisibleTree(UICache.CastBtn)
 		local rOk = UICache.ReelBanner and UICache.ReelBanner.Parent and IsVisibleTree(UICache.ReelBanner)
-		if cOk or rOk then
-			return cOk and UICache.CastBtn or nil, rOk and UICache.ReelBanner or nil
+		if cOk and rOk then
+			return UICache.CastBtn, UICache.ReelBanner
 		end
 
 		local now = os.clock()
-		if (now - UICache.LastHudScanT) < 0.75 then
-			return nil, nil
+		if not force and (now - UICache.LastHudScanT) < 0.75 then
+			-- Throttled: return whatever is still valid instead of nil (prevents false "banner lost")
+			return (cOk and UICache.CastBtn or nil), (rOk and UICache.ReelBanner or nil)
 		end
 		UICache.LastHudScanT = now
 
 		local pg = GetPlayerGui()
 		if not pg then
-			return nil, nil
+			return (cOk and UICache.CastBtn or nil), (rOk and UICache.ReelBanner or nil)
 		end
 
-		local scope = (UICache.FishingGui and UICache.FishingGui.Parent) and UICache.FishingGui or pg
+		-- Forced scans search the whole PlayerGui; normal scans prefer the cached fishing HUD
+		local scope = (not force and UICache.FishingGui and UICache.FishingGui.Parent) and UICache.FishingGui or pg
 		local castBtn, reelBanner = nil, nil
 
 		pcall(function()
@@ -1667,14 +1771,14 @@ function Module.Mount(container, Theme, rootGui)
 			for _, desc in ipairs(scope:GetDescendants()) do
 				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
 					local txt = CleanText(desc.Text)
-					if txt == "cast" and IsVisibleTree(desc) then
+					if IsCastText(txt) and IsVisibleTree(desc) then
 						local btn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton") or desc
 						local cyNorm = (btn.AbsolutePosition.Y + btn.AbsoluteSize.Y * 0.5) / math.max(vp.Y, 1)
 						if cyNorm <= 0.85 then
 							castBtn = btn
 							UICache.FishingGui = btn:FindFirstAncestorWhichIsA("ScreenGui") or UICache.FishingGui
 						end
-					elseif string.find(txt, "reel in", 1, true) and IsVisibleTree(desc) then
+					elseif IsReelText(txt) and IsVisibleTree(desc) then
 						reelBanner = desc
 						UICache.FishingGui = desc:FindFirstAncestorWhichIsA("ScreenGui") or UICache.FishingGui
 					end
@@ -1682,15 +1786,17 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end)
 
-		UICache.CastBtn = castBtn
-		UICache.ReelBanner = reelBanner
-		return castBtn, reelBanner
+		-- Full scan is authoritative, but keep a still-valid cached value if the
+		-- scan could not find it (scope mismatch edge cases)
+		UICache.CastBtn = castBtn or (cOk and UICache.CastBtn or nil)
+		UICache.ReelBanner = reelBanner or (rOk and UICache.ReelBanner or nil)
+		return UICache.CastBtn, UICache.ReelBanner
 	end
 
 	local function CheckPerfectTextFast()
 		if UICache.PerfectBanner and UICache.PerfectBanner.Parent then
 			if UICache.PerfectBanner.Visible and IsVisibleTree(UICache.PerfectBanner) then
-				if string.find(CleanText(UICache.PerfectBanner.Text), "perfect cast", 1, true) then
+				if IsPerfectText(CleanText(UICache.PerfectBanner.Text)) then
 					return true
 				end
 			end
@@ -1704,7 +1810,7 @@ function Module.Mount(container, Theme, rootGui)
 		local ok, found = pcall(function()
 			for _, desc in ipairs(scope:GetDescendants()) do
 				if not IsOurHubUI(desc) and (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Visible then
-					if string.find(CleanText(desc.Text), "perfect cast", 1, true) and IsVisibleTree(desc) then
+					if IsPerfectText(CleanText(desc.Text)) and IsVisibleTree(desc) then
 						UICache.PerfectBanner = desc
 						return true
 					end
@@ -1744,13 +1850,31 @@ function Module.Mount(container, Theme, rootGui)
 		UICache.LastPowerScanT = now
 
 		local char = LocalPlayer and LocalPlayer.Character
-		if not char then
+		local pg = GetPlayerGui()
+		if not char and not pg then
 			return false, 0, 0.88
 		end
 
 		local foundR, foundT = nil, 0.88
+		local zoneFound = false
+		-- Combined scope: PlayerGui (real HUD location) first, then Character fallback
+		local combined = {}
+		if pg then
+			pcall(function()
+				for _, d in ipairs(pg:GetDescendants()) do
+					table.insert(combined, d)
+				end
+			end)
+		end
+		if char then
+			pcall(function()
+				for _, d in ipairs(char:GetDescendants()) do
+					table.insert(combined, d)
+				end
+			end)
+		end
 		pcall(function()
-			for _, obj in ipairs(char:GetDescendants()) do
+			for _, obj in ipairs(combined) do
 				if obj:IsA("GuiObject") and obj.Visible and IsVisibleTree(obj) then
 					local w, h = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
 					if (h >= w * 1.6) and (w >= 3 and w <= 65) and (h >= 24 and h <= 280) then
@@ -1764,6 +1888,7 @@ function Module.Mount(container, Theme, rootGui)
 										or (ch:IsA("ImageLabel") and IsGreenish(ch.ImageColor3))
 									if green and relTop <= h * 0.35 and chH >= 3 and chH <= h * 0.40 then
 										foundT = math.clamp(1 - ((relTop + chH * 0.5) / h), 0.74, 0.96)
+										zoneFound = true
 									elseif chH >= 2 and chH < h * 0.98 and not (relTop <= 4 and chH < h * 0.30) then
 										local r = math.clamp(chH / h, 0, 1)
 										if not foundR or r > foundR then
@@ -1785,8 +1910,27 @@ function Module.Mount(container, Theme, rootGui)
 			end
 		end)
 
-		if foundR ~= nil then
-			return true, foundR, foundT
+		if foundR ~= nil and UICache.PowerMeter and UICache.PowerFill then
+			-- Validate the candidate: accept only if a green target zone exists
+			-- or the fill level actually moves (rejects static decorative bars).
+			local okV, accepted = pcall(function()
+				local meter, fill = UICache.PowerMeter, UICache.PowerFill
+				local h = math.max(meter.AbsoluteSize.Y, 1)
+				local r1 = math.clamp(fill.AbsoluteSize.Y / h, 0, 1)
+				task.wait(0.18)
+				if not (meter.Parent and fill.Parent and meter.Visible and fill.Visible) then
+					return false
+				end
+				local r2 = math.clamp(fill.AbsoluteSize.Y / h, 0, 1)
+				return zoneFound or math.abs(r2 - r1) > 0.008
+			end)
+			if okV and accepted then
+				local hFinal = math.max(UICache.PowerMeter.AbsoluteSize.Y, 1)
+				local ratioFinal = math.clamp(UICache.PowerFill.AbsoluteSize.Y / hFinal, 0, 1)
+				return true, ratioFinal, UICache.PowerGreenY
+			end
+			UICache.PowerMeter = nil
+			UICache.PowerFill = nil
 		end
 		return false, 0, 0.88
 	end
@@ -1833,37 +1977,66 @@ function Module.Mount(container, Theme, rootGui)
 			local searchScope = (UICache.FishingGui and UICache.FishingGui.Parent) and UICache.FishingGui or pg
 			local promptLbl = nil
 
-			for _, desc in ipairs(searchScope:GetDescendants()) do
-				if not IsOurHubUI(desc) and desc:IsA("TextLabel") and desc.Visible then
-					local txt = CleanText(desc.Text)
-					if string.find(txt, "click & hold", 1, true) or string.find(txt, "hold anywhere", 1, true) then
-						if IsVisibleTree(desc) then
-							promptLbl = desc
+			-- Prefer an action prompt ("click & hold" / "hold anywhere") over a
+			-- persistent "reel in" banner: only the action prompt means the
+			-- minigame is actually running (and relaxes the geometry).
+			local function findPrompt(matcher)
+				for _, desc in ipairs(pg:GetDescendants()) do
+					if not IsOurHubUI(desc) and desc:IsA("TextLabel") and desc.Visible then
+						local txt = CleanText(desc.Text)
+						if matcher(txt) and IsVisibleTree(desc) then
 							UICache.FishingGui = desc:FindFirstAncestorWhichIsA("ScreenGui") or UICache.FishingGui
-							break
+							return desc
 						end
 					end
 				end
+				return nil
 			end
+			promptLbl = findPrompt(IsActionPromptText) or findPrompt(IsBiteText)
 
 			local scope = (promptLbl and promptLbl:FindFirstAncestorWhichIsA("ScreenGui")) or searchScope
-			local foundTrack = nil
+			local minCy, maxCy, minOw = 0.58, 0.95, vp.X * 0.22
+			if promptLbl and IsActionPromptText(CleanText(promptLbl.Text)) then
+				-- Action prompt active: relax geometry so alternate minigame layouts are accepted
+				minCy, maxCy, minOw = 0.10, 0.97, vp.X * 0.15
+			end
 
+			local candidates = {}
 			for _, obj in ipairs(scope:GetDescendants()) do
 				if not IsOurHubUI(obj) and obj:IsA("GuiObject") and obj ~= promptLbl and obj.Visible then
 					local ow, oh = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
 					local cy = (obj.AbsolutePosition.Y + oh * 0.5) / math.max(vp.Y, 1)
-					if ow >= vp.X * 0.22 and oh >= 12 and oh <= 90 and cy >= 0.58 and cy <= 0.95 and IsVisibleTree(obj) then
-						foundTrack = obj
-						break
+					if ow >= minOw and oh >= 12 and oh <= 90 and cy >= minCy and cy <= maxCy and IsVisibleTree(obj) then
+						table.insert(candidates, obj)
 					end
 				end
 			end
 
-			if not foundTrack then
-				return false, 0.5, 0.5, 0.2, 0
+			-- Prefer candidates closest to the action prompt (the minigame track
+			-- is normally rendered right around it)
+			if promptLbl then
+				local pCx = promptLbl.AbsolutePosition.X + promptLbl.AbsoluteSize.X * 0.5
+				local pCy = promptLbl.AbsolutePosition.Y + promptLbl.AbsoluteSize.Y * 0.5
+				local scored = {}
+				for _, c in ipairs(candidates) do
+					local cCx = c.AbsolutePosition.X + c.AbsoluteSize.X * 0.5
+					local cCy = c.AbsolutePosition.Y + c.AbsoluteSize.Y * 0.5
+					table.insert(scored, {
+						obj = c,
+						dist = (cCx - pCx) * (cCx - pCx) + (cCy - pCy) * (cCy - pCy),
+					})
+				end
+				table.sort(scored, function(a, b)
+					return a.dist < b.dist
+				end)
+				candidates = {}
+				for _, s in ipairs(scored) do
+					table.insert(candidates, s.obj)
+				end
 			end
 
+			-- Try each candidate track until one yields both a line and a bar
+			for _, foundTrack in ipairs(candidates) do
 			local tLeft = foundTrack.AbsolutePosition.X
 			local tWidth = math.max(foundTrack.AbsoluteSize.X, 1)
 			local tHeight = math.max(foundTrack.AbsoluteSize.Y, 1)
@@ -1912,6 +2085,7 @@ function Module.Mount(container, Theme, rootGui)
 				local bNorm = math.clamp(((bestBar.AbsolutePosition.X + bestBar.AbsoluteSize.X * 0.5) - tLeft) / tWidth, 0, 1)
 				return true, lNorm, bNorm, (bestBarW / tWidth), progRatio
 			end
+			end -- candidates loop
 
 			return false, 0.5, 0.5, 0.2, 0
 		end)
@@ -2285,7 +2459,7 @@ function Module.Mount(container, Theme, rootGui)
 	PlatformTag.Size = UDim2.fromOffset(200, 22)
 	PlatformTag.Position = UDim2.new(1, -200, 0, 0)
 	PlatformTag.BackgroundTransparency = 1
-	PlatformTag.Text = string.format("%s · v23.2 · Build %d", string.upper(ExecutorCaps.Platform), game.PlaceVersion)
+	PlatformTag.Text = string.format("%s · v23.3 · Build %d", string.upper(ExecutorCaps.Platform), game.PlaceVersion)
 	PlatformTag.TextColor3 = C.Accent
 	PlatformTag.Font = Enum.Font.GothamBold
 	PlatformTag.TextSize = 10
@@ -2996,7 +3170,7 @@ function Module.Mount(container, Theme, rootGui)
 	end))
 
 	table.insert(Conns, DiscoverRemotesBtn.MouseButton1Click:Connect(function()
-		local list = MapInspector.DiscoverGameRemotes(MapProfile)
+		local list = MapInspector.DiscoverGameRemotes(MapProfile, MapsLib)
 		RefreshMapCalibrationStatus()
 		if #list > 0 then
 			Log(string.format("Discovered %d game remote(s) safely (Top: %s).", #list, list[1].name))
@@ -3103,6 +3277,31 @@ function Module.Mount(container, Theme, rootGui)
 		" ms",
 		function(val)
 			Config.PostCatchDelayMs = val
+		end
+	)
+
+	CreateInteractiveToggle(
+		CalibBody,
+		8,
+		"Pre-Cast Aim Tap",
+		"Click the water spot once before charging the cast (disable if the rod double-acts)",
+		Config.PreCastAimTap,
+		function(v)
+			Config.PreCastAimTap = v
+		end
+	)
+
+	CreateInteractiveToggle(
+		CalibBody,
+		9,
+		"Prefer Cast Button Input",
+		"Press the on-screen Cast button instead of holding at the spot (use if casts never confirm)",
+		Config.PreferCastButton,
+		function(v)
+			Config.PreferCastButton = v
+			if Log then
+				Log(v and "Cast input target: on-screen Cast button." or "Cast input target: hold at spot.")
+			end
 		end
 	)
 
@@ -3229,7 +3428,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- Initial safe read-only catalog & spritesheet slot sync
-	pcall(MapInspector.ScanReplicatedCatalog, MapProfile)
+	pcall(MapInspector.ScanReplicatedCatalog, MapProfile, MapsLib)
 	SyncBaitInventory(true)
 	RefreshBaitUI(true)
 	RefreshMapCalibrationStatus()
@@ -3403,7 +3602,7 @@ function Module.Mount(container, Theme, rootGui)
 			activateTool = true,
 			fingerId = 3,
 		}
-		if ExecutorCaps.Platform == "Mobile" and castBtn then
+		if castBtn and (Config.PreferCastButton or ExecutorCaps.Platform == "Mobile") then
 			local inset = GetGuiInset()
 			holdOpts.x = castBtn.AbsolutePosition.X + castBtn.AbsoluteSize.X * 0.5 + inset.X
 			holdOpts.y = castBtn.AbsolutePosition.Y + castBtn.AbsoluteSize.Y * 0.5 + inset.Y
@@ -3433,13 +3632,13 @@ function Module.Mount(container, Theme, rootGui)
 		Input.Release("cast")
 		ProgFill.Size = UDim2.new(0, 0, 1, 0)
 
-		local confirmDeadline = os.clock() + 1.1
+		local confirmDeadline = os.clock() + 1.6
 		while os.clock() < confirmDeadline do
 			if not Runtime.Running or Runtime.SessionId ~= sid then
 				return false, false
 			end
 			Runtime.LastHeartbeatAt = os.clock()
-			local _, rBanner = ScanHUD()
+			local _, rBanner = ScanHUD(true)
 			local mNow = ScanMinigameFast()
 			if rBanner or mNow then
 				return true, false
@@ -3447,6 +3646,12 @@ function Module.Mount(container, Theme, rootGui)
 			task.wait(0.10)
 		end
 
+		local _, dbgBanner = ScanHUD(true)
+		local dbgMini = ScanMinigameFast()
+		Log(string.format(
+			"Cast not confirmed (reel banner: %s, minigame: %s, cast button: %s) — retrying...",
+			tostring(dbgBanner ~= nil), tostring(dbgMini ~= nil), tostring(castBtn ~= nil)
+		), true)
 		return false, false
 	end
 
@@ -3458,7 +3663,7 @@ function Module.Mount(container, Theme, rootGui)
 			activateTool = true,
 			fingerId = 3,
 		}
-		if ExecutorCaps.Platform == "Mobile" and castBtn then
+		if castBtn and (Config.PreferCastButton or ExecutorCaps.Platform == "Mobile") then
 			local inset = GetGuiInset()
 			holdOpts.x = castBtn.AbsolutePosition.X + castBtn.AbsoluteSize.X * 0.5 + inset.X
 			holdOpts.y = castBtn.AbsolutePosition.Y + castBtn.AbsoluteSize.Y * 0.5 + inset.Y
@@ -3469,9 +3674,12 @@ function Module.Mount(container, Theme, rootGui)
 
 		local t0 = os.clock()
 		local prevRatio, prevT, peakRatio = 0, t0, 0
-		local meterChecked = false
+		local meterEverFound = false
+		local lastMeterProbeT = -1
 		local hasPowerBar = false
+		local firstRatio = nil
 		local fallbackSec = math.clamp(Config.HoldCastMs / 1000, 0.25, 3.0)
+		local fallbackEnd = t0 + fallbackSec
 
 		while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
 			if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -3482,41 +3690,67 @@ function Module.Mount(container, Theme, rootGui)
 			local now = os.clock()
 			Runtime.LastHeartbeatAt = now
 
-			if not meterChecked and (now - t0) >= 0.08 then
-				meterChecked = true
+			-- Keep probing until the meter is first found (it may render a bit
+			-- late); after that, a vanished meter switches to the timer fallback
+			if not hasPowerBar and not meterEverFound
+				and (now - t0) >= 0.08 and (now - lastMeterProbeT) >= 0.25 then
+				lastMeterProbeT = now
 				hasPowerBar = ReadPowerBarO1()
+				if hasPowerBar then
+					meterEverFound = true
+				end
 			end
 
 			if hasPowerBar then
 				local found, ratio, greenZone = ReadPowerBarO1()
 				if found then
-					local targetZone = math.clamp(Config.PerfectTargetPct / 100, greenZone - 0.04, 0.96)
-					if (now - Runtime.LastUiFlushT) >= 0.12 then
-						ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
-						Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
-						FlushDiagUI(true)
+					if not firstRatio then
+						firstRatio = ratio
 					end
 
-					local dt = math.max(now - prevT, 0.001)
-					local vel = (ratio - prevRatio) / dt
-					if ratio > peakRatio then
-						peakRatio = ratio
-					end
+					-- Reject a meter that never moves (wrong element / already settled)
+					local staticMeter = (now - t0) > 1.6 and math.abs(ratio - firstRatio) < 0.008
+					if staticMeter then
+						hasPowerBar = false
+						if ratio >= 0.85 then
+							break
+						end
+						fallbackEnd = math.max(now + 0.4, t0 + fallbackSec)
+					else
+						local targetZone = math.clamp(Config.PerfectTargetPct / 100, greenZone - 0.04, 0.96)
+						if (now - Runtime.LastUiFlushT) >= 0.12 then
+							ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+							Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
+							FlushDiagUI(true)
+						end
 
-					local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
-					if (vel > 0.02 and pred >= targetZone) or ratio >= 0.94 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
-						break
+						local dt = math.max(now - prevT, 0.001)
+						local vel = (ratio - prevRatio) / dt
+						if ratio > peakRatio then
+							peakRatio = ratio
+						end
+
+						local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
+						if (vel > 0.02 and pred >= targetZone) or ratio >= 0.94 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+							break
+						end
+						prevRatio, prevT = ratio, now
 					end
-					prevRatio, prevT = ratio, now
+				else
+					-- Meter vanished mid-charge: switch to timer fallback
+					hasPowerBar = false
+					fallbackEnd = math.max(now + 0.4, t0 + fallbackSec)
 				end
-			else
+			end
+
+			if not hasPowerBar then
 				local elapsed = now - t0
 				if (now - Runtime.LastUiFlushT) >= 0.12 then
 					ProgFill.Size = UDim2.new(math.clamp(elapsed / fallbackSec, 0, 1), 0, 1, 0)
 					Runtime.DiagCast = string.format("Hold %d/%dms", math.floor(elapsed * 1000), Config.HoldCastMs)
 					FlushDiagUI(true)
 				end
-				if elapsed >= fallbackSec then
+				if now >= fallbackEnd then
 					break
 				end
 			end
@@ -3527,7 +3761,7 @@ function Module.Mount(container, Theme, rootGui)
 		Input.Release("cast")
 		ProgFill.Size = UDim2.new(0, 0, 1, 0)
 
-		local confirmDeadline = os.clock() + 1.1
+		local confirmDeadline = os.clock() + 1.6
 		local castLanded = false
 		local isPerfect = false
 
@@ -3536,7 +3770,7 @@ function Module.Mount(container, Theme, rootGui)
 				return false, false
 			end
 			Runtime.LastHeartbeatAt = os.clock()
-			local _, rBanner = ScanHUD()
+			local _, rBanner = ScanHUD(true)
 			local mNow = ScanMinigameFast()
 			if not isPerfect then
 				isPerfect = CheckPerfectTextFast()
@@ -3546,6 +3780,15 @@ function Module.Mount(container, Theme, rootGui)
 				break
 			end
 			task.wait(0.10)
+		end
+
+		if not castLanded then
+			local _, dbgBanner = ScanHUD(true)
+			local dbgMini = ScanMinigameFast()
+			Log(string.format(
+				"Cast not confirmed (reel banner: %s, minigame: %s, cast button: %s) — retrying...",
+				tostring(dbgBanner ~= nil), tostring(dbgMini ~= nil), tostring(castBtn ~= nil)
+			), true)
 		end
 
 		return castLanded, isPerfect
@@ -3574,11 +3817,20 @@ function Module.Mount(container, Theme, rootGui)
 					Runtime.StateEnteredAt = os.clock()
 					SetActiveStep(1, "Step 1 · Syncing Bait & Aiming Spot", "STEP 1/4", C.Accent)
 
-					EnsureBaitReadyForCast()
-					FaceTowardSpot()
-					Input.TapSpot(sx, sy, nil)
-					if not WaitInterruptible(0.10, sid) then
+					local baitOk = EnsureBaitReadyForCast()
+					if not baitOk then
+						Runtime.DiagCast = "No Bait"
+						FlushDiagUI(true)
+						Log("No usable bait (all stacks depleted) — waiting before cast...", true)
+						WaitInterruptible(1.5, sid)
 						return
+					end
+					FaceTowardSpot()
+					if Config.PreCastAimTap then
+						Input.TapSpot(sx, sy, nil)
+						if not WaitInterruptible(0.10, sid) then
+							return
+						end
 					end
 
 					Runtime.CurrentState = States.CAST_HOLD
@@ -3593,12 +3845,19 @@ function Module.Mount(container, Theme, rootGui)
 					end
 
 					if not castOk then
+						Runtime.CastFailStreak = Runtime.CastFailStreak + 1
 						Runtime.DiagCast = "Retry Cast"
 						FlushDiagUI(true)
 						Log("Bobber did not land in water — retrying cast...", true)
+						if Runtime.CastFailStreak >= 5 then
+							Log("Cast confirm failed 5x in a row — game UI may have changed. Stopping for diagnosis.", true)
+							task.spawn(StopFishing)
+							return
+						end
 						WaitInterruptible(0.55, sid)
 						return
 					end
+					Runtime.CastFailStreak = 0
 
 					Stats.TotalCasts = Stats.TotalCasts + 1
 					if Config.PerfectCastEnabled then
@@ -3633,7 +3892,7 @@ function Module.Mount(container, Theme, rootGui)
 								return
 							end
 							local t = CleanText(desc.Text)
-							if string.find(t, "click & hold", 1, true) or string.find(t, "hold anywhere", 1, true) then
+							if IsActionPromptText(t) or string.find(t, "bite", 1, true) then
 								biteFlag = true
 							end
 						end)
@@ -3650,6 +3909,8 @@ function Module.Mount(container, Theme, rootGui)
 
 					local waitT0 = os.clock()
 					local gotBite = false
+					local bannerMisses = 0
+					local lastBannerCheckT = 0
 
 					while (os.clock() - waitT0) < (Config.BiteTimeoutMs / 1000) do
 						if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -3663,14 +3924,20 @@ function Module.Mount(container, Theme, rootGui)
 							break
 						end
 
-						if (os.clock() - waitT0) > 2.5 then
-							local _, rBanner = ScanHUD()
-							if not rBanner then
-								CleanupBite()
-								Runtime.DiagBite = "Lost"
-								FlushDiagUI(true)
-								Log("Reel In banner disappeared — recasting...", true)
-								return
+						if (os.clock() - waitT0) > 2.5 and (os.clock() - lastBannerCheckT) >= 0.4 then
+							lastBannerCheckT = os.clock()
+							local _, rBanner = ScanHUD(true)
+							if rBanner then
+								bannerMisses = 0
+							else
+								bannerMisses = bannerMisses + 1
+								if bannerMisses >= 3 then
+									CleanupBite()
+									Runtime.DiagBite = "Lost"
+									FlushDiagUI(true)
+									Log("Reel In banner disappeared — recasting...", true)
+									return
+								end
 							end
 						end
 
@@ -3699,6 +3966,7 @@ function Module.Mount(container, Theme, rootGui)
 				local prevLine, prevBar, prevT = nil, nil, os.clock()
 				local missingFrames = 0
 				local lastProg = 0
+				local sawMinigame = false
 
 				while (os.clock() - miniT0) < (Config.MinigameTimeoutMs / 1000) do
 					if not Runtime.Running or Runtime.SessionId ~= sid then
@@ -3715,6 +3983,7 @@ function Module.Mount(container, Theme, rootGui)
 
 					if active then
 						missingFrames = 0
+						sawMinigame = true
 
 						local dt = math.max(now - prevT, 0.01)
 						local vLine = prevLine and ((lineNorm - prevLine) / dt) or 0
@@ -3760,7 +4029,12 @@ function Module.Mount(container, Theme, rootGui)
 						end
 					else
 						missingFrames = missingFrames + 1
-						if missingFrames >= 6 then
+						-- Give the 0.35s rescan throttle a chance before declaring it gone
+						if missingFrames >= 10 and (now - miniT0) > 0.8 then
+							break
+						end
+						-- Never seen at all: don't burn the full 38s timeout
+						if not sawMinigame and (now - miniT0) > 6 then
 							break
 						end
 					end
@@ -3769,6 +4043,29 @@ function Module.Mount(container, Theme, rootGui)
 				end
 
 				Input.Release("minigame")
+
+				if not sawMinigame then
+					Runtime.MiniFailStreak = Runtime.MiniFailStreak + 1
+					Runtime.DiagMini = "Not Detected"
+					FlushDiagUI(true)
+					UICache.MinigameTrack = nil
+					UICache.LineObj = nil
+					UICache.BarObj = nil
+					UICache.ProgObj = nil
+					Log(string.format(
+						"Minigame bar never appeared (fail streak %d) — not counting a catch.",
+						Runtime.MiniFailStreak
+					), true)
+					if Runtime.MiniFailStreak >= 3 then
+						Log("Minigame detection failed 3x — game UI may have changed. Stopping for diagnosis.", true)
+						task.spawn(StopFishing)
+						return
+					end
+					WaitInterruptible(0.8, sid)
+					return
+				end
+				Runtime.MiniFailStreak = 0
+
 				Runtime.CurrentState = States.CATCH_CONFIRM
 				ProgFill.Size = UDim2.new(1, 0, 1, 0)
 
@@ -3860,7 +4157,7 @@ function Module.Mount(container, Theme, rootGui)
 		if MasterToggleCtrl then
 			MasterToggleCtrl:Set(true, true)
 		end
-		Log(string.format("Auto Fishing v23.2 started (Perfect Cast: %s).", Config.PerfectCastEnabled and "ON" or "OFF"))
+		Log(string.format("Auto Fishing v23.3 started (Perfect Cast: %s).", Config.PerfectCastEnabled and "ON" or "OFF"))
 		Runtime.ActiveLoopThread = task.spawn(function()
 			RunFishingLoop(sid)
 		end)

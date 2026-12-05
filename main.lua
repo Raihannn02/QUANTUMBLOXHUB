@@ -919,7 +919,27 @@ end
 ------------------------------------------------------------------
 local activeFishingCleanup = nil
 
-local function LoadModuleIntoPage(relPath, targetPage, isFishing)
+-- Muat modul Lua tambahan dari repo (database/maps.lua, modules/MapInspector.lua)
+local function FetchLuaModule(relPath)
+	local ok, code = pcall(function()
+		return game:HttpGet(BASE_URL .. relPath .. "?t=" .. tostring(os.time()))
+	end)
+	if not ok or type(code) ~= "string" or #code == 0 then
+		return nil
+	end
+	local fn, err = loadstring(code, "@" .. relPath)
+	if not fn then
+		warn("[QUANTUMBLOXHUB] Syntax error on " .. relPath .. ": " .. tostring(err))
+		return nil
+	end
+	local okMod, mod = pcall(fn)
+	if okMod and type(mod) == "table" then
+		return mod
+	end
+	return nil
+end
+
+local function LoadModuleIntoPage(relPath, targetPage, isFishing, deps)
 	-- Bersihkan isi halaman lama kecuali UIPadding & UIListLayout
 	for _, child in ipairs(targetPage:GetChildren()) do
 		if not child:IsA("UIPadding") and not child:IsA("UIListLayout") then
@@ -964,7 +984,7 @@ local function LoadModuleIntoPage(relPath, targetPage, isFishing)
 			end
 
 			-- Kirim targetPage penuh & objek Hub agar modul bisa membuat banyak card terpisah
-			local cleanupFn = mod.Mount(targetPage, THEME, gui, Hub)
+			local cleanupFn = mod.Mount(targetPage, THEME, gui, Hub, deps)
 			if type(cleanupFn) == "function" then
 				table.insert(ModuleCleanups, cleanupFn)
 				if isFishing then
@@ -985,8 +1005,22 @@ local PageFishing = Hub.AddTab("Fishing", "F")
 local PageBFG = Hub.AddTab("Auto BFG", "B")
 local PageSystem = Hub.AddTab("System", "S")
 
--- 1. TAB FISHING (Memuat modules/AutoFishing.lua langsung ke PageFishing)
-LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing, true)
+-- 1. TAB FISHING (Memuat database/maps.lua + modules/MapInspector.lua sebagai
+--    dependensi, lalu modules/AutoFishing.lua ke PageFishing)
+local function LoadFishing()
+	local deps = {}
+	local mapsLib = FetchLuaModule("database/maps.lua")
+	if mapsLib then
+		deps.MapsLib = mapsLib
+	end
+	local inspector = FetchLuaModule("modules/MapInspector.lua")
+	if inspector then
+		deps.MapInspector = inspector
+	end
+	LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing, true, deps)
+end
+
+LoadFishing()
 
 -- 2. TAB AUTO BFG
 local bfgBody = Hub.CreateCard(PageBFG, "Auto BFG Module")
@@ -1034,7 +1068,7 @@ Hub.AddButton(actionBody, "Reload Auto Fishing", "primary", function()
 		pcall(activeFishingCleanup)
 		activeFishingCleanup = nil
 	end
-	LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing, true)
+	LoadFishing()
 	selectTab(tabs[1])
 end)
 

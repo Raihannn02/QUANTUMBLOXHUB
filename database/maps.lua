@@ -4,6 +4,24 @@ local MarketplaceService = game:GetService("MarketplaceService")
 
 local MapsLib = {}
 local CACHE_FILE = "QUANTUMBLOXHUB_mapcache.json"
+local LEGACY_CACHE_FILE = "QUANTUMBLOXHUB_mapcache_v2.json"
+
+local function ReadCacheTable(fileName)
+	if type(isfile) ~= "function" or type(readfile) ~= "function" then
+		return nil
+	end
+	local ok, decoded = pcall(function()
+		if not isfile(fileName) then
+			return nil
+		end
+		local raw = readfile(fileName)
+		return HttpService:JSONDecode(raw)
+	end)
+	if ok and type(decoded) == "table" then
+		return decoded
+	end
+	return nil
+end
 
 local Profiles = {
 	OWN_A_WORLD = {
@@ -34,11 +52,13 @@ local Profiles = {
 	},
 }
 
-local function NormalizeAssetId(rawImage)
-	if type(rawImage) ~= "string" or rawImage == "" then
+local function NormalizeSlotSignature(rawSig)
+	-- Full spritesheet signature (ID + rect + color) so different cells of a
+	-- shared spritesheet never collide. Matches AutoFishing's BuildImageSignature.
+	if type(rawSig) ~= "string" or rawSig == "" then
 		return nil
 	end
-	return string.match(rawImage, "(%d+)")
+	return rawSig
 end
 
 local function DetectGameTitle()
@@ -52,44 +72,38 @@ local function DetectGameTitle()
 end
 
 local function LoadPersistedCache(profile)
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then
-		return
+	for _, fileName in ipairs({ CACHE_FILE, LEGACY_CACHE_FILE }) do
+		local decoded = ReadCacheTable(fileName)
+		if decoded then
+			local entry = decoded[tostring(game.PlaceId)] or decoded[profile.MapId]
+			if type(entry) == "table" then
+				pcall(function()
+					if type(entry.BaitIconMap) == "table" then
+						for assetId, meta in pairs(entry.BaitIconMap) do
+							if type(meta) == "table" and type(meta.name) == "string" then
+								profile.BaitIconMap[tostring(assetId)] = meta
+							end
+						end
+					end
+					if type(entry.Remotes) == "table" then
+						if type(entry.Remotes.EquipBaitPath) == "string" then
+							profile.Remotes.EquipBaitPath = entry.Remotes.EquipBaitPath
+						end
+						if type(entry.Remotes.EquipBaitArgs) == "table" then
+							profile.Remotes.EquipBaitArgs = entry.Remotes.EquipBaitArgs
+						end
+						if type(entry.Remotes.DiscoveredRemotes) == "table" then
+							profile.Remotes.DiscoveredRemotes = entry.Remotes.DiscoveredRemotes
+						end
+					end
+					if type(entry.ExpectedPlaceVersion) == "number" and entry.ExpectedPlaceVersion > 0 then
+						profile.ExpectedPlaceVersion = entry.ExpectedPlaceVersion
+					end
+				end)
+				return
+			end
+		end
 	end
-	pcall(function()
-		if not isfile(CACHE_FILE) then
-			return
-		end
-		local raw = readfile(CACHE_FILE)
-		local decoded = HttpService:JSONDecode(raw)
-		if type(decoded) ~= "table" then
-			return
-		end
-		local entry = decoded[tostring(game.PlaceId)] or decoded[profile.MapId]
-		if type(entry) ~= "table" then
-			return
-		end
-		if type(entry.BaitIconMap) == "table" then
-			for assetId, meta in pairs(entry.BaitIconMap) do
-				if type(meta) == "table" and type(meta.name) == "string" then
-					profile.BaitIconMap[tostring(assetId)] = meta
-				end
-			end
-		end
-		if type(entry.Remotes) == "table" then
-			if type(entry.Remotes.EquipBaitPath) == "string" then
-				profile.Remotes.EquipBaitPath = entry.Remotes.EquipBaitPath
-			end
-			if type(entry.Remotes.EquipBaitArgs) == "table" then
-				profile.Remotes.EquipBaitArgs = entry.Remotes.EquipBaitArgs
-			end
-			if type(entry.Remotes.DiscoveredRemotes) == "table" then
-				profile.Remotes.DiscoveredRemotes = entry.Remotes.DiscoveredRemotes
-			end
-		end
-		if type(entry.ExpectedPlaceVersion) == "number" and entry.ExpectedPlaceVersion > 0 then
-			profile.ExpectedPlaceVersion = entry.ExpectedPlaceVersion
-		end
-	end)
 end
 
 function MapsLib.SavePersistedCache(profile)
@@ -97,16 +111,12 @@ function MapsLib.SavePersistedCache(profile)
 		return false
 	end
 	local ok = pcall(function()
-		local rootData = {}
-		if type(isfile) == "function" and type(readfile) == "function" and isfile(CACHE_FILE) then
-			local okRead, existing = pcall(readfile, CACHE_FILE)
-			if okRead and type(existing) == "string" then
-				local okDec, dec = pcall(function()
-					return HttpService:JSONDecode(existing)
-				end)
-				if okDec and type(dec) == "table" then
-					rootData = dec
-				end
+		-- Merge legacy cache first so old mappings are preserved, then overlay current file
+		local rootData = ReadCacheTable(LEGACY_CACHE_FILE) or {}
+		local primary = ReadCacheTable(CACHE_FILE)
+		if primary then
+			for k, v in pairs(primary) do
+				rootData[k] = v
 			end
 		end
 
@@ -127,30 +137,30 @@ function MapsLib.SavePersistedCache(profile)
 	return ok
 end
 
-function MapsLib.RegisterBaitIcon(profile, rawImage, baitName, sourceTag)
+function MapsLib.RegisterBaitIcon(profile, rawSig, baitName, sourceTag)
 	if not profile or type(baitName) ~= "string" or baitName == "" then
 		return false
 	end
-	local assetId = NormalizeAssetId(rawImage)
-	if not assetId then
+	local sig = NormalizeSlotSignature(rawSig)
+	if not sig then
 		return false
 	end
-	profile.BaitIconMap[assetId] = {
+	profile.BaitIconMap[sig] = {
 		name = baitName,
 		source = sourceTag or "Verified",
 	}
 	return true
 end
 
-function MapsLib.LookupBaitByIcon(profile, rawImage)
+function MapsLib.LookupBaitByIcon(profile, rawSig)
 	if not profile or type(profile.BaitIconMap) ~= "table" then
 		return nil
 	end
-	local assetId = NormalizeAssetId(rawImage)
-	if not assetId then
+	local sig = NormalizeSlotSignature(rawSig)
+	if not sig then
 		return nil
 	end
-	return profile.BaitIconMap[assetId]
+	return profile.BaitIconMap[sig]
 end
 
 function MapsLib.BuildClientMap(placeId)

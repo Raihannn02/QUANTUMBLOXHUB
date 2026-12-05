@@ -119,14 +119,45 @@ function MapInspector.DiscoverGameRemotes(profile, mapsLib)
 
 	if profile and profile.Remotes then
 		profile.Remotes.DiscoveredRemotes = found
-		if not profile.Remotes.EquipBaitPath and #found > 0 then
-			profile.Remotes.EquipBaitPath = found[1].path
+		if #found > 0 then
+			-- Only auto-bind an equip remote when it is a strong, clearly-named match
+			local top = found[1]
+			local lowerPath = string.lower(top.path)
+			local strong = top.score >= 2
+				and (string.find(lowerPath, "bait", 1, true) or string.find(lowerPath, "equip", 1, true))
+			if strong then
+				profile.Remotes.EquipBaitPath = top.path
+			elseif profile.Remotes.EquipBaitPath then
+				local cur = string.lower(profile.Remotes.EquipBaitPath)
+				if not (string.find(cur, "bait", 1, true) or string.find(cur, "equip", 1, true)) then
+					profile.Remotes.EquipBaitPath = nil
+				end
+			end
 		end
 		if mapsLib and type(mapsLib.SavePersistedCache) == "function" then
 			mapsLib.SavePersistedCache(profile)
 		end
 	end
 	return found
+end
+
+function MapInspector.ResolveRemoteByPath(fullPath)
+	if type(fullPath) ~= "string" or fullPath == "" then
+		return nil
+	end
+	local cur = game
+	for segment in string.gmatch(fullPath, "[^%.]+") do
+		if segment ~= "game" then
+			cur = cur:FindFirstChild(segment)
+			if not cur then
+				return nil
+			end
+		end
+	end
+	if cur and (cur:IsA("RemoteEvent") or cur:IsA("RemoteFunction") or cur:IsA("UnreliableRemoteEvent")) then
+		return cur
+	end
+	return nil
 end
 
 return MapInspector
