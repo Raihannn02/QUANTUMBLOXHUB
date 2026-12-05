@@ -1,17 +1,15 @@
--- QUANTUMBLOXHUB Database: Map Mechanism Registry & Persistent Cache (v2.0)
+-- QUANTUMBLOXHUB Database: Map Mechanism Registry & Persistent Cache (v2.1)
 local HttpService = game:GetService("HttpService")
 local MarketplaceService = game:GetService("MarketplaceService")
 
 local MapsLib = {}
-
 local CACHE_FILE = "QUANTUMBLOXHUB_mapcache.json"
 
--- Default map profiles keyed by game signature or PlaceId
 local Profiles = {
 	OWN_A_WORLD = {
 		MapId = "OWN_A_WORLD",
 		DisplayName = "Own A World",
-		ExpectedPlaceVersion = 0, -- Updated dynamically on first verified scan
+		ExpectedPlaceVersion = 0,
 		Keywords = { "own a world", "ownaworld" },
 		UIHints = {
 			HotbarMinY = 0.78,
@@ -27,12 +25,11 @@ local Profiles = {
 			"rod", "pole", "wrench", "lock", "door", "block", "seed",
 			"tree", "gem", "coin", "xp", "level", "quest", "shop", "menu",
 		},
-		-- Maps numeric asset ID (e.g. "123456789") -> { name = "Glow Worm", source = "Catalog" }
 		BaitIconMap = {},
-		-- Stores discovered RemoteEvent / RemoteFunction paths and argument templates
 		Remotes = {
 			EquipBaitPath = nil,
 			EquipBaitArgs = nil,
+			DiscoveredRemotes = {},
 		},
 	},
 }
@@ -41,8 +38,7 @@ local function NormalizeAssetId(rawImage)
 	if type(rawImage) ~= "string" or rawImage == "" then
 		return nil
 	end
-	local digits = string.match(rawImage, "(%d+)")
-	return digits
+	return string.match(rawImage, "(%d+)")
 end
 
 local function DetectGameTitle()
@@ -85,6 +81,9 @@ local function LoadPersistedCache(profile)
 			end
 			if type(entry.Remotes.EquipBaitArgs) == "table" then
 				profile.Remotes.EquipBaitArgs = entry.Remotes.EquipBaitArgs
+			end
+			if type(entry.Remotes.DiscoveredRemotes) == "table" then
+				profile.Remotes.DiscoveredRemotes = entry.Remotes.DiscoveredRemotes
 			end
 		end
 		if type(entry.ExpectedPlaceVersion) == "number" and entry.ExpectedPlaceVersion > 0 then
@@ -172,6 +171,7 @@ function MapsLib.BuildClientMap(placeId)
 			Remotes = {
 				EquipBaitPath = nil,
 				EquipBaitArgs = nil,
+				DiscoveredRemotes = {},
 			},
 		}
 	end
