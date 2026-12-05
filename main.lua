@@ -1028,16 +1028,19 @@ local function runAutoReel(payload)
         end
 
         if panelCtrl and simState then
+            print("[QBX] REEL: panelCtrl + simState found, entering holding loop")
             while STATE.alive() and STATE.fish.phase == "reel" and cfg.autoFishing and cfg.autoReel and not panelCtrl.sent do
                 local zoneCenter = simState.x + simState.width * 0.5 + (simState.v or 0) * 0.06
                 panelCtrl.holding = simState.fish > zoneCenter
                 RunService.RenderStepped:Wait()
             end
+            print("[QBX] REEL: holding loop exited, sent=" .. tostring(panelCtrl.sent) .. " phase=" .. tostring(STATE.fish.phase))
             if panelCtrl then
                 panelCtrl.holding = false
             end
             return
         end
+        print("[QBX] REEL: panelCtrl/simState not found -> fallback sim")
     end
 
     -- Fallback: simulasi manual jika filtergc tidak tersedia
@@ -1181,6 +1184,7 @@ if netOk and net then
             elseif phase == "wait" and cfg.autoFishing then
                 setFishStatus("Waiting for bite…")
             elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
+                print("[QBX] REEL: phase=reel received, spawning auto reel")
                 setFishStatus("Reeling in…")
                 table.clear(STATE.fish.boltQueue)
                 task.spawn(function()
