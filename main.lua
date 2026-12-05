@@ -85,10 +85,10 @@ STATE.data = STATE.data or {
 
 local cfg = STATE.cfg or {}
 STATE.cfg = cfg
-cfg.autoFishing = cfg.autoFishing or true
-cfg.autoCast = (cfg.autoCast == nil) and true or cfg.autoCast
-cfg.perfectCast = (cfg.perfectCast == nil) and true or cfg.perfectCast
-cfg.autoReel = (cfg.autoReel == nil) and true or cfg.autoReel
+cfg.autoFishing = cfg.autoFishing or false
+cfg.autoCast = (cfg.autoCast == nil) and false or cfg.autoCast
+cfg.perfectCast = (cfg.perfectCast == nil) and false or cfg.perfectCast
+cfg.autoReel = (cfg.autoReel == nil) and false or cfg.autoReel
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
 cfg.webhookEnabled = cfg.webhookEnabled or false
