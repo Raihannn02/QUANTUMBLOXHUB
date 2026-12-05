@@ -974,7 +974,7 @@ local function findActiveCtrl(keys)
     end
     for i = #matches, 1, -1 do
         local t = matches[i]
-        if type(t) == "table" and not t.sent and t.blocker and t.blocker.Parent then
+        if type(t) == "table" and not t.sent and t.blocker ~= nil then
             return t
         end
     end
@@ -1197,9 +1197,10 @@ task.spawn(function()
             end
         end
 
-        if cfg.autoFishing and not STATE.fish.active and os.clock() >= nextCastAt then
+        if cfg.autoFishing and not STATE.fish.active and STATE.fish.phase == "done" and os.clock() >= nextCastAt then
             local targetTile = STATE.fish.spotTile or findNearestWaterTile() or STATE.fish.lastTile
-            if targetTile and netOk and net then                if STATE.fish.spotTile and STATE.fish.spotPos then
+            if targetTile and netOk and net then
+                if STATE.fish.spotTile and STATE.fish.spotPos then
                     local avatar = getClientRefs().avatar
                     if avatar then
                         local dx = avatar.x - STATE.fish.spotPos.x
