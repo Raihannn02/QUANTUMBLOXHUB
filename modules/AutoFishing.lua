@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB Module: Auto Fishing v20.0 (Zero-Lag Engine & Real-Time Bait Sync)
+-- QUANTUMBLOXHUB Module: Auto Fishing v21.0 (Full Functional Engine, Real Bait Sync & Zero-Lag UI)
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
 local GuiService = game:GetService("GuiService")
@@ -29,7 +29,7 @@ function Module.Mount(container, Theme, rootGui)
 	local Conns = {}
 	local Threads = {}
 
-	-- Pastikan tidak ada marker atau kontainer lama yang menumpuk/duplikat
+	-- Clean up any leftover spot markers or duplicate UI elements before mounting
 	pcall(function()
 		local oldCoreMarker = CoreGui:FindFirstChild("QBH_SpotMarker")
 		if oldCoreMarker then
@@ -50,7 +50,7 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	-- Muat database map di background (non-blocking)
+	-- Non-blocking map metadata loader
 	table.insert(Threads, task.spawn(function()
 		local okHttp, rawCode = pcall(function()
 			return game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/database/maps.lua?t=" .. tostring(os.time()))
@@ -67,7 +67,7 @@ function Module.Mount(container, Theme, rootGui)
 	end))
 
 	-- ========================================================================
-	-- 1. KONFIGURASI, STATE MACHINE & INVENTORY BAIT STATE
+	-- 1. CONFIGURATION, STATE MACHINE & BAIT DATA MODELS
 	-- ========================================================================
 	local States = {
 		IDLE = "IDLE",
@@ -85,16 +85,18 @@ function Module.Mount(container, Theme, rootGui)
 		SpotNormX = 0.65,
 		SpotNormY = 0.56,
 		ShowMarker = true,
+		PerfectCastEnabled = true,
 		HoldCastMs = 1050,
+		NormalCastHoldMs = 380,
 		PerfectTargetPct = 88,
 		ChargeMaxMs = 3500,
 		BiteTimeoutMs = 28000,
 		MinigameTimeoutMs = 38000,
-		PostCatchDelayMs = 800,
+		PostCatchDelayMs = 750,
 		LeadMs = 80,
 		LatencyLeadMs = 28,
-		PerfectCastEnabled = true,
 		AutoEquipBait = true,
+		AutoSwitchBait = true,
 		AutoFaceSpot = true,
 		SelectedBaitKey = "AUTO",
 	}
@@ -102,14 +104,16 @@ function Module.Mount(container, Theme, rootGui)
 	local Runtime = {
 		Running = false,
 		PickingSpot = false,
+		IsEquippingBait = false,
 		SessionId = 0,
 		ActiveLoopThread = nil,
 		CurrentState = States.STOPPED,
 		StateEnteredAt = os.clock(),
+		LastHeartbeatAt = os.clock(),
 		WindowFocused = true,
 		LastUiFlushT = 0,
 		LastConsoleMsg = "",
-		DiagSpot = "Belum Di-set",
+		DiagSpot = "Not Set",
 		DiagCast = "Standby",
 		DiagBite = "Standby",
 		DiagMini = "Standby",
@@ -125,12 +129,22 @@ function Module.Mount(container, Theme, rootGui)
 	}
 
 	local BaitInventory = {
-		Items = {}, -- { key, name, count, slotIndex, guiBtn, countLabel, source }
+		Items = {}, -- { key, name, count, slotIndex, guiBtn, slotFrame, countLabel, source, isEquipped }
 		LastScanT = 0,
+		SyncScheduled = false,
+	}
+
+	local ActiveBaitState = {
+		IsEquipped = false,
+		Name = "None (No Bait Equipped)",
+		Count = 0,
+		Key = nil,
+		Source = "None",
+		StatusTag = "UNEQUIPPED",
 	}
 
 	-- ========================================================================
-	-- 2. EXECUTOR CAPABILITY & LIGHTWEIGHT INPUT ADAPTER
+	-- 2. EXECUTOR CAPABILITY & SAFE INPUT ADAPTER
 	-- ========================================================================
 	local ExecutorCaps = {
 		VIM = nil,
@@ -399,10 +413,24 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	function Input.ReleaseAll()
-		for ch, _ in pairs(InputState.ActiveChannels) do
-			pcall(Input.Release, ch)
+		local pending = {}
+		for ch, data in pairs(InputState.ActiveChannels) do
+			pending[ch] = data
 		end
 		InputState.ActiveChannels = {}
+
+		for ch, data in pairs(pending) do
+			pcall(SendPlatformRelease, data.x, data.y, data.targetBtn, data.fingerId)
+			if ch == "cast" then
+				pcall(function()
+					local char = LocalPlayer and LocalPlayer.Character
+					local tool = char and char:FindFirstChildOfClass("Tool")
+					if tool then
+						tool:Deactivate()
+					end
+				end)
+			end
+		end
 	end
 
 	-- ========================================================================
@@ -477,7 +505,7 @@ function Module.Mount(container, Theme, rootGui)
 		tagStroke.Thickness = 1
 
 		PickerBanner = Instance.new("Frame", MarkerGui)
-		PickerBanner.Size = UDim2.fromOffset(340, 38)
+		PickerBanner.Size = UDim2.fromOffset(360, 38)
 		PickerBanner.AnchorPoint = Vector2.new(0.5, 0)
 		PickerBanner.Position = UDim2.new(0.5, 0, 0, 52)
 		PickerBanner.BackgroundColor3 = C.Bg
@@ -491,7 +519,7 @@ function Module.Mount(container, Theme, rootGui)
 		pLbl.Size = UDim2.new(1, -16, 1, 0)
 		pLbl.Position = UDim2.fromOffset(8, 0)
 		pLbl.BackgroundTransparency = 1
-		pLbl.Text = "KLIK / TAP KOLAM AIR UNTUK SET SPOT (ESC: BATAL)"
+		pLbl.Text = "CLICK / TAP WATER AREA TO SET CAST SPOT (ESC: CANCEL)"
 		pLbl.TextColor3 = C.Text
 		pLbl.Font = Enum.Font.GothamBold
 		pLbl.TextSize = 10
@@ -507,10 +535,12 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 4. TRUE O(1) DETECTOR & REAL-TIME BACKPACK / HOTBAR BAIT SYNC
+	-- 4. REAL-TIME BAIT INVENTORY & EQUIPPED BAIT SYNCHRONIZATION
 	-- ========================================================================
 	local UICache = {
 		FishingGui = nil,
+		HotbarGui = nil,
+		InventoryGui = nil,
 		CastBtn = nil,
 		ReelBanner = nil,
 		PerfectBanner = nil,
@@ -536,7 +566,7 @@ function Module.Mount(container, Theme, rootGui)
 	local BAIT_KEYWORDS = {
 		"bait", "worm", "shrimp", "minnow", "grub", "leech",
 		"lure", "glow", "abyssal", "magnet", "cricket", "larva",
-		"prawn", "squid", "krill", "roe", "umpan",
+		"prawn", "squid", "krill", "roe", "maggot", "fish food",
 	}
 
 	local function IsBaitName(rawStr)
@@ -558,49 +588,227 @@ function Module.Mount(container, Theme, rootGui)
 		return numStr and tonumber(numStr) or nil
 	end
 
+	-- Inspect a UI slot frame to determine if the game marks it as currently equipped/selected
+	local function IsSlotVisuallyEquipped(slotFrame)
+		if not slotFrame or not slotFrame.Parent then
+			return false
+		end
+		local ok, eq = pcall(function()
+			local attrEq = slotFrame:GetAttribute("Equipped") or slotFrame:GetAttribute("IsEquipped") or slotFrame:GetAttribute("Selected")
+			if attrEq == true then
+				return true
+			end
+
+			for _, ch in ipairs(slotFrame:GetDescendants()) do
+				if ch:IsA("UIStroke") and ch.Enabled and ch.Thickness >= 1.5 then
+					local c = ch.Color
+					-- Gold / bright green / bright cyan selection ring used by hotbar/inventory
+					if (c.R > 0.75 and c.G > 0.65 and c.B < 0.45)
+						or (c.G > 0.72 and c.R < 0.45)
+						or (c.R > 0.85 and c.G > 0.85 and c.B > 0.85)
+					then
+						return true
+					end
+				elseif ch:IsA("TextLabel") and ch.Visible then
+					local t = CleanText(ch.Text)
+					if t == "equipped" or t == "active" or t == "e" then
+						return true
+					end
+				end
+			end
+			return false
+		end)
+		return ok and eq
+	end
+
+	-- Read actual equipped bait directly from game state (Attributes, Character Tools, or Equipped Slots)
+	local function DetectActualEquippedBait()
+		-- 1. Check Character, Rod Tool, and LocalPlayer Attributes / ValueBase objects
+		local okAttr, attrResult = pcall(function()
+			local targets = {}
+			if LocalPlayer then
+				table.insert(targets, LocalPlayer)
+				if LocalPlayer.Character then
+					table.insert(targets, LocalPlayer.Character)
+					local rod = LocalPlayer.Character:FindFirstChildOfClass("Tool")
+					if rod then
+						table.insert(targets, rod)
+					end
+				end
+			end
+
+			local keys = { "EquippedBait", "ActiveBait", "SelectedBait", "CurrentBait", "Bait", "BaitType" }
+			for _, target in ipairs(targets) do
+				for _, k in ipairs(keys) do
+					local val = target:GetAttribute(k)
+					if type(val) == "string" and val ~= "" and string.lower(val) ~= "none" then
+						local cnt = tonumber(target:GetAttribute("BaitAmount") or target:GetAttribute("BaitCount") or target:GetAttribute("Amount")) or 0
+						return {
+							IsEquipped = true,
+							Name = val,
+							Count = cnt,
+							Source = target.Name,
+						}
+					end
+					local childVal = target:FindFirstChild(k)
+					if childVal and childVal:IsA("StringValue") and childVal.Value ~= "" and string.lower(childVal.Value) ~= "none" then
+						local cntObj = target:FindFirstChild("BaitAmount") or target:FindFirstChild("BaitCount")
+						local cnt = (cntObj and cntObj:IsA("ValueBase")) and tonumber(cntObj.Value) or 0
+						return {
+							IsEquipped = true,
+							Name = childVal.Value,
+							Count = cnt,
+							Source = target.Name,
+						}
+					end
+				end
+			end
+			return nil
+		end)
+
+		if okAttr and attrResult then
+			-- Enrich count from synced inventory if attribute didn't carry count
+			if attrResult.Count <= 0 then
+				for _, it in ipairs(BaitInventory.Items) do
+					if string.find(CleanText(it.name), CleanText(attrResult.Name), 1, true) then
+						attrResult.Count = it.count or 0
+						attrResult.Key = it.key
+						break
+					end
+				end
+			end
+			return attrResult
+		end
+
+		-- 2. Check if a Bait Tool is currently equipped inside Character
+		local okTool, toolResult = pcall(function()
+			local char = LocalPlayer and LocalPlayer.Character
+			if not char then
+				return nil
+			end
+			for _, item in ipairs(char:GetChildren()) do
+				if item:IsA("Tool") and IsBaitName(item.Name) then
+					local amt = item:GetAttribute("Amount") or item:GetAttribute("Count") or item:GetAttribute("Quantity")
+					if not amt then
+						local v = item:FindFirstChild("Amount") or item:FindFirstChild("Count")
+						if v and v:IsA("ValueBase") then
+							amt = tonumber(v.Value)
+						end
+					end
+					return {
+						IsEquipped = true,
+						Name = item.Name,
+						Count = tonumber(amt) or 1,
+						Key = "tool_" .. item.Name,
+						Source = "Character Hand",
+					}
+				end
+			end
+			return nil
+		end)
+
+		if okTool and toolResult then
+			return toolResult
+		end
+
+		-- 3. Check synced Hotbar / Inventory slots for active equipped highlight or verified equipped flag
+		for _, it in ipairs(BaitInventory.Items) do
+			if (it.count or 0) > 0 and (it.isEquipped or IsSlotVisuallyEquipped(it.slotFrame)) then
+				it.isEquipped = true
+				return {
+					IsEquipped = true,
+					Name = it.name,
+					Count = it.count or 0,
+					Key = it.key,
+					Source = it.source,
+				}
+			end
+		end
+
+		-- 4. If Hotbar has an active bait consumable slot (e.g. Slot 2 bait stack > 0) while rod is equipped
+		for _, it in ipairs(BaitInventory.Items) do
+			if it.source == "Hotbar" and (it.count or 0) > 0 then
+				return {
+					IsEquipped = true,
+					Name = it.name,
+					Count = it.count or 0,
+					Key = it.key,
+					Source = "Hotbar Slot " .. tostring(it.slotIndex or "?"),
+				}
+			end
+		end
+
+		return {
+			IsEquipped = false,
+			Name = "None (No Bait Equipped)",
+			Count = 0,
+			Key = nil,
+			Source = "None",
+		}
+	end
+
 	local BaitUiHooks = {}
-	local RefreshBaitDropdownUI = nil
+	local RefreshBaitUI = nil
+	local Log = nil
+
+	local function ScheduleBaitRefresh()
+		if BaitInventory.SyncScheduled then
+			return
+		end
+		BaitInventory.SyncScheduled = true
+		task.delay(0.12, function()
+			BaitInventory.SyncScheduled = false
+			if container and container.Parent and RefreshBaitUI then
+				RefreshBaitUI(false)
+			end
+		end)
+	end
 
 	local function SyncBaitInventory(force)
 		local now = os.clock()
-		if not force and (now - BaitInventory.LastScanT) < 1.2 then
+		if not force and (now - BaitInventory.LastScanT) < 1.5 then
 			return BaitInventory.Items
 		end
 		BaitInventory.LastScanT = now
 
+		local prevEquippedMap = {}
+		for _, oldItem in ipairs(BaitInventory.Items) do
+			if oldItem.isEquipped then
+				prevEquippedMap[oldItem.key] = true
+			end
+		end
+
 		local foundList = {}
 		local seenKeys = {}
 
-		local function AddBaitEntry(key, displayName, count, slotIdx, guiBtn, countLbl, sourceTag)
+		local function AddBaitEntry(key, displayName, count, slotIdx, guiBtn, slotFrame, countLbl, sourceTag)
 			if seenKeys[key] then
 				return
 			end
 			seenKeys[key] = true
+			local visEq = IsSlotVisuallyEquipped(slotFrame) or (prevEquippedMap[key] == true)
 			table.insert(foundList, {
 				key = key,
 				name = displayName,
-				count = count or 1,
+				count = count or 0,
 				slotIndex = slotIdx,
 				guiBtn = guiBtn,
+				slotFrame = slotFrame,
 				countLabel = countLbl,
 				source = sourceTag,
+				isEquipped = visEq,
 			})
 
-			-- Pasang listener real-time pada label jumlah stok jika ada
+			-- O(1) property listener on stack counter label (no full GUI tree polling needed)
 			if countLbl and not BaitUiHooks[countLbl] then
 				BaitUiHooks[countLbl] = true
 				table.insert(Conns, countLbl:GetPropertyChangedSignal("Text"):Connect(function()
-					task.defer(function()
-						SyncBaitInventory(true)
-						if RefreshBaitDropdownUI then
-							RefreshBaitDropdownUI()
-						end
-					end)
+					ScheduleBaitRefresh()
 				end))
 			end
 		end
 
-		-- 1. Cek Backpack & Character Tools (jika game menggunakan Tool)
+		-- 1. Scan Backpack & Character Tools
 		pcall(function()
 			local containers = {}
 			if LocalPlayer and LocalPlayer:FindFirstChild("Backpack") then
@@ -619,72 +827,98 @@ function Module.Mount(container, Theme, rootGui)
 								amt = tonumber(valObj.Value)
 							end
 						end
-						AddBaitEntry("tool_" .. item.Name, item.Name, tonumber(amt) or 1, nil, nil, nil, "Backpack")
+						AddBaitEntry(
+							"tool_" .. item.Name,
+							item.Name,
+							tonumber(amt) or 1,
+							nil,
+							nil,
+							nil,
+							nil,
+							cont == LocalPlayer.Character and "Character" or "Backpack"
+						)
 					end
 				end
 			end
 		end)
 
-		-- 2. Scan Hotbar Bawah & Backpack Grid UI di PlayerGui (Own A World)
+		-- 2. Scan Hotbar & Inventory UI (uses cached ScreenGuis when available)
 		local pg = GetPlayerGui()
 		if pg then
 			pcall(function()
 				local vp = GetViewportSize()
 				local hotbarSlots = {}
+				local scanScopes = {}
 
-				for _, obj in ipairs(pg:GetDescendants()) do
-					if not IsOurHubUI(obj) and (obj:IsA("GuiButton") or obj:IsA("Frame")) and obj.Visible then
-						local w, h = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
-						if w >= 28 and w <= 96 and h >= 28 and h <= 96 then
-							local cx = obj.AbsolutePosition.X + w * 0.5
-							local cy = obj.AbsolutePosition.Y + h * 0.5
+				if UICache.HotbarGui and UICache.HotbarGui.Parent then
+					table.insert(scanScopes, UICache.HotbarGui)
+				end
+				if UICache.InventoryGui and UICache.InventoryGui.Parent and UICache.InventoryGui ~= UICache.HotbarGui then
+					table.insert(scanScopes, UICache.InventoryGui)
+				end
+				if #scanScopes == 0 or force then
+					scanScopes = { pg }
+				end
 
-							-- Kumpulkan slot Hotbar bawah (seperti pada screenshot Own A World)
-							if cy >= vp.Y * 0.80 and cx >= vp.X * 0.25 and cx <= vp.X * 0.75 then
-								local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton") or obj:FindFirstChildWhichIsA("GuiButton")
-								table.insert(hotbarSlots, {
-									obj = obj,
-									btn = btn or obj,
-									x = cx,
-								})
-							end
+				local scannedObjs = {}
+				for _, scope in ipairs(scanScopes) do
+					for _, obj in ipairs(scope:GetDescendants()) do
+						if not scannedObjs[obj] and not IsOurHubUI(obj) and (obj:IsA("GuiButton") or obj:IsA("Frame")) and obj.Visible then
+							scannedObjs[obj] = true
+							local w, h = obj.AbsoluteSize.X, obj.AbsoluteSize.Y
+							if w >= 28 and w <= 96 and h >= 28 and h <= 96 then
+								local cx = obj.AbsolutePosition.X + w * 0.5
+								local cy = obj.AbsolutePosition.Y + h * 0.5
 
-							-- Cek atribut atau teks bait pada slot Backpack / Inventory
-							local attrName = obj:GetAttribute("ItemName") or obj:GetAttribute("Item") or obj:GetAttribute("Name") or obj:GetAttribute("Id")
-							local attrCount = obj:GetAttribute("Amount") or obj:GetAttribute("Count") or obj:GetAttribute("Quantity")
-							local foundName = (attrName and IsBaitName(tostring(attrName))) and tostring(attrName) or nil
-							local foundCount = tonumber(attrCount)
-							local foundCountLbl = nil
+								-- Bottom Hotbar slots (e.g., Own A World hotbar)
+								if cy >= vp.Y * 0.80 and cx >= vp.X * 0.25 and cx <= vp.X * 0.75 then
+									local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton") or obj:FindFirstChildWhichIsA("GuiButton")
+									UICache.HotbarGui = obj:FindFirstAncestorWhichIsA("ScreenGui") or UICache.HotbarGui
+									table.insert(hotbarSlots, {
+										obj = obj,
+										btn = btn or obj,
+										x = cx,
+									})
+								end
 
-							for _, ch in ipairs(obj:GetDescendants()) do
-								if ch:IsA("TextLabel") and ch.Visible and ch.Text ~= "" then
-									local t = ch.Text
-									if IsBaitName(t) then
-										foundName = (string.gsub(t, "<[^>]+>", ""))
-									else
-										local n = ParseStackNumber(t)
-										if n and n > 0 and n < 100000 then
-											foundCount = n
-											foundCountLbl = ch
+								-- Explicit Bait attributes or labels inside Backpack/Inventory grid slots
+								local attrName = obj:GetAttribute("ItemName") or obj:GetAttribute("Item") or obj:GetAttribute("Name") or obj:GetAttribute("Id")
+								local attrCount = obj:GetAttribute("Amount") or obj:GetAttribute("Count") or obj:GetAttribute("Quantity")
+								local foundName = (attrName and IsBaitName(tostring(attrName))) and tostring(attrName) or nil
+								local foundCount = tonumber(attrCount)
+								local foundCountLbl = nil
+
+								for _, ch in ipairs(obj:GetDescendants()) do
+									if ch:IsA("TextLabel") and ch.Visible and ch.Text ~= "" then
+										local t = ch.Text
+										if IsBaitName(t) then
+											foundName = (string.gsub(t, "<[^>]+>", ""))
+										else
+											local n = ParseStackNumber(t)
+											if n and n >= 0 and n < 100000 then
+												foundCount = n
+												foundCountLbl = ch
+											end
 										end
 									end
 								end
-							end
 
-							if not foundName and IsBaitName(obj.Name) then
-								foundName = obj.Name
-							end
+								if not foundName and IsBaitName(obj.Name) then
+									foundName = obj.Name
+								end
 
-							if foundName then
-								local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton") or obj:FindFirstChildWhichIsA("GuiButton")
-								local key = "inv_" .. string.lower(foundName)
-								AddBaitEntry(key, foundName, foundCount or 1, nil, btn, foundCountLbl, "Inventory")
+								if foundName then
+									local btn = obj:IsA("GuiButton") and obj or obj:FindFirstAncestorWhichIsA("GuiButton") or obj:FindFirstChildWhichIsA("GuiButton")
+									UICache.InventoryGui = obj:FindFirstAncestorWhichIsA("ScreenGui") or UICache.InventoryGui
+									local key = "inv_" .. string.lower(foundName)
+									AddBaitEntry(key, foundName, foundCount or 0, nil, btn, obj, foundCountLbl, "Inventory")
+								end
 							end
 						end
 					end
 				end
 
-				-- Urutkan Hotbar dari kiri ke kanan & sinkronkan slot stackable (seperti Slot 2 Bait x560)
+				-- Deduplicate and sort hotbar slots left-to-right
 				table.sort(hotbarSlots, function(a, b)
 					return a.x < b.x
 				end)
@@ -713,7 +947,7 @@ function Module.Mount(container, Theme, rootGui)
 								explicitName = (string.gsub(ch.Text, "<[^>]+>", ""))
 							else
 								local n = ParseStackNumber(ch.Text)
-								if n and n > 1 then
+								if n and n >= 0 then
 									stackNum = n
 									stackLbl = ch
 								end
@@ -721,82 +955,254 @@ function Module.Mount(container, Theme, rootGui)
 						end
 					end
 
-					-- Di Own A World, slot hotbar dengan stack > 1 (mis. Slot 2 dengan 560) adalah Bait/Consumable
 					if explicitName or (stackNum and stackNum > 1 and idx >= 2 and idx <= 4) then
 						local labelName = explicitName or ("Hotbar Slot " .. tostring(idx) .. " Bait")
 						local key = "hotbar_" .. tostring(idx)
-						AddBaitEntry(key, labelName, stackNum or 1, idx, slot.btn, stackLbl, "Hotbar")
+						AddBaitEntry(key, labelName, stackNum or 0, idx, slot.btn, slot.obj, stackLbl, "Hotbar")
 					end
 				end
 			end)
 		end
 
 		BaitInventory.Items = foundList
+
+		-- Re-evaluate actual equipped bait after inventory sync
+		local eqInfo = DetectActualEquippedBait()
+		ActiveBaitState.IsEquipped = eqInfo.IsEquipped
+		ActiveBaitState.Name = eqInfo.Name
+		ActiveBaitState.Count = eqInfo.Count
+		ActiveBaitState.Key = eqInfo.Key
+		ActiveBaitState.Source = eqInfo.Source
+		if not eqInfo.IsEquipped then
+			ActiveBaitState.StatusTag = (#foundList > 0) and "UNEQUIPPED" or "NO BAIT"
+		elseif (eqInfo.Count or 0) <= 0 then
+			ActiveBaitState.StatusTag = "DEPLETED"
+		else
+			ActiveBaitState.StatusTag = "EQUIPPED"
+		end
+
 		return foundList
 	end
 
-	local function EquipSelectedBaitIfNeeded()
-		if not Config.AutoEquipBait then
-			return
+	local SLOT_KEYCODES = {
+		[1] = Enum.KeyCode.One,
+		[2] = Enum.KeyCode.Two,
+		[3] = Enum.KeyCode.Three,
+		[4] = Enum.KeyCode.Four,
+		[5] = Enum.KeyCode.Five,
+		[6] = Enum.KeyCode.Six,
+		[7] = Enum.KeyCode.Seven,
+		[8] = Enum.KeyCode.Eight,
+		[9] = Enum.KeyCode.Nine,
+	}
+
+	-- Perform real in-game equip action for a validated bait item
+	local function PerformRealBaitEquip(baitItem)
+		if not baitItem or (baitItem.count or 0) <= 0 then
+			return false, "Bait is depleted or unavailable"
 		end
-		local list = SyncBaitInventory(false)
-		if #list == 0 then
-			return
+		if Runtime.IsEquippingBait then
+			return false, "Bait equip already in progress"
 		end
 
-		local chosen = nil
-		if Config.SelectedBaitKey ~= "AUTO" then
-			for _, item in ipairs(list) do
-				if item.key == Config.SelectedBaitKey and (item.count or 0) > 0 then
-					chosen = item
-					break
-				end
-			end
-		end
+		Runtime.IsEquippingBait = true
+		local success = false
+		local reason = "Unable to verify equip state"
 
-		-- Fallback otomatis ke bait dengan stok terbanyak jika AUTO atau bait pilihan habis
-		if not chosen then
-			local bestCount = -1
-			for _, item in ipairs(list) do
-				if (item.count or 0) > bestCount then
-					bestCount = item.count or 0
-					chosen = item
-				end
-			end
-		end
-
-		if not chosen then
-			return
-		end
-
-		-- Jika berupa Tool di Backpack, equip ke Character
-		if chosen.source == "Backpack" then
-			pcall(function()
+		local ok, err = pcall(function()
+			-- Case 1: Roblox Tool in Backpack -> Equip to Character
+			if baitItem.source == "Backpack" or baitItem.source == "Character" then
 				local char = LocalPlayer and LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
 				local bp = LocalPlayer and LocalPlayer:FindFirstChild("Backpack")
-				if char and bp then
-					local t = bp:FindFirstChild(chosen.name)
-					if t and t:IsA("Tool") then
-						t.Parent = char
+				local tool = (char and char:FindFirstChild(baitItem.name)) or (bp and bp:FindFirstChild(baitItem.name))
+				if tool and tool:IsA("Tool") and char then
+					if tool.Parent ~= char then
+						if hum then
+							hum:EquipTool(tool)
+						else
+							tool.Parent = char
+						end
+						task.wait(0.08)
 					end
+					if tool.Parent == char then
+						success = true
+					else
+						reason = "Tool failed to equip into Character"
+					end
+				else
+					reason = "Bait tool not found in Backpack"
 				end
-			end)
-			return
-		end
+				return
+			end
 
-		-- Jika berupa GuiButton di Hotbar / Inventory, klik sekali untuk memilih slot umpan
-		if chosen.guiBtn and chosen.guiBtn.Parent and IsVisibleTree(chosen.guiBtn) then
-			pcall(function()
-				local pos = chosen.guiBtn.AbsolutePosition
-				local sz = chosen.guiBtn.AbsoluteSize
+			-- Case 2: Hotbar / Inventory UI Button
+			if baitItem.guiBtn and baitItem.guiBtn.Parent and IsVisibleTree(baitItem.guiBtn) then
+				local pos = baitItem.guiBtn.AbsolutePosition
+				local sz = baitItem.guiBtn.AbsoluteSize
 				local inset = GetGuiInset()
 				local cx = pos.X + sz.X * 0.5 + inset.X
 				local cy = pos.Y + sz.Y * 0.5 + inset.Y
-				Input.TapSpot(cx, cy, chosen.guiBtn)
-			end)
+
+				Input.TapSpot(cx, cy, baitItem.guiBtn)
+				task.wait(0.08)
+
+				-- Also check if an Inventory detail popup opened with an "Equip" / "Use" button
+				if baitItem.source == "Inventory" and UICache.InventoryGui and UICache.InventoryGui.Parent then
+					for _, desc in ipairs(UICache.InventoryGui:GetDescendants()) do
+						if not IsOurHubUI(desc) and (desc:IsA("TextButton") or desc:IsA("TextLabel")) and desc.Visible then
+							local txt = CleanText(desc.Text)
+							if txt == "equip" or txt == "use" or txt == "use bait" or txt == "equip bait" then
+								local eqBtn = desc:IsA("GuiButton") and desc or desc:FindFirstAncestorWhichIsA("GuiButton")
+								if eqBtn and IsVisibleTree(eqBtn) then
+									local ePos = eqBtn.AbsolutePosition
+									local eSz = eqBtn.AbsoluteSize
+									Input.TapSpot(ePos.X + eSz.X * 0.5 + inset.X, ePos.Y + eSz.Y * 0.5 + inset.Y, eqBtn)
+									task.wait(0.08)
+									break
+								end
+							end
+						end
+					end
+				end
+
+				-- Mark slot state & re-verify against real game state
+				for _, it in ipairs(BaitInventory.Items) do
+					it.isEquipped = (it.key == baitItem.key)
+				end
+				success = true
+				return
+			end
+
+			-- Case 3: Hotbar KeyCode fallback (Slots 1-9)
+			if baitItem.slotIndex and SLOT_KEYCODES[baitItem.slotIndex] and ExecutorCaps.HasVIM then
+				local kc = SLOT_KEYCODES[baitItem.slotIndex]
+				ExecutorCaps.VIM:SendKeyEvent(true, kc, false, game)
+				task.wait(0.03)
+				ExecutorCaps.VIM:SendKeyEvent(false, kc, false, game)
+				task.wait(0.08)
+				for _, it in ipairs(BaitInventory.Items) do
+					it.isEquipped = (it.key == baitItem.key)
+				end
+				success = true
+				return
+			end
+
+			reason = "Bait UI slot is hidden (open Backpack or place bait in Hotbar)"
+		end)
+
+		Runtime.IsEquippingBait = false
+
+		if not ok then
+			return false, tostring(err)
 		end
+
+		if success then
+			SyncBaitInventory(true)
+			if RefreshBaitUI then
+				RefreshBaitUI(false)
+			end
+		end
+		return success, reason
 	end
 
+	-- Coordinate Auto Equip & Auto Switch Bait before casting
+	local function EnsureBaitReadyForCast()
+		SyncBaitInventory(false)
+
+		if not Config.AutoEquipBait and not Config.AutoSwitchBait then
+			return true
+		end
+
+		local items = BaitInventory.Items
+		if #items == 0 then
+			return true -- Allow fishing without bait if user owns none
+		end
+
+		-- Determine currently active/selected target bait
+		local targetItem = nil
+		if Config.SelectedBaitKey ~= "AUTO" then
+			for _, it in ipairs(items) do
+				if it.key == Config.SelectedBaitKey then
+					targetItem = it
+					break
+				end
+			end
+		else
+			-- In AUTO mode, prefer already equipped bait if it still has stock, otherwise highest stock
+			if ActiveBaitState.IsEquipped and ActiveBaitState.Key then
+				for _, it in ipairs(items) do
+					if it.key == ActiveBaitState.Key and (it.count or 0) > 0 then
+						targetItem = it
+						break
+					end
+				end
+			end
+			if not targetItem then
+				local bestCount = 0
+				for _, it in ipairs(items) do
+					if (it.count or 0) > bestCount then
+						bestCount = it.count or 0
+						targetItem = it
+					end
+				end
+			end
+		end
+
+		-- Handle depleted target bait via Auto Switch Bait
+		if targetItem and (targetItem.count or 0) <= 0 then
+			if Config.AutoSwitchBait then
+				local fallback = nil
+				local bestCount = 0
+				for _, it in ipairs(items) do
+					if it.key ~= targetItem.key and (it.count or 0) > bestCount then
+						bestCount = it.count or 0
+						fallback = it
+					end
+				end
+				if fallback then
+					Config.SelectedBaitKey = fallback.key
+					targetItem = fallback
+					if Log then
+						Log(string.format("Bait depleted — Auto Switch selected %s (x%d).", fallback.name, fallback.count))
+					end
+				else
+					if Log then
+						Log("All synced baits are depleted (0 remaining).", true)
+					end
+					return false
+				end
+			else
+				if Log then
+					Log(string.format("Selected bait '%s' is depleted (Enable Auto Switch Bait).", targetItem.name), true)
+				end
+				return false
+			end
+		end
+
+		-- Equip the target bait if Auto Equip is ON and it's not yet equipped
+		if targetItem and Config.AutoEquipBait then
+			local alreadyActive = ActiveBaitState.IsEquipped and (ActiveBaitState.Key == targetItem.key) and (ActiveBaitState.Count > 0)
+			if not alreadyActive then
+				local okEquip, failReason = PerformRealBaitEquip(targetItem)
+				if okEquip then
+					if Log then
+						Log(string.format("Equipped bait: %s (x%d).", targetItem.name, targetItem.count or 0))
+					end
+				else
+					if Log then
+						Log(string.format("Bait equip warning: %s", tostring(failReason)), true)
+					end
+				end
+			end
+		end
+
+		return true
+	end
+
+	-- ========================================================================
+	-- 5. O(1) GAME MECHANIC DETECTORS (CAST, POWER BAR, BITE, MINIGAME)
+	-- ========================================================================
 	local function FaceTowardSpot()
 		if not Config.AutoFaceSpot then
 			return
@@ -823,7 +1229,7 @@ function Module.Mount(container, Theme, rootGui)
 		end
 
 		local now = os.clock()
-		if (now - UICache.LastHudScanT) < 0.70 then
+		if (now - UICache.LastHudScanT) < 0.75 then
 			return nil, nil
 		end
 		UICache.LastHudScanT = now
@@ -1097,7 +1503,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 5. KOMPONEN UI INTERAKTIF (TOGGLE ON/OFF & SLIDER GESER)
+	-- 6. FULL ENGLISH UI COMPONENTS (TOGGLES, SLIDERS & CARDS)
 	-- ========================================================================
 	local Host = container
 	if not container:IsA("ScrollingFrame") then
@@ -1200,7 +1606,6 @@ function Module.Mount(container, Theme, rootGui)
 		return body, card
 	end
 
-	-- Toggle ON/OFF Interaktif dengan indikator teks ON/OFF & animasi halus
 	local function CreateInteractiveToggle(parent, order, titleText, subtitleText, defaultVal, onChange)
 		local hasSub = (subtitleText ~= nil and subtitleText ~= "")
 		local row = Instance.new("TextButton", parent)
@@ -1302,7 +1707,6 @@ function Module.Mount(container, Theme, rootGui)
 		}
 	end
 
-	-- Slider Interaktif yang Dapat Digeser (Touch & Mouse) dengan Angka / Persentase
 	local function CreateInteractiveSlider(parent, order, titleText, minVal, maxVal, stepVal, defaultVal, suffix, onChange)
 		local box = Instance.new("Frame", parent)
 		box.LayoutOrder = order
@@ -1426,12 +1830,8 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 6. SUSUNAN SUBJUDUL UI FISHING (RAPI, TERSTRUKTUR & PROFESIONAL)
+	-- 7. SECTION 1: FISHING CONTROL & PIPELINE
 	-- ========================================================================
-
-	-- ------------------------------------------------------------------------
-	-- SUBJUDUL 1: FISHING CONTROL & 4-STEP PIPELINE
-	-- ------------------------------------------------------------------------
 	local ControlBody = CreateCardSection(Host, 1, "1. Fishing Control & Pipeline")
 
 	local TopStatusRow = Instance.new("Frame", ControlBody)
@@ -1465,7 +1865,7 @@ function Module.Mount(container, Theme, rootGui)
 	PlatformTag.Size = UDim2.fromOffset(140, 22)
 	PlatformTag.Position = UDim2.new(1, -140, 0, 0)
 	PlatformTag.BackgroundTransparency = 1
-	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v20.0"
+	PlatformTag.Text = string.upper(ExecutorCaps.Platform) .. " · v21.0"
 	PlatformTag.TextColor3 = C.Accent
 	PlatformTag.Font = Enum.Font.GothamBold
 	PlatformTag.TextSize = 10
@@ -1475,7 +1875,7 @@ function Module.Mount(container, Theme, rootGui)
 	TitleLbl.LayoutOrder = 2
 	TitleLbl.Size = UDim2.new(1, 0, 0, 18)
 	TitleLbl.BackgroundTransparency = 1
-	TitleLbl.Text = "Siap Memancing · Set Spot Air Terlebih Dahulu"
+	TitleLbl.Text = "Ready to Fish · Set Water Spot First"
 	TitleLbl.TextColor3 = C.Text
 	TitleLbl.Font = Enum.Font.GothamBold
 	TitleLbl.TextSize = 12
@@ -1486,7 +1886,7 @@ function Module.Mount(container, Theme, rootGui)
 	StepRow.Size = UDim2.new(1, 0, 0, 20)
 	StepRow.BackgroundTransparency = 1
 
-	local StepNames = { "1. SPOT", "2. PERFECT", "3. REEL IN", "4. MINI BAR" }
+	local StepNames = { "1. SPOT", "2. CAST", "3. REEL IN", "4. MINI BAR" }
 	local StepPills = {}
 	for i, sName in ipairs(StepNames) do
 		local pill = Instance.new("TextLabel", StepRow)
@@ -1518,8 +1918,8 @@ function Module.Mount(container, Theme, rootGui)
 	MasterToggleCtrl = CreateInteractiveToggle(
 		ControlBody,
 		5,
-		"Auto Fishing Master Switch",
-		"Aktifkan atau matikan siklus memancing otomatis",
+		"Auto Fishing",
+		"Run automated 4-step fishing cycle",
 		false,
 		function(val)
 			if val then
@@ -1530,7 +1930,6 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	)
 
-	-- Grid 4 Metrik Performa Sesi
 	local MetricGrid = Instance.new("Frame", ControlBody)
 	MetricGrid.LayoutOrder = 6
 	MetricGrid.Size = UDim2.new(1, 0, 0, 48)
@@ -1570,12 +1969,12 @@ function Module.Mount(container, Theme, rootGui)
 	local TileTime = MakeMetricTile(4, "TIME")
 	TileTime.Text = "00:00"
 
-	-- ------------------------------------------------------------------------
-	-- SUBJUDUL 2: TARGET SPOT & REAL-TIME BAIT INVENTORY SYNC
-	-- ------------------------------------------------------------------------
-	local SpotBaitBody = CreateCardSection(Host, 2, "2. Target Spot & Bait Inventory (Real-Time Sync)")
+	-- ========================================================================
+	-- 8. SECTION 2: TARGET SPOT & ACTIVE BAIT SYSTEM
+	-- ========================================================================
+	local SpotBaitBody = CreateCardSection(Host, 2, "2. Target Spot & Bait System")
 
-	-- Baris Target Spot Cast
+	-- Row 1: Target Water Spot
 	local SpotRow = Instance.new("Frame", SpotBaitBody)
 	SpotRow.LayoutOrder = 1
 	SpotRow.Size = UDim2.new(1, 0, 0, 34)
@@ -1591,7 +1990,7 @@ function Module.Mount(container, Theme, rootGui)
 	SpotCoordLbl.Size = UDim2.new(1, -18, 1, 0)
 	SpotCoordLbl.Position = UDim2.fromOffset(12, 0)
 	SpotCoordLbl.BackgroundTransparency = 1
-	SpotCoordLbl.Text = "Spot Air: Belum di-set (Klik Set Spot)"
+	SpotCoordLbl.Text = "Water Spot: Not Set (Click Set Spot)"
 	SpotCoordLbl.TextColor3 = C.Warning
 	SpotCoordLbl.Font = Enum.Font.GothamSemibold
 	SpotCoordLbl.TextSize = 11
@@ -1685,9 +2084,51 @@ function Module.Mount(container, Theme, rootGui)
 	eyeSlash.BorderSizePixel = 0
 	eyeSlash.Visible = false
 
-	-- Baris Sinkronisasi Bait Inventory / Backpack Real-Time
+	-- Row 2: Dedicated Real-Time Active Bait Status Card
+	local ActiveBaitCard = Instance.new("Frame", SpotBaitBody)
+	ActiveBaitCard.LayoutOrder = 2
+	ActiveBaitCard.Size = UDim2.new(1, 0, 0, 50)
+	ActiveBaitCard.BackgroundColor3 = C.Input
+	Instance.new("UICorner", ActiveBaitCard).CornerRadius = UDim.new(0, 8)
+	local activeBaitStroke = Instance.new("UIStroke", ActiveBaitCard)
+	activeBaitStroke.Color = C.Border
+	activeBaitStroke.Thickness = 1
+
+	local abTopCap = Instance.new("TextLabel", ActiveBaitCard)
+	abTopCap.Position = UDim2.fromOffset(12, 6)
+	abTopCap.Size = UDim2.fromOffset(120, 14)
+	abTopCap.BackgroundTransparency = 1
+	abTopCap.Text = "ACTIVE BAIT"
+	abTopCap.TextColor3 = C.SubText
+	abTopCap.Font = Enum.Font.GothamBold
+	abTopCap.TextSize = 9
+	abTopCap.TextXAlignment = Enum.TextXAlignment.Left
+
+	local abStatusPill = Instance.new("TextLabel", ActiveBaitCard)
+	abStatusPill.AnchorPoint = Vector2.new(1, 0)
+	abStatusPill.Position = UDim2.new(1, -12, 0, 6)
+	abStatusPill.Size = UDim2.fromOffset(82, 16)
+	abStatusPill.BackgroundColor3 = C.Card
+	abStatusPill.Text = "UNEQUIPPED"
+	abStatusPill.TextColor3 = C.Warning
+	abStatusPill.Font = Enum.Font.GothamBold
+	abStatusPill.TextSize = 9
+	Instance.new("UICorner", abStatusPill).CornerRadius = UDim.new(0, 4)
+
+	local abNameLbl = Instance.new("TextLabel", ActiveBaitCard)
+	abNameLbl.Position = UDim2.fromOffset(12, 23)
+	abNameLbl.Size = UDim2.new(1, -24, 0, 18)
+	abNameLbl.BackgroundTransparency = 1
+	abNameLbl.Text = "None (No Bait Equipped)"
+	abNameLbl.TextColor3 = C.Text
+	abNameLbl.Font = Enum.Font.GothamBold
+	abNameLbl.TextSize = 11
+	abNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+	abNameLbl.TextXAlignment = Enum.TextXAlignment.Left
+
+	-- Row 3: Target Bait Dropdown + Sync Bag Button
 	local BaitDropdownWrap = Instance.new("Frame", SpotBaitBody)
-	BaitDropdownWrap.LayoutOrder = 2
+	BaitDropdownWrap.LayoutOrder = 3
 	BaitDropdownWrap.Size = UDim2.new(1, 0, 0, 36)
 	BaitDropdownWrap.AutomaticSize = Enum.AutomaticSize.Y
 	BaitDropdownWrap.BackgroundColor3 = C.Input
@@ -1701,19 +2142,19 @@ function Module.Mount(container, Theme, rootGui)
 
 	local baitTitleLbl = Instance.new("TextLabel", BaitHeaderBtn)
 	baitTitleLbl.Position = UDim2.fromOffset(12, 0)
-	baitTitleLbl.Size = UDim2.new(0.42, 0, 1, 0)
+	baitTitleLbl.Size = UDim2.new(0.38, 0, 1, 0)
 	baitTitleLbl.BackgroundTransparency = 1
-	baitTitleLbl.Text = "Active Bait (Synced)"
+	baitTitleLbl.Text = "Target Bait"
 	baitTitleLbl.TextColor3 = C.Text
 	baitTitleLbl.Font = Enum.Font.GothamBold
 	baitTitleLbl.TextSize = 11
 	baitTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
 
 	local baitSelectedLbl = Instance.new("TextLabel", BaitHeaderBtn)
-	baitSelectedLbl.Position = UDim2.new(0.42, 0, 0, 0)
-	baitSelectedLbl.Size = UDim2.new(0.58, -8, 1, 0)
+	baitSelectedLbl.Position = UDim2.new(0.38, 0, 0, 0)
+	baitSelectedLbl.Size = UDim2.new(0.62, -8, 1, 0)
 	baitSelectedLbl.BackgroundTransparency = 1
-	baitSelectedLbl.Text = "Auto (Best Stock)  v"
+	baitSelectedLbl.Text = "Auto (Highest Stock)  v"
 	baitSelectedLbl.TextColor3 = C.Accent
 	baitSelectedLbl.Font = Enum.Font.GothamBold
 	baitSelectedLbl.TextSize = 11
@@ -1749,22 +2190,42 @@ function Module.Mount(container, Theme, rootGui)
 	baitListLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
 	local baitDropdownOpen = false
-	RefreshBaitDropdownUI = function()
-		for _, ch in ipairs(BaitOptionsList:GetChildren()) do
-			if ch:IsA("TextButton") or ch:IsA("TextLabel") then
-				ch:Destroy()
-			end
+	RefreshBaitUI = function(rebuildDropdown)
+		-- 1. Update Dedicated Active Bait Card from actual game state
+		if ActiveBaitState.IsEquipped and (ActiveBaitState.Count or 0) > 0 then
+			abStatusPill.Text = "EQUIPPED"
+			abStatusPill.TextColor3 = C.Success
+			activeBaitStroke.Color = Color3.fromRGB(46, 120, 74)
+			abNameLbl.Text = string.format("%s  ·  Stock: %d (%s)", ActiveBaitState.Name, ActiveBaitState.Count, ActiveBaitState.Source)
+			abNameLbl.TextColor3 = C.Text
+		elseif ActiveBaitState.IsEquipped and (ActiveBaitState.Count or 0) <= 0 then
+			abStatusPill.Text = "DEPLETED"
+			abStatusPill.TextColor3 = C.Danger
+			activeBaitStroke.Color = C.Danger
+			abNameLbl.Text = string.format("%s  ·  0 Remaining", ActiveBaitState.Name)
+			abNameLbl.TextColor3 = C.Warning
+		else
+			abStatusPill.Text = ActiveBaitState.StatusTag or "UNEQUIPPED"
+			abStatusPill.TextColor3 = C.Warning
+			activeBaitStroke.Color = C.Border
+			abNameLbl.Text = "None (No Bait Equipped)"
+			abNameLbl.TextColor3 = C.SubText
 		end
 
+		-- 2. Update Dropdown Header Label
 		local items = BaitInventory.Items
-		local activeDisplay = "Auto (Best Stock)"
-
+		local activeDisplay = "Auto (Highest Stock)"
 		if Config.SelectedBaitKey ~= "AUTO" then
+			local foundTarget = false
 			for _, it in ipairs(items) do
 				if it.key == Config.SelectedBaitKey then
-					activeDisplay = string.format("%s (x%d)", it.name, it.count or 1)
+					activeDisplay = string.format("%s (x%d)", it.name, it.count or 0)
+					foundTarget = true
 					break
 				end
+			end
+			if not foundTarget then
+				activeDisplay = "Selected Bait Unavailable"
 			end
 		elseif #items > 0 then
 			local top = items[1]
@@ -1773,12 +2234,21 @@ function Module.Mount(container, Theme, rootGui)
 					top = it
 				end
 			end
-			activeDisplay = string.format("Auto: %s (x%d)", top.name, top.count or 1)
+			activeDisplay = string.format("Auto: %s (x%d)", top.name, top.count or 0)
 		end
-
 		baitSelectedLbl.Text = activeDisplay .. (baitDropdownOpen and "  ^" or "  v")
 
-		local function AddDropdownRow(orderIdx, key, labelText, isSelected)
+		if not rebuildDropdown and not baitDropdownOpen then
+			return
+		end
+
+		for _, ch in ipairs(BaitOptionsList:GetChildren()) do
+			if ch:IsA("TextButton") or ch:IsA("TextLabel") then
+				ch:Destroy()
+			end
+		end
+
+		local function AddDropdownRow(orderIdx, key, labelText, isSelected, baitRef)
 			local optBtn = Instance.new("TextButton", BaitOptionsList)
 			optBtn.LayoutOrder = orderIdx
 			optBtn.Size = UDim2.new(1, 0, 0, 26)
@@ -1795,15 +2265,32 @@ function Module.Mount(container, Theme, rootGui)
 				Config.SelectedBaitKey = key
 				baitDropdownOpen = false
 				BaitOptionsList.Visible = false
-				RefreshBaitDropdownUI()
-				EquipSelectedBaitIfNeeded()
+				if baitRef and Config.AutoEquipBait then
+					task.spawn(function()
+						local okEq, errEq = PerformRealBaitEquip(baitRef)
+						if okEq and Log then
+							Log(string.format("Equipped bait: %s (x%d).", baitRef.name, baitRef.count or 0))
+						elseif not okEq and Log then
+							Log(string.format("Failed to equip %s: %s", baitRef.name, tostring(errEq)), true)
+						end
+						RefreshBaitUI(false)
+					end)
+				elseif key == "AUTO" and Config.AutoEquipBait then
+					task.spawn(function()
+						EnsureBaitReadyForCast()
+						RefreshBaitUI(false)
+					end)
+				else
+					RefreshBaitUI(false)
+				end
 			end))
 		end
 
-		AddDropdownRow(1, "AUTO", "Auto Select (Stok Bait Terbanyak)", Config.SelectedBaitKey == "AUTO")
+		AddDropdownRow(1, "AUTO", "Auto Select (Highest Available Stock)", Config.SelectedBaitKey == "AUTO", nil)
 		for idx, it in ipairs(items) do
-			local txt = string.format("%s  ·  Stok: %d (%s)", it.name, it.count or 1, it.source)
-			AddDropdownRow(idx + 1, it.key, txt, Config.SelectedBaitKey == it.key)
+			local eqMark = (ActiveBaitState.Key == it.key and ActiveBaitState.IsEquipped) and " [EQUIPPED]" or ""
+			local txt = string.format("%s  ·  Stock: %d (%s)%s", it.name, it.count or 0, it.source, eqMark)
+			AddDropdownRow(idx + 1, it.key, txt, Config.SelectedBaitKey == it.key, it)
 		end
 
 		if #items == 0 then
@@ -1811,7 +2298,7 @@ function Module.Mount(container, Theme, rootGui)
 			emptyLbl.LayoutOrder = 2
 			emptyLbl.Size = UDim2.new(1, 0, 0, 24)
 			emptyLbl.BackgroundTransparency = 1
-			emptyLbl.Text = "  Buka Backpack (≡) atau taruh Bait di Hotbar lalu klik Sync Bag"
+			emptyLbl.Text = "  No bait detected — open Backpack or place bait in Hotbar, then click Sync Bag"
 			emptyLbl.TextColor3 = C.SubText
 			emptyLbl.Font = Enum.Font.Gotham
 			emptyLbl.TextSize = 10
@@ -1825,32 +2312,74 @@ function Module.Mount(container, Theme, rootGui)
 		if baitDropdownOpen then
 			SyncBaitInventory(true)
 		end
-		RefreshBaitDropdownUI()
+		RefreshBaitUI(true)
 	end))
 
+	-- Row 4 & 5: Interactive Bait Toggles (ON/OFF)
 	CreateInteractiveToggle(
 		SpotBaitBody,
-		3,
-		"Auto Equip & Switch Bait",
-		"Otomatis memilih bait dari Hotbar/Backpack dan mengganti jika habis",
+		4,
+		"Auto Equip Bait",
+		"Automatically equip selected target bait before casting",
 		Config.AutoEquipBait,
 		function(v)
 			Config.AutoEquipBait = v
 			if v then
-				EquipSelectedBaitIfNeeded()
+				EnsureBaitReadyForCast()
+				RefreshBaitUI(false)
 			end
 		end
 	)
 
-	-- ------------------------------------------------------------------------
-	-- SUBJUDUL 3: CALIBRATION & TIMING SLIDERS (GESER PRESISI)
-	-- ------------------------------------------------------------------------
-	local CalibBody = CreateCardSection(Host, 3, "3. Calibration & Timing Sliders")
+	CreateInteractiveToggle(
+		SpotBaitBody,
+		5,
+		"Auto Switch Bait",
+		"Automatically switch to next available bait when depleted",
+		Config.AutoSwitchBait,
+		function(v)
+			Config.AutoSwitchBait = v
+			if v then
+				EnsureBaitReadyForCast()
+				RefreshBaitUI(false)
+			end
+		end
+	)
+
+	-- ========================================================================
+	-- 9. SECTION 3: CAST & MINIGAME CALIBRATION (TOGGLES & DRAGGABLE SLIDERS)
+	-- ========================================================================
+	local CalibBody = CreateCardSection(Host, 3, "3. Cast & Minigame Calibration")
+
+	CreateInteractiveToggle(
+		CalibBody,
+		1,
+		"Perfect Cast",
+		"ON: Auto-release in green zone · OFF: Standard normal cast",
+		Config.PerfectCastEnabled,
+		function(v)
+			Config.PerfectCastEnabled = v
+			if Log then
+				Log(v and "Cast Mode set to Perfect Cast (ON)." or "Cast Mode set to Normal Cast (OFF).")
+			end
+		end
+	)
+
+	CreateInteractiveToggle(
+		CalibBody,
+		2,
+		"Auto Face Water Spot",
+		"Rotate character toward locked water spot before casting",
+		Config.AutoFaceSpot,
+		function(v)
+			Config.AutoFaceSpot = v
+		end
+	)
 
 	CreateInteractiveSlider(
 		CalibBody,
-		1,
-		"Cast Hold Duration",
+		3,
+		"Perfect Cast Hold Fallback",
 		300,
 		2500,
 		25,
@@ -1863,8 +2392,22 @@ function Module.Mount(container, Theme, rootGui)
 
 	CreateInteractiveSlider(
 		CalibBody,
-		2,
-		"Perfect Cast Green Zone",
+		4,
+		"Normal Cast Hold Duration",
+		150,
+		1200,
+		25,
+		Config.NormalCastHoldMs,
+		" ms",
+		function(val)
+			Config.NormalCastHoldMs = val
+		end
+	)
+
+	CreateInteractiveSlider(
+		CalibBody,
+		5,
+		"Perfect Green Zone Target",
 		70,
 		98,
 		1,
@@ -1878,7 +2421,7 @@ function Module.Mount(container, Theme, rootGui)
 
 	CreateInteractiveSlider(
 		CalibBody,
-		3,
+		6,
 		"Mini Bar Lead Prediction",
 		10,
 		200,
@@ -1892,8 +2435,8 @@ function Module.Mount(container, Theme, rootGui)
 
 	CreateInteractiveSlider(
 		CalibBody,
-		4,
-		"Post-Catch Cooldown",
+		7,
+		"Post-Catch Delay",
 		200,
 		2500,
 		50,
@@ -1904,31 +2447,9 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	)
 
-	CreateInteractiveToggle(
-		CalibBody,
-		5,
-		"Auto Perfect Cast (Green Zone)",
-		"Melepas kail tepat saat meteran daya menyentuh zona hijau",
-		Config.PerfectCastEnabled,
-		function(v)
-			Config.PerfectCastEnabled = v
-		end
-	)
-
-	CreateInteractiveToggle(
-		CalibBody,
-		6,
-		"Auto Face Target Spot",
-		"Mengarahkan karakter menghadap kolam air sebelum melempar",
-		Config.AutoFaceSpot,
-		function(v)
-			Config.AutoFaceSpot = v
-		end
-	)
-
-	-- ------------------------------------------------------------------------
-	-- SUBJUDUL 4: LIVE TRACK & CONSOLE (SATU PANEL AKTIF TUNGGAL)
-	-- ------------------------------------------------------------------------
+	-- ========================================================================
+	-- 10. SECTION 4: LIVE TRACK & CONSOLE (SINGLE ACTIVE PANEL)
+	-- ========================================================================
 	local ConsoleBody = CreateCardSection(Host, 4, "4. Live Track & Console")
 
 	local DiagGrid = Instance.new("Frame", ConsoleBody)
@@ -1967,7 +2488,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	local ValSpot = MakeDiagCell(1, 1, "1. Spot Aim")
-	local ValCast = MakeDiagCell(2, 1, "2. Power")
+	local ValCast = MakeDiagCell(2, 1, "2. Cast Mode")
 	local ValBite = MakeDiagCell(1, 2, "3. Reel/Bite")
 	local ValMini = MakeDiagCell(2, 2, "4. Mini Bar")
 
@@ -1982,21 +2503,21 @@ function Module.Mount(container, Theme, rootGui)
 	ConsoleLbl.Size = UDim2.new(1, -16, 1, 0)
 	ConsoleLbl.Position = UDim2.fromOffset(10, 0)
 	ConsoleLbl.BackgroundTransparency = 1
-	ConsoleLbl.Text = "[READY] Klik 'Set Spot' lalu pilih kolam air di layar."
+	ConsoleLbl.Text = "[READY] Click 'Set Spot' and select the water area on screen."
 	ConsoleLbl.TextColor3 = C.SubText
 	ConsoleLbl.Font = Enum.Font.Code
 	ConsoleLbl.TextSize = 10
 	ConsoleLbl.TextTruncate = Enum.TextTruncate.AtEnd
 	ConsoleLbl.TextXAlignment = Enum.TextXAlignment.Left
 
-	local function Log(msg, isErr)
-		local formatted = (isErr and "[WARN] " or "[LIVE] ") .. tostring(msg)
+	Log = function(msg, isWarn)
+		local formatted = (isWarn and "[WARN] " or "[LIVE] ") .. tostring(msg)
 		if Runtime.LastConsoleMsg == formatted then
 			return
 		end
 		Runtime.LastConsoleMsg = formatted
 		ConsoleLbl.Text = formatted
-		ConsoleLbl.TextColor3 = isErr and C.Warning or C.SubText
+		ConsoleLbl.TextColor3 = isWarn and C.Warning or C.SubText
 	end
 
 	local function SetActiveStep(stepNum, headline, badgeText, badgeColor)
@@ -2048,49 +2569,62 @@ function Module.Mount(container, Theme, rootGui)
 		end
 	end
 
-	-- Sinkronisasi awal Bait Inventory
+	-- Initial Bait Inventory Sync & Targeted Event Hooks
 	SyncBaitInventory(true)
-	RefreshBaitDropdownUI()
+	RefreshBaitUI(true)
 
 	table.insert(Conns, SyncNowBtn.MouseButton1Click:Connect(function()
 		local items = SyncBaitInventory(true)
-		RefreshBaitDropdownUI()
-		Log(string.format("Inventory disinkronkan: %d bait terdeteksi.", #items))
+		RefreshBaitUI(true)
+		Log(string.format("Inventory synced: %d bait slot(s) found.", #items))
 	end))
 
-	-- Listener otomatis saat user membuka Backpack di Own A World
-	do
-		local pg = GetPlayerGui()
-		if pg then
-			local lastAutoSync = 0
-			table.insert(Conns, pg.DescendantAdded:Connect(function(desc)
-				if IsOurHubUI(desc) then
-					return
-				end
-				local now = os.clock()
-				if (now - lastAutoSync) > 1.5 and (desc:IsA("GuiButton") or desc:IsA("TextLabel")) then
-					lastAutoSync = now
-					task.delay(0.25, function()
-						if container and container.Parent then
-							SyncBaitInventory(true)
-							RefreshBaitDropdownUI()
-						end
-					end)
-				end
+	if LocalPlayer then
+		local bp = LocalPlayer:FindFirstChild("Backpack")
+		if bp then
+			table.insert(Conns, bp.ChildAdded:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
+			end))
+			table.insert(Conns, bp.ChildRemoved:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
+			end))
+		end
+		table.insert(Conns, LocalPlayer.CharacterAdded:Connect(function(newChar)
+			UICache.PowerMeter = nil
+			UICache.PowerFill = nil
+			table.insert(Conns, newChar.ChildAdded:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
+			end))
+			table.insert(Conns, newChar.ChildRemoved:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
+			end))
+		end))
+		if LocalPlayer.Character then
+			table.insert(Conns, LocalPlayer.Character.ChildAdded:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
+			end))
+			table.insert(Conns, LocalPlayer.Character.ChildRemoved:Connect(function()
+				SyncBaitInventory(true)
+				ScheduleBaitRefresh()
 			end))
 		end
 	end
 
 	-- ========================================================================
-	-- 7. PIXEL-ACCURATE SPOT CAST PICKER
+	-- 11. PIXEL-ACCURATE SPOT CAST PICKER
 	-- ========================================================================
 	local function BeginSpotPicker()
 		if Runtime.PickingSpot then
 			return
 		end
 		Runtime.PickingSpot = true
-		SetActiveStep(1, "Klik / Tap Titik Air di Layar...", "SET SPOT", C.Accent)
-		Log("Klik kolam air di layar (tekan ESC untuk batal)...")
+		SetActiveStep(1, "Click / Tap Water Area on Screen...", "SET SPOT", C.Accent)
+		Log("Click the water spot on screen (ESC or Right-Click to cancel)...")
 
 		if PickerBanner then
 			PickerBanner.Visible = true
@@ -2114,8 +2648,8 @@ function Module.Mount(container, Theme, rootGui)
 			end
 			SetHubVisible(true)
 			if cancelled then
-				SetActiveStep(0, "Pemilihan Spot Dibatalkan", "OFFLINE", C.SubText)
-				Log("Pemilihan Spot Cast dibatalkan.", true)
+				SetActiveStep(0, "Spot Selection Cancelled", "OFFLINE", C.SubText)
+				Log("Water spot selection cancelled.", true)
 			end
 		end
 
@@ -2157,15 +2691,15 @@ function Module.Mount(container, Theme, rootGui)
 			Config.HasSpot = true
 
 			local sx, sy = GetSpotPixel()
-			SpotCoordLbl.Text = string.format("Spot Air: X=%d, Y=%d (Terkunci)", sx, sy)
+			SpotCoordLbl.Text = string.format("Water Spot: X=%d, Y=%d (Locked)", sx, sy)
 			SpotCoordLbl.TextColor3 = C.Success
-			Runtime.DiagSpot = string.format("X:%d Y:%d (OK)", sx, sy)
+			Runtime.DiagSpot = string.format("X:%d Y:%d", sx, sy)
 			FlushDiagUI(true)
 			UpdateReticleVisual()
 
 			FinishPicker(false)
-			SetActiveStep(0, "Spot Siap · Aktifkan Toggle Auto Fishing", "READY", C.Success)
-			Log(string.format("Spot Cast dikunci presisi pada (%d, %d).", sx, sy))
+			SetActiveStep(0, "Spot Ready · Turn ON Auto Fishing", "READY", C.Success)
+			Log(string.format("Water spot locked at (%d, %d).", sx, sy))
 		end)
 		table.insert(Conns, pickConn)
 
@@ -2177,7 +2711,7 @@ function Module.Mount(container, Theme, rootGui)
 	end
 
 	-- ========================================================================
-	-- 8. CORE 4-STEP FISHING LOOP (SINGLE-SESSION ZERO-LAG ENGINE)
+	-- 12. CORE 4-STEP FISHING LOOP (SEPARATE PERFECT / NORMAL CAST PIPELINES)
 	-- ========================================================================
 	local function WaitInterruptible(sec, sid)
 		local deadline = os.clock() + sec
@@ -2185,16 +2719,177 @@ function Module.Mount(container, Theme, rootGui)
 			if not Runtime.Running or Runtime.SessionId ~= sid then
 				return false
 			end
+			Runtime.LastHeartbeatAt = os.clock()
 			task.wait(0.05)
 		end
 		return true
 	end
 
+	-- Independent Normal Cast pipeline (no Perfect Cast meter polling)
+	local function ExecuteNormalCast(sid, sx, sy, castBtn)
+		SetActiveStep(2, "Step 2 · Executing Normal Cast", "STEP 2/4", C.Accent)
+		local holdOpts = {
+			x = sx,
+			y = sy,
+			activateTool = true,
+			fingerId = 3,
+		}
+		if ExecutorCaps.Platform == "Mobile" and castBtn then
+			local inset = GetGuiInset()
+			holdOpts.x = castBtn.AbsolutePosition.X + castBtn.AbsoluteSize.X * 0.5 + inset.X
+			holdOpts.y = castBtn.AbsolutePosition.Y + castBtn.AbsoluteSize.Y * 0.5 + inset.Y
+			holdOpts.targetBtn = castBtn
+		end
+
+		Input.Hold("cast", holdOpts)
+		local holdSec = math.clamp(Config.NormalCastHoldMs / 1000, 0.12, 1.5)
+		local t0 = os.clock()
+
+		while (os.clock() - t0) < holdSec do
+			if not Runtime.Running or Runtime.SessionId ~= sid then
+				Input.ReleaseAll()
+				return false, false
+			end
+			local elapsed = os.clock() - t0
+			Runtime.LastHeartbeatAt = os.clock()
+			if (os.clock() - Runtime.LastUiFlushT) >= 0.12 then
+				ProgFill.Size = UDim2.new(math.clamp(elapsed / holdSec, 0, 1), 0, 1, 0)
+				Runtime.DiagCast = string.format("Normal %dms", Config.NormalCastHoldMs)
+				FlushDiagUI(true)
+			end
+			task.wait(0.03)
+		end
+
+		Runtime.CurrentState = States.RELEASE_CAST
+		Input.Release("cast")
+		ProgFill.Size = UDim2.new(0, 0, 1, 0)
+
+		local confirmDeadline = os.clock() + 1.1
+		while os.clock() < confirmDeadline do
+			if not Runtime.Running or Runtime.SessionId ~= sid then
+				return false, false
+			end
+			Runtime.LastHeartbeatAt = os.clock()
+			local _, rBanner = ScanHUD()
+			local mNow = ScanMinigameFast()
+			if rBanner or mNow then
+				return true, false
+			end
+			task.wait(0.10)
+		end
+
+		return false, false
+	end
+
+	-- Dedicated Perfect Cast pipeline with graceful miss handling
+	local function ExecutePerfectCast(sid, sx, sy, castBtn)
+		SetActiveStep(2, "Step 2 · Charging Perfect Cast", "STEP 2/4", C.Warning)
+		local holdOpts = {
+			x = sx,
+			y = sy,
+			activateTool = true,
+			fingerId = 3,
+		}
+		if ExecutorCaps.Platform == "Mobile" and castBtn then
+			local inset = GetGuiInset()
+			holdOpts.x = castBtn.AbsolutePosition.X + castBtn.AbsoluteSize.X * 0.5 + inset.X
+			holdOpts.y = castBtn.AbsolutePosition.Y + castBtn.AbsoluteSize.Y * 0.5 + inset.Y
+			holdOpts.targetBtn = castBtn
+		end
+
+		Input.Hold("cast", holdOpts)
+
+		local t0 = os.clock()
+		local prevRatio, prevT, peakRatio = 0, t0, 0
+		local meterChecked = false
+		local hasPowerBar = false
+		local fallbackSec = math.clamp(Config.HoldCastMs / 1000, 0.25, 3.0)
+
+		while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
+			if not Runtime.Running or Runtime.SessionId ~= sid then
+				Input.ReleaseAll()
+				return false, false
+			end
+
+			local now = os.clock()
+			Runtime.LastHeartbeatAt = now
+
+			if not meterChecked and (now - t0) >= 0.08 then
+				meterChecked = true
+				hasPowerBar = ReadPowerBarO1()
+			end
+
+			if hasPowerBar then
+				local found, ratio, greenZone = ReadPowerBarO1()
+				if found then
+					local targetZone = math.clamp(Config.PerfectTargetPct / 100, greenZone - 0.04, 0.96)
+					if (now - Runtime.LastUiFlushT) >= 0.12 then
+						ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
+						Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
+						FlushDiagUI(true)
+					end
+
+					local dt = math.max(now - prevT, 0.001)
+					local vel = (ratio - prevRatio) / dt
+					if ratio > peakRatio then
+						peakRatio = ratio
+					end
+
+					local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
+					if (vel > 0.02 and pred >= targetZone) or ratio >= 0.94 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
+						break
+					end
+					prevRatio, prevT = ratio, now
+				end
+			else
+				local elapsed = now - t0
+				if (now - Runtime.LastUiFlushT) >= 0.12 then
+					ProgFill.Size = UDim2.new(math.clamp(elapsed / fallbackSec, 0, 1), 0, 1, 0)
+					Runtime.DiagCast = string.format("Hold %d/%dms", math.floor(elapsed * 1000), Config.HoldCastMs)
+					FlushDiagUI(true)
+				end
+				if elapsed >= fallbackSec then
+					break
+				end
+			end
+			task.wait(0.03)
+		end
+
+		Runtime.CurrentState = States.RELEASE_CAST
+		Input.Release("cast")
+		ProgFill.Size = UDim2.new(0, 0, 1, 0)
+
+		local confirmDeadline = os.clock() + 1.1
+		local castLanded = false
+		local isPerfect = false
+
+		while os.clock() < confirmDeadline do
+			if not Runtime.Running or Runtime.SessionId ~= sid then
+				return false, false
+			end
+			Runtime.LastHeartbeatAt = os.clock()
+			local _, rBanner = ScanHUD()
+			local mNow = ScanMinigameFast()
+			if not isPerfect then
+				isPerfect = CheckPerfectTextFast()
+			end
+			if rBanner or mNow then
+				castLanded = true
+				break
+			end
+			task.wait(0.10)
+		end
+
+		return castLanded, isPerfect
+	end
+
 	local function RunFishingLoop(sid)
 		while Runtime.Running and Runtime.SessionId == sid do
 			local ok, err = pcall(function()
+				Runtime.LastHeartbeatAt = os.clock()
+
 				if not Runtime.WindowFocused then
-					SetActiveStep(0, "Dijeda (Jendela Tidak Aktif)", "PAUSED", C.Warning)
+					SetActiveStep(0, "Paused (Game Window Unfocused)", "PAUSED", C.Warning)
 					WaitInterruptible(0.35, sid)
 					return
 				end
@@ -2207,146 +2902,61 @@ function Module.Mount(container, Theme, rootGui)
 				local _, reelAlready = ScanHUD()
 
 				if not miniAlready and not reelAlready then
-					-- STEP 1: EQUIP BAIT & SET SPOT CAST
+					-- STEP 1: SYNC BAIT & TARGET WATER SPOT
 					Runtime.CurrentState = States.SET_SPOT
 					Runtime.StateEnteredAt = os.clock()
-					SetActiveStep(1, "Step 1 · Sinkron Bait & Target Spot", "STEP 1/4", C.Accent)
+					SetActiveStep(1, "Step 1 · Syncing Bait & Aiming Spot", "STEP 1/4", C.Accent)
 
-					EquipSelectedBaitIfNeeded()
+					EnsureBaitReadyForCast()
 					FaceTowardSpot()
 					Input.TapSpot(sx, sy, nil)
 					if not WaitInterruptible(0.10, sid) then
 						return
 					end
 
-					-- STEP 2: CAST & HOLD SAMPAI PERFECT CAST
+					-- STEP 2: CAST (BRANCHED BY PERFECT CAST ON/OFF)
 					Runtime.CurrentState = States.CAST_HOLD
 					Runtime.StateEnteredAt = os.clock()
-					SetActiveStep(2, "Step 2 · Cast & Hold (Perfect Cast)", "STEP 2/4", C.Warning)
-
 					local castBtn = ScanHUD()
-					local holdOpts = {
-						x = sx,
-						y = sy,
-						activateTool = true,
-						fingerId = 3,
-					}
-					if ExecutorCaps.Platform == "Mobile" and castBtn then
-						local inset = GetGuiInset()
-						holdOpts.x = castBtn.AbsolutePosition.X + castBtn.AbsoluteSize.X * 0.5 + inset.X
-						holdOpts.y = castBtn.AbsolutePosition.Y + castBtn.AbsoluteSize.Y * 0.5 + inset.Y
-						holdOpts.targetBtn = castBtn
-					end
 
-					Input.Hold("cast", holdOpts)
-
-					local t0 = os.clock()
-					local prevRatio, prevT, peakRatio = 0, t0, 0
-					local meterChecked = false
-					local hasPowerBar = false
-					local targetSec = Config.PerfectCastEnabled and (Config.HoldCastMs / 1000) or 0.45
-
-					while (os.clock() - t0) < (Config.ChargeMaxMs / 1000) do
-						if not Runtime.Running or Runtime.SessionId ~= sid then
-							Input.ReleaseAll()
-							return
-						end
-
-						local now = os.clock()
-						if not meterChecked and (now - t0) >= 0.08 then
-							meterChecked = true
-							hasPowerBar = ReadPowerBarO1()
-						end
-
-						if hasPowerBar then
-							local found, ratio, greenZone = ReadPowerBarO1()
-							if found then
-								local targetZone = math.clamp(Config.PerfectTargetPct / 100, greenZone - 0.04, 0.96)
-								if (now - Runtime.LastUiFlushT) >= 0.14 then
-									ProgFill.Size = UDim2.new(math.clamp(ratio, 0, 1), 0, 1, 0)
-									Runtime.DiagCast = string.format("Meter %.0f%%", ratio * 100)
-									FlushDiagUI(true)
-								end
-
-								if not Config.PerfectCastEnabled and ratio >= 0.45 then
-									break
-								end
-
-								local dt = math.max(now - prevT, 0.001)
-								local vel = (ratio - prevRatio) / dt
-								if ratio > peakRatio then
-									peakRatio = ratio
-								end
-
-								local pred = ratio + (vel * (Config.LatencyLeadMs / 1000))
-								if (vel > 0.02 and pred >= targetZone) or ratio >= 0.94 or (peakRatio >= 0.85 and ratio < peakRatio - 0.02) then
-									break
-								end
-								prevRatio, prevT = ratio, now
-							end
-						else
-							local elapsed = now - t0
-							if (now - Runtime.LastUiFlushT) >= 0.14 then
-								ProgFill.Size = UDim2.new(math.clamp(elapsed / targetSec, 0, 1), 0, 1, 0)
-								Runtime.DiagCast = string.format("Hold %d/%dms", math.floor(elapsed * 1000), Config.HoldCastMs)
-								FlushDiagUI(true)
-							end
-							if elapsed >= targetSec then
-								break
-							end
-						end
-						task.wait(0.03)
-					end
-
-					Runtime.CurrentState = States.RELEASE_CAST
-					Input.Release("cast")
-					ProgFill.Size = UDim2.new(0, 0, 1, 0)
-
-					local confirmDeadline = os.clock() + 1.1
-					local castOk = false
-					local isPerfect = false
-
-					while os.clock() < confirmDeadline do
-						if not Runtime.Running or Runtime.SessionId ~= sid then
-							return
-						end
-						local _, rBanner = ScanHUD()
-						local mNow = ScanMinigameFast()
-						if not isPerfect then
-							isPerfect = CheckPerfectTextFast()
-						end
-						if rBanner or mNow then
-							castOk = true
-							break
-						end
-						task.wait(0.10)
+					local castOk, isPerfect = false, false
+					if Config.PerfectCastEnabled then
+						castOk, isPerfect = ExecutePerfectCast(sid, sx, sy, castBtn)
+					else
+						castOk, isPerfect = ExecuteNormalCast(sid, sx, sy, castBtn)
 					end
 
 					if not castOk then
-						Runtime.DiagCast = "Ulang Cast"
+						Runtime.DiagCast = "Retry Cast"
 						FlushDiagUI(true)
-						Log("Umpan belum masuk air. Pastikan Spot Cast di atas air!", true)
+						Log("Bobber did not land in water — retrying cast...", true)
 						WaitInterruptible(0.55, sid)
 						return
 					end
 
 					Stats.TotalCasts = Stats.TotalCasts + 1
-					if isPerfect then
-						Stats.PerfectCount = Stats.PerfectCount + 1
-						Runtime.DiagCast = "PERFECT CAST!"
-						Log("PERFECT CAST berhasil!")
+					if Config.PerfectCastEnabled then
+						if isPerfect then
+							Stats.PerfectCount = Stats.PerfectCount + 1
+							Runtime.DiagCast = "PERFECT!"
+							Log("Perfect Cast achieved!")
+						else
+							Runtime.DiagCast = "Normal (Missed)"
+							Log("Perfect Cast missed (Normal cast landed) — waiting for bite...")
+						end
 					else
-						Runtime.DiagCast = "Cast Masuk Air"
+						Runtime.DiagCast = "Normal Cast"
+						Log("Normal Cast landed in water.")
 					end
 					FlushDiagUI(true)
 				end
 
-				-- STEP 3: REEL IN (EVENT-DRIVEN LISTENER)
+				-- STEP 3: REEL IN (EVENT-DRIVEN BITE DETECTION)
 				if not ScanMinigameFast() then
 					Runtime.CurrentState = States.WAITING_FOR_BITE
 					Runtime.StateEnteredAt = os.clock()
-					SetActiveStep(3, "Step 3 · Reel In (Menunggu Bite)", "STEP 3/4", C.Accent)
-					Runtime.DiagBite = "Menunggu..."
+					SetActiveStep(3, "Step 3 · Waiting for Bite (Reel In)", "STEP 3/4", C.Accent)
+					Runtime.DiagBite = "Waiting..."
 					FlushDiagUI(true)
 
 					local biteFlag = false
@@ -2381,6 +2991,7 @@ function Module.Mount(container, Theme, rootGui)
 							CleanupBite()
 							return
 						end
+						Runtime.LastHeartbeatAt = os.clock()
 
 						if biteFlag or ScanMinigameFast() then
 							gotBite = true
@@ -2391,9 +3002,9 @@ function Module.Mount(container, Theme, rootGui)
 							local _, rBanner = ScanHUD()
 							if not rBanner then
 								CleanupBite()
-								Runtime.DiagBite = "Terlepas"
+								Runtime.DiagBite = "Lost"
 								FlushDiagUI(true)
-								Log("Spanduk 'Reel In...' hilang, mengulang lemparan...", true)
+								Log("Reel In banner disappeared — recasting...", true)
 								return
 							end
 						end
@@ -2406,7 +3017,7 @@ function Module.Mount(container, Theme, rootGui)
 					if not gotBite then
 						Runtime.DiagBite = "Timeout"
 						FlushDiagUI(true)
-						Log("Ikan belum memakan umpan, melempar ulang...", true)
+						Log("Bite timed out — recasting...", true)
 						return
 					end
 
@@ -2417,8 +3028,8 @@ function Module.Mount(container, Theme, rootGui)
 				-- STEP 4: MINI BAR TRACKING
 				Runtime.CurrentState = States.MINIGAME_ACTIVE
 				Runtime.StateEnteredAt = os.clock()
-				SetActiveStep(4, "Step 4 · Mini Bar (Melacak Garis |)", "STEP 4/4", C.Success)
-				Log("Minigame aktif! Bar melacak garis tegak '|'...")
+				SetActiveStep(4, "Step 4 · Tracking Minigame Bar", "STEP 4/4", C.Success)
+				Log("Minigame active — tracking target indicator...")
 
 				local miniT0 = os.clock()
 				local prevLine, prevBar, prevT = nil, nil, os.clock()
@@ -2433,6 +3044,7 @@ function Module.Mount(container, Theme, rootGui)
 
 					local active, lineNorm, barNorm, barWidthNorm, progNorm = ScanMinigameFast()
 					local now = os.clock()
+					Runtime.LastHeartbeatAt = now
 					if progNorm > lastProg then
 						lastProg = progNorm
 					end
@@ -2497,13 +3109,14 @@ function Module.Mount(container, Theme, rootGui)
 				ProgFill.Size = UDim2.new(1, 0, 1, 0)
 
 				Stats.TotalCatch = Stats.TotalCatch + 1
-				Runtime.DiagMini = "Selesai (#" .. tostring(Stats.TotalCatch) .. ")"
+				Runtime.DiagMini = "Caught (#" .. tostring(Stats.TotalCatch) .. ")"
 				FlushDiagUI(true)
-				Log("Ikan berhasil ditangkap! Total: " .. tostring(Stats.TotalCatch))
+				Log("Fish caught! Session total: " .. tostring(Stats.TotalCatch))
 
-				-- Refresh stok bait setelah menangkap ikan
+				-- Sync bait inventory after catch & switch if depleted
 				SyncBaitInventory(true)
-				RefreshBaitDropdownUI()
+				RefreshBaitUI(false)
+				EnsureBaitReadyForCast()
 
 				if not WaitInterruptible(Config.PostCatchDelayMs / 1000, sid) then
 					return
@@ -2517,7 +3130,7 @@ function Module.Mount(container, Theme, rootGui)
 
 			if not ok then
 				Input.ReleaseAll()
-				Log("Pemulihan siklus: " .. tostring(err), true)
+				Log("Cycle recovered from error: " .. tostring(err), true)
 				WaitInterruptible(0.8, sid)
 			end
 
@@ -2526,11 +3139,11 @@ function Module.Mount(container, Theme, rootGui)
 
 		Input.ReleaseAll()
 		Runtime.CurrentState = States.STOPPED
-		SetActiveStep(0, "Auto Fishing Berhenti", "OFFLINE", C.SubText)
+		SetActiveStep(0, "Auto Fishing Stopped", "OFFLINE", C.SubText)
 	end
 
 	-- ========================================================================
-	-- 9. LIFECYCLE, EVENT BINDINGS & WATCHDOG TUNGGAL
+	-- 13. LIFECYCLE CONTROLS, EVENT BINDINGS & WATCHDOG
 	-- ========================================================================
 	StopFishing = function()
 		Runtime.Running = false
@@ -2545,11 +3158,11 @@ function Module.Mount(container, Theme, rootGui)
 		end
 		Input.ReleaseAll()
 		ProgFill.Size = UDim2.new(0, 0, 1, 0)
-		SetActiveStep(0, "Auto Fishing Berhenti", "OFFLINE", C.SubText)
+		SetActiveStep(0, "Auto Fishing Stopped", "OFFLINE", C.SubText)
 		if MasterToggleCtrl then
 			MasterToggleCtrl:Set(false, true)
 		end
-		Log("Auto Fishing dimatikan.")
+		Log("Auto Fishing stopped.")
 	end
 
 	StartFishing = function()
@@ -2560,7 +3173,7 @@ function Module.Mount(container, Theme, rootGui)
 			if MasterToggleCtrl then
 				MasterToggleCtrl:Set(false, true)
 			end
-			Log("Set Spot Cast terlebih dahulu pada kolam air!", true)
+			Log("Please set a Water Spot before starting Auto Fishing!", true)
 			BeginSpotPicker()
 			return
 		end
@@ -2573,6 +3186,7 @@ function Module.Mount(container, Theme, rootGui)
 		Runtime.Running = true
 		Runtime.SessionId = Runtime.SessionId + 1
 		Runtime.StateEnteredAt = os.clock()
+		Runtime.LastHeartbeatAt = os.clock()
 		local sid = Runtime.SessionId
 
 		if not Stats.TimerActive then
@@ -2583,7 +3197,7 @@ function Module.Mount(container, Theme, rootGui)
 		if MasterToggleCtrl then
 			MasterToggleCtrl:Set(true, true)
 		end
-		Log("Auto Fishing v20.0 aktif.")
+		Log(string.format("Auto Fishing v21.0 started (Perfect Cast: %s).", Config.PerfectCastEnabled and "ON" or "OFF"))
 		Runtime.ActiveLoopThread = task.spawn(function()
 			RunFishingLoop(sid)
 		end)
@@ -2616,7 +3230,7 @@ function Module.Mount(container, Theme, rootGui)
 		Input.ReleaseAll()
 	end))
 
-	-- Timer & Single Watchdog (1x per detik, hemat CPU)
+	-- Lightweight 1Hz Metrics Timer & Stalled-Thread Watchdog
 	table.insert(Threads, task.spawn(function()
 		while container and container.Parent do
 			local el = Stats.AccumulatedSec + (Stats.TimerActive and (os.clock() - Stats.SessionStartT) or 0)
@@ -2630,8 +3244,8 @@ function Module.Mount(container, Theme, rootGui)
 
 			UpdateReticleVisual()
 
-			if Runtime.Running and (os.clock() - Runtime.StateEnteredAt) > 45 then
-				Log("Watchdog memulihkan siklus macet...", true)
+			if Runtime.Running and (os.clock() - Runtime.LastHeartbeatAt) > 15 then
+				Log("Watchdog detected stalled loop — recovering session...", true)
 				Input.ReleaseAll()
 				if Runtime.ActiveLoopThread then
 					pcall(task.cancel, Runtime.ActiveLoopThread)
@@ -2639,6 +3253,7 @@ function Module.Mount(container, Theme, rootGui)
 				end
 				Runtime.SessionId = Runtime.SessionId + 1
 				Runtime.StateEnteredAt = os.clock()
+				Runtime.LastHeartbeatAt = os.clock()
 				local newSid = Runtime.SessionId
 				Runtime.ActiveLoopThread = task.spawn(function()
 					RunFishingLoop(newSid)
