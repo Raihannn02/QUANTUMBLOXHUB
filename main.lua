@@ -25,8 +25,9 @@ if type(STATE) ~= "table" or not STATE.alive then
     local alive = true
     local conns = {}
     local cleanups = {}
+    local hooks = {}
 
-    STATE = {}
+    STATE = { _hooks = hooks }
     function STATE.alive()
         return alive
     end
@@ -39,15 +40,24 @@ if type(STATE) ~= "table" or not STATE.alive then
         table.insert(cleanups, fn)
     end
     function STATE.namecallHook(methodName, fn)
+        hooks[methodName] = fn
+        if STATE._hookInstalled then return end
+
         if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
             return
         end
+        
+        STATE._hookInstalled = true
         local old
         old = hookmetamethod(game, "__namecall", function(self, ...)
-            if alive and getnamecallmethod() == methodName then
-                local r = fn(self, methodName, ...)
-                if r ~= nil then
-                    return r
+            if alive then
+                local m = getnamecallmethod()
+                local h = hooks[m]
+                if h then
+                    local r = h(self, m, ...)
+                    if r ~= nil then
+                        return r
+                    end
                 end
             end
             return old(self, ...)
@@ -75,7 +85,7 @@ STATE.data = STATE.data or {
 
 local cfg = STATE.cfg or {}
 STATE.cfg = cfg
-cfg.autoFishing = cfg.autoFishing or false
+cfg.autoFishing = cfg.autoFishing or true
 cfg.autoCast = (cfg.autoCast == nil) and true or cfg.autoCast
 cfg.perfectCast = (cfg.perfectCast == nil) and true or cfg.perfectCast
 cfg.autoReel = (cfg.autoReel == nil) and true or cfg.autoReel
@@ -363,17 +373,24 @@ local function getClientRefs()
     if type(filtergc) ~= "function" then
         return clientRefs
     end
-    if not clientRefs.avatar or clientRefs.avatar.x == nil then
-        clientRefs.avatar = filtergc("table", { Keys = { "x", "y", "facing", "vx", "vy" } }, true)
+    if not clientRefs.view or type(clientRefs.view.worldToScreen) ~= "function" then
+        clientRefs.view = filtergc("table", { Keys = { "worldToScreen", "punch", "bubble" } }, true)
     end
     if not clientRefs.state or clientRefs.state.world == nil then
-        clientRefs.state = filtergc("table", { Keys = { "world", "uid", "inv" } }, true)
+        local st = filtergc("table", { Keys = { "world", "uid", "inv" } }, true)
+        if st and st.uid == LocalPlayer.UserId then
+            clientRefs.state = st
+        end
     end
     if not clientRefs.net or type(clientRefs.net.castNearby) ~= "function" then
         clientRefs.net = filtergc("table", { Keys = { "castNearby", "send" } }, true)
     end
-    if not clientRefs.view or type(clientRefs.view.worldToScreen) ~= "function" then
-        clientRefs.view = filtergc("table", { Keys = { "worldToScreen", "punch", "bubble" } }, true)
+    if clientRefs.view and type(clientRefs.view.avatar) == "function" then
+        local uid = (clientRefs.state and clientRefs.state.uid) or LocalPlayer.UserId
+        local av = clientRefs.view.avatar(uid)
+        if av and av.x ~= nil then
+            clientRefs.avatar = av
+        end
     end
     return clientRefs
 end
@@ -762,7 +779,7 @@ local savedShadows = nil
 local function setPotato(enabled)
     cfg.potato = enabled
     pcall(function()
-        local Settings = game:GetService("Settings")
+        local Settings = settings()
         if enabled then
             if savedQuality == nil then
                 savedQuality = Settings.RenderingQualityLevel
@@ -1146,6 +1163,10 @@ if netOk and net then
                     end
                     if STATE.fish.phase == "charge" and cfg.autoFishing and cfg.autoCast and STATE.alive() then
                         net:FireServer("fishReel", "cast")
+                        task.wait(0.2)
+                        if STATE.fish.phase == "charge" then
+                            STATE.fish.phase = "wait"
+                        end
                     end
                 end)
             elseif phase == "wait" and cfg.autoFishing then
@@ -1170,7 +1191,7 @@ task.spawn(function()
         if STATE.fish.active and STATE.fish.phaseChangedAt then
             local elapsed = os.clock() - STATE.fish.phaseChangedAt
             local netRef = getClientRefs().net
-            if elapsed > 30 or (elapsed > 2.5 and netRef and netRef.fishing == false) then
+            if elapsed > 30 or (elapsed > 4 and netRef and netRef.fishing == false) then
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
             end
@@ -1178,8 +1199,7 @@ task.spawn(function()
 
         if cfg.autoFishing and not STATE.fish.active and os.clock() >= nextCastAt then
             local targetTile = STATE.fish.spotTile or findNearestWaterTile() or STATE.fish.lastTile
-            if targetTile and netOk and net then
-                if STATE.fish.spotTile and STATE.fish.spotPos then
+            if targetTile and netOk and net then                if STATE.fish.spotTile and STATE.fish.spotPos then
                     local avatar = getClientRefs().avatar
                     if avatar then
                         local dx = avatar.x - STATE.fish.spotPos.x
