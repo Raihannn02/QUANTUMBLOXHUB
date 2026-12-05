@@ -1,1175 +1,1091 @@
 --[[
-	QUANTUMBLOXHUB v2.0 - Unified Professional Hub
-	Kompatibel dengan Executor (Android / PC) & LocalScript
-	RightShift / Floating Pill = Sembunyikan / Tampilkan Hub
+    QUANTUMBLOXHUB — Own A World
+    UI: WindUI | Toggle: RightShift
 ]]
 
 local Players = game:GetService("Players")
-local CoreGui = game:GetService("CoreGui")
-local UIS = game:GetService("UserInputService")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
-local MarketplaceService = game:GetService("MarketplaceService")
+local Lighting = game:GetService("Lighting")
+local Stats = game:GetService("Stats")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/"
+local LocalPlayer = Players.LocalPlayer
 
-local player = Players.LocalPlayer
+-- ============================================================
+-- State (kompatibel dengan live-reload maupun standalone loadstring)
+-- ============================================================
+local STATE = STATE
+if type(STATE) ~= "table" or not STATE.alive then
+    local genv = type(getgenv) == "function" and getgenv() or _G
+    if type(genv.__QBX_CLEANUP) == "function" then
+        pcall(genv.__QBX_CLEANUP)
+    end
 
--- Safe Parent & Single Instance Cleanup
-local okHui, hui = pcall(function()
-	return type(gethui) == "function" and gethui() or nil
-end)
-local GuiParent = (okHui and hui)
-	or (pcall(function()
-		local f = Instance.new("Folder", CoreGui)
-		f:Destroy()
-	end) and CoreGui)
-	or player:WaitForChild("PlayerGui")
+    local alive = true
+    local conns = {}
+    local cleanups = {}
 
-if GuiParent:FindFirstChild("QuantumBloxHub") then
-	GuiParent.QuantumBloxHub:Destroy()
+    STATE = {}
+    function STATE.alive()
+        return alive
+    end
+    function STATE.connect(signal, fn)
+        local c = signal:Connect(fn)
+        table.insert(conns, c)
+        return c
+    end
+    function STATE.onCleanup(fn)
+        table.insert(cleanups, fn)
+    end
+    function STATE.namecallHook(methodName, fn)
+        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+            return
+        end
+        local old
+        old = hookmetamethod(game, "__namecall", function(self, ...)
+            if alive and getnamecallmethod() == methodName then
+                local r = fn(self, methodName, ...)
+                if r ~= nil then
+                    return r
+                end
+            end
+            return old(self, ...)
+        end)
+    end
+
+    genv.__QBX_CLEANUP = function()
+        alive = false
+        for _, c in ipairs(conns) do
+            pcall(function() c:Disconnect() end)
+        end
+        for _, fn in ipairs(cleanups) do
+            pcall(fn)
+        end
+    end
 end
 
-local Conns = {}
-local ModuleCleanups = {}
-
-------------------------------------------------------------------
--- TEMA
-------------------------------------------------------------------
-local THEME = {
-	Bg = Color3.fromRGB(10, 14, 26),
-	Panel = Color3.fromRGB(18, 26, 45),
-	Card = Color3.fromRGB(22, 32, 56),
-	Input = Color3.fromRGB(14, 20, 36),
-	Stroke = Color3.fromRGB(42, 53, 80),
-	Text = Color3.fromRGB(230, 235, 245),
-	Muted = Color3.fromRGB(152, 163, 186),
-	Accent = Color3.fromRGB(122, 162, 247),
-	Active = Color3.fromRGB(34, 48, 79),
-
-	-- Alias kompatibilitas modul lama
-	Surface = Color3.fromRGB(18, 26, 45),
-	SurfaceHover = Color3.fromRGB(34, 48, 79),
-	Border = Color3.fromRGB(42, 53, 80),
-	AccentDark = Color3.fromRGB(24, 42, 76),
-	SubText = Color3.fromRGB(152, 163, 186),
-	Success = Color3.fromRGB(46, 160, 67),
-	Danger = Color3.fromRGB(218, 54, 51),
+STATE.data = STATE.data or {
+    gems = 0,
+    world = "Unknown",
+    fps = 0,
+    ping = "…",
+    players = 0,
 }
 
-local FONT = Enum.Font.GothamMedium
-local FONT_BOLD = Enum.Font.GothamBold
+local cfg = STATE.cfg or {}
+STATE.cfg = cfg
+cfg.autoFishing = cfg.autoFishing or false
+cfg.autoCast = cfg.autoCast or false
+cfg.perfectCast = (cfg.perfectCast == nil) and true or cfg.perfectCast
+cfg.autoReel = cfg.autoReel or false
+cfg.bait = cfg.bait or "Worm"
+cfg.castDelay = cfg.castDelay or 1.5
+cfg.hidePlayers = cfg.hidePlayers or false
+cfg.potato = cfg.potato or false
+cfg.boostFps = cfg.boostFps or false
 
-local function new(class, props, parent)
-	local o = Instance.new(class)
-	for k, v in pairs(props) do
-		o[k] = v
-	end
-	o.Parent = parent
-	return o
+-- notifikasi (didefinisikan awal karena bisa dipanggil callback saat load)
+STATE.notify = STATE.notify or function(title, content)
+    pcall(function()
+        if WindUIRef then
+            WindUIRef:Notify({
+                Title = title,
+                Content = content,
+                Duration = 2,
+            })
+        end
+    end)
 end
 
-local function round(o, r)
-	return new("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+-- ============================================================
+-- WindUI
+-- ============================================================
+local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+WindUIRef = WindUI
+
+-- bersihkan window lama kalau ada (anti dobel saat reload)
+if STATE.window and STATE.window.Destroy then
+    pcall(function() STATE.window:Destroy() end)
+    STATE.window = nil
 end
 
-local function outline(o, color, thickness)
-	return new("UIStroke", {
-		Color = color or THEME.Stroke,
-		Thickness = thickness or 1,
-		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-	}, o)
+local HUB_VERSION = "v1.3.0"
+local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
+
+local function loadHubLogo()
+    if type(getcustomasset) ~= "function" then
+        return "fish"
+    end
+    local filename = "qbx_logo.png"
+    if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" then
+        local ok, data = pcall(function()
+            return game:HttpGet(LOGO_URL)
+        end)
+        if ok and type(data) == "string" and #data > 100 then
+            pcall(writefile, filename, data)
+        end
+    end
+    if type(isfile) == "function" and isfile(filename) then
+        local ok, asset = pcall(getcustomasset, filename)
+        if ok and type(asset) == "string" and asset ~= "" then
+            return asset
+        end
+    end
+    return "fish"
 end
 
-local function label(parent, text, size, color, font)
-	return new("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = text,
-		TextSize = size,
-		TextColor3 = color or THEME.Text,
-		Font = font or FONT,
-		TextXAlignment = Enum.TextXAlignment.Left,
-	}, parent)
-end
+local Window = WindUI:CreateWindow({
+    Title = "QUANTUMBLOXHUB",
+    Icon = loadHubLogo(),
+    Author = "Own A World  •  " .. HUB_VERSION,
+    Folder = "QUANTUMBLOXHUB",
+    Size = UDim2.fromOffset(620, 480),
+    Theme = "Dark",
+    ToggleKey = Enum.KeyCode.RightShift,
+    Topbar = { Height = 52, ButtonsType = "Mac" },
+    User = { Enabled = true, Anonymous = false },
+})
+STATE.window = Window
 
-------------------------------------------------------------------
--- WINDOW & FLOATING PILL
-------------------------------------------------------------------
-local gui = new("ScreenGui", {
-	Name = "QuantumBloxHub",
-	ResetOnSpawn = false,
-	DisplayOrder = 999999,
-	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-	IgnoreGuiInset = true,
-}, GuiParent)
+-- ============================================================
+-- Tab 1: Dashboard
+-- ============================================================
+local TabDashboard = Window:Tab({
+    Title = "Dashboard",
+    Icon = "layout-dashboard",
+})
 
-local pillBtn = new("TextButton", {
-	Name = "FloatingPill",
-	Position = UDim2.new(0, 16, 0.22, 0),
-	Size = UDim2.fromOffset(124, 36),
-	BackgroundColor3 = THEME.Panel,
-	AutoButtonColor = false,
-	Text = "QBH  ·  Open",
-	TextColor3 = THEME.Accent,
-	Font = FONT_BOLD,
-	TextSize = 12,
-	Visible = false,
-	Active = true,
-}, gui)
-round(pillBtn, 18)
-outline(pillBtn, THEME.Accent, 1.2)
+TabDashboard:Section({ Title = "Live Telemetry", Icon = "activity" })
 
-local main = new("Frame", {
-	Name = "Main",
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(800, 468),
-	BackgroundColor3 = THEME.Bg,
-	BorderSizePixel = 0,
-	Active = true,
-}, gui)
-round(main, 18)
-outline(main)
-
-local uiScale = new("UIScale", { Scale = 1 }, main)
-local function updateScale()
-	local cam = workspace.CurrentCamera
-	if not cam then
-		return
-	end
-	local vp = cam.ViewportSize
-	if vp.X > 0 and vp.Y > 0 then
-		local sx = (vp.X - 24) / 800
-		local sy = (vp.Y - 24) / 468
-		uiScale.Scale = math.clamp(math.min(1, sx, sy), 0.45, 1)
-	end
-end
-updateScale()
-if workspace.CurrentCamera then
-	table.insert(Conns, workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale))
-end
-
-------------------------------------------------------------------
--- SIDEBAR
-------------------------------------------------------------------
-local SIDEBAR_OPEN, SIDEBAR_CLOSED = 172, 56
-
-local sidebar = new("Frame", {
-	Name = "Sidebar",
-	Position = UDim2.fromOffset(10, 10),
-	Size = UDim2.new(0, SIDEBAR_OPEN, 1, -20),
-	BackgroundColor3 = THEME.Panel,
-	ClipsDescendants = true,
-	BorderSizePixel = 0,
-}, main)
-round(sidebar, 14)
-outline(sidebar)
-
-local logo = new("Frame", {
-	Position = UDim2.fromOffset(8, 12),
-	Size = UDim2.fromOffset(40, 40),
-	BackgroundColor3 = THEME.Card,
-	BorderSizePixel = 0,
-}, sidebar)
-round(logo, 10)
-outline(logo, THEME.Accent)
-local logoText = label(logo, "Q", 22, THEME.Accent, FONT_BOLD)
-logoText.Size = UDim2.fromScale(1, 1)
-logoText.TextXAlignment = Enum.TextXAlignment.Center
-
-local brand = label(sidebar, "QUANTUM\nBLOXHUB", 12, THEME.Text, FONT_BOLD)
-brand.Position = UDim2.fromOffset(56, 12)
-brand.Size = UDim2.fromOffset(110, 28)
-
-local version = label(sidebar, "v2.0", 11, THEME.Accent, FONT_BOLD)
-version.Position = UDim2.fromOffset(56, 42)
-version.Size = UDim2.fromOffset(110, 14)
-
-local tabList = new("Frame", {
-	Position = UDim2.fromOffset(8, 72),
-	Size = UDim2.new(1, -16, 1, -140),
-	BackgroundTransparency = 1,
-}, sidebar)
-new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, tabList)
-
-local profile = new("Frame", {
-	Position = UDim2.new(0, 8, 1, -56),
-	Size = UDim2.new(1, -16, 0, 48),
-	BackgroundTransparency = 1,
-}, sidebar)
-
-local avatar = new("ImageLabel", {
-	Position = UDim2.fromOffset(1, 5),
-	Size = UDim2.fromOffset(38, 38),
-	BackgroundColor3 = THEME.Stroke,
-	BorderSizePixel = 0,
-}, profile)
-round(avatar, 19)
-outline(avatar, THEME.Stroke)
-
-task.spawn(function()
-	local ok, img = pcall(function()
-		return Players:GetUserThumbnailAsync(
-			player.UserId,
-			Enum.ThumbnailType.HeadShot,
-			Enum.ThumbnailSize.Size100x100
-		)
-	end)
-	if ok and avatar and avatar.Parent then
-		avatar.Image = img
-	end
-end)
-
-local welcome = label(profile, "Welcome,\n" .. player.DisplayName, 12, THEME.Text, FONT_BOLD)
-welcome.Position = UDim2.fromOffset(46, 5)
-welcome.Size = UDim2.fromOffset(110, 38)
-welcome.TextTruncate = Enum.TextTruncate.AtEnd
-
-------------------------------------------------------------------
--- AREA KANAN (Header, Konten, Footer)
-------------------------------------------------------------------
-local right = new("Frame", {
-	Name = "Right",
-	Position = UDim2.fromOffset(10 + SIDEBAR_OPEN + 10, 10),
-	Size = UDim2.new(1, -(10 + SIDEBAR_OPEN + 20), 1, -20),
-	BackgroundTransparency = 1,
-}, main)
-
-local header = new("Frame", {
-	Name = "Header",
-	Size = UDim2.new(1, 0, 0, 52),
-	BackgroundColor3 = THEME.Panel,
-	BorderSizePixel = 0,
-}, right)
-round(header, 14)
-outline(header)
-
-local collapseBtn = new("TextButton", {
-	Position = UDim2.fromOffset(14, 14),
-	Size = UDim2.fromOffset(24, 24),
-	BackgroundTransparency = 1,
-	Text = "☰",
-	TextSize = 18,
-	TextColor3 = THEME.Muted,
-	Font = FONT,
-}, header)
-
-local title = label(header, "Fishing", 20, THEME.Text, FONT_BOLD)
-title.Position = UDim2.fromOffset(48, 0)
-title.Size = UDim2.new(1, -334, 1, 0)
-title.TextTruncate = Enum.TextTruncate.AtEnd
-
-local search = new("TextBox", {
-	AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(1, -76, 0.5, 0),
-	Size = UDim2.fromOffset(200, 32),
-	BackgroundColor3 = THEME.Bg,
-	PlaceholderText = "Search features...",
-	PlaceholderColor3 = THEME.Muted,
-	Text = "",
-	TextColor3 = THEME.Text,
-	TextSize = 12,
-	Font = FONT,
-	ClearTextOnFocus = false,
-}, header)
-round(search, 10)
-outline(search, Color3.fromRGB(58, 72, 104))
-new("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 10) }, search)
-
-local minimizeBtn = new("TextButton", {
-	AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(1, -42, 0.5, 0),
-	Size = UDim2.fromOffset(26, 26),
-	BackgroundColor3 = THEME.Card,
-	AutoButtonColor = false,
-	Text = "—",
-	TextSize = 13,
-	TextColor3 = THEME.Muted,
-	Font = FONT_BOLD,
-}, header)
-round(minimizeBtn, 7)
-
-local closeBtn = new("TextButton", {
-	AnchorPoint = Vector2.new(1, 0.5),
-	Position = UDim2.new(1, -12, 0.5, 0),
-	Size = UDim2.fromOffset(26, 26),
-	BackgroundColor3 = THEME.Danger,
-	AutoButtonColor = false,
-	Text = "✕",
-	TextSize = 12,
-	TextColor3 = Color3.new(1, 1, 1),
-	Font = FONT_BOLD,
-}, header)
-round(closeBtn, 7)
-
-local content = new("Frame", {
-	Name = "Content",
-	Position = UDim2.fromOffset(0, 62),
-	Size = UDim2.new(1, 0, 1, -62 - 28),
-	BackgroundColor3 = THEME.Panel,
-	BorderSizePixel = 0,
-	ClipsDescendants = true,
-}, right)
-round(content, 14)
-outline(content)
-
-local gameName = "QuantumBloxHub"
-task.spawn(function()
-	local ok, info = pcall(function()
-		return MarketplaceService:GetProductInfo(game.PlaceId)
-	end)
-	if ok and type(info) == "table" and info.Name then
-		gameName = info.Name
-	end
-end)
-
-local footer = label(right, gameName .. "  |  Status: Active  |  60 FPS", 11, THEME.Muted)
-footer.Position = UDim2.new(0, 0, 1, -24)
-footer.Size = UDim2.new(1, 0, 0, 24)
-footer.TextXAlignment = Enum.TextXAlignment.Center
-
-do
-	local acc, frames = 0, 0
-	table.insert(Conns, RunService.Heartbeat:Connect(function(dt)
-		acc += dt
-		frames += 1
-		if acc >= 0.5 then
-			footer.Text = ("%s  |  Status: Active  |  %d FPS"):format(gameName, math.floor(frames / acc))
-			acc, frames = 0, 0
-		end
-	end))
-end
-
-------------------------------------------------------------------
--- API: TAB, SECTION, ROW & KOMPONEN UI STANDAR
-------------------------------------------------------------------
-local Hub = {
-	Theme = THEME,
-	Conns = Conns,
+local Stat = {}
+local statOrder = { "gems", "fps", "ping", "players", "world", "identity" }
+local statTitles = {
+    gems = "Gems Balance",
+    fps = "Frame Rate",
+    ping = "Network Latency",
+    players = "Server Population",
+    world = "Current World",
+    identity = "Player Account",
 }
-local tabs = {}
-local allSections = {}
 
-local function selectTab(tab)
-	for _, t in ipairs(tabs) do
-		local active = (t == tab)
-		t.page.Visible = active
-		t.button.BackgroundTransparency = active and 0 or 1
-		t.button.TextColor3 = active and THEME.Text or THEME.Muted
-		t.stroke.Enabled = active
-		t.iconStroke.Color = active and THEME.Accent or THEME.Muted
-		t.iconLabel.TextColor3 = active and THEME.Accent or THEME.Muted
-	end
-	title.Text = tab.name
+for _, key in ipairs(statOrder) do
+    Stat[key] = TabDashboard:Paragraph({
+        Title = statTitles[key],
+        Desc = "Loading…",
+    })
 end
 
-function Hub.AddTab(name, iconBadge)
-	local button = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 40),
-		BackgroundColor3 = THEME.Active,
-		BackgroundTransparency = 1,
-		AutoButtonColor = false,
-		Text = name,
-		TextSize = 13,
-		TextColor3 = THEME.Muted,
-		Font = FONT_BOLD,
-		TextXAlignment = Enum.TextXAlignment.Left,
-		LayoutOrder = #tabs + 1,
-	}, tabList)
-	round(button, 10)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 40) }, button)
-	local st = outline(button, Color3.fromRGB(74, 108, 176), 1)
-	st.Enabled = false
-
-	local icon = new("Frame", {
-		Position = UDim2.new(0, -30, 0.5, -10),
-		Size = UDim2.fromOffset(20, 20),
-		BackgroundColor3 = THEME.Card,
-		BorderSizePixel = 0,
-	}, button)
-	round(icon, 6)
-	local iconSt = outline(icon, THEME.Muted, 1)
-	local iconLbl = label(icon, iconBadge or string.sub(name, 1, 1), 11, THEME.Muted, FONT_BOLD)
-	iconLbl.Size = UDim2.fromScale(1, 1)
-	iconLbl.TextXAlignment = Enum.TextXAlignment.Center
-
-	local page = new("ScrollingFrame", {
-		Name = name,
-		Size = UDim2.fromScale(1, 1),
-		BackgroundTransparency = 1,
-		BorderSizePixel = 0,
-		ScrollBarThickness = 3,
-		ScrollBarImageColor3 = THEME.Stroke,
-		AutomaticCanvasSize = Enum.AutomaticSize.Y,
-		CanvasSize = UDim2.new(),
-		Visible = false,
-	}, content)
-	new("UIPadding", {
-		PaddingTop = UDim.new(0, 12),
-		PaddingBottom = UDim.new(0, 12),
-		PaddingLeft = UDim.new(0, 12),
-		PaddingRight = UDim.new(0, 12),
-	}, page)
-	new("UIListLayout", { Padding = UDim.new(0, 12), SortOrder = Enum.SortOrder.LayoutOrder }, page)
-
-	local tab = {
-		name = name,
-		button = button,
-		page = page,
-		stroke = st,
-		iconStroke = iconSt,
-		iconLabel = iconLbl,
-	}
-	table.insert(tabs, tab)
-	table.insert(Conns, button.MouseButton1Click:Connect(function()
-		selectTab(tab)
-	end))
-	if #tabs == 1 then
-		selectTab(tab)
-	end
-	return page
-end
-
--- Card auto-height dengan UIListLayout bawaan (direkomendasikan untuk semua modul)
-function Hub.CreateCard(parent, titleText, width)
-	local section = new("Frame", {
-		Size = width and UDim2.new(width.X.Scale, width.X.Offset, 0, 44) or UDim2.new(1, 0, 0, 44),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = THEME.Card,
-		BorderSizePixel = 0,
-	}, parent)
-	round(section, 12)
-	outline(section)
-
-	local head = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 42),
-		BackgroundTransparency = 1,
-	}, section)
-
-	local t = label(head, titleText, 13, THEME.Text, FONT_BOLD)
-	t.Position = UDim2.fromOffset(14, 0)
-	t.Size = UDim2.new(1, -48, 1, 0)
-
-	local toggle = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -10, 0.5, 0),
-		Size = UDim2.fromOffset(24, 24),
-		BackgroundTransparency = 1,
-		Text = "^",
-		TextSize = 14,
-		TextColor3 = THEME.Muted,
-		Font = FONT_BOLD,
-	}, head)
-
-	local divider = new("Frame", {
-		Position = UDim2.fromOffset(0, 41),
-		Size = UDim2.new(1, 0, 0, 1),
-		BackgroundColor3 = THEME.Stroke,
-		BorderSizePixel = 0,
-	}, section)
-
-	local body = new("Frame", {
-		Name = "Body",
-		Position = UDim2.fromOffset(0, 42),
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-	}, section)
-
-	new("UIPadding", {
-		PaddingTop = UDim.new(0, 10),
-		PaddingBottom = UDim.new(0, 12),
-		PaddingLeft = UDim.new(0, 14),
-		PaddingRight = UDim.new(0, 14),
-	}, body)
-
-	new("UIListLayout", {
-		Padding = UDim.new(0, 8),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, body)
-
-	local open = true
-	table.insert(Conns, toggle.MouseButton1Click:Connect(function()
-		open = not open
-		toggle.Text = open and "^" or "v"
-		body.Visible = open
-		divider.Visible = open
-		section.AutomaticSize = open and Enum.AutomaticSize.Y or Enum.AutomaticSize.None
-		section.Size = UDim2.new(section.Size.X.Scale, section.Size.X.Offset, 0, 42)
-	end))
-
-	table.insert(allSections, {
-		section = section,
-		body = body,
-		title = titleText,
-	})
-
-	return body, section
-end
-
-function Hub.AddSection(parent, titleText, height, width)
-	if height == nil then
-		return Hub.CreateCard(parent, titleText, width)
-	end
-
-	local section = new("Frame", {
-		Size = width and UDim2.new(width.X.Scale, width.X.Offset, 0, height + 44)
-			or UDim2.new(1, 0, 0, height + 44),
-		BackgroundColor3 = THEME.Card,
-		BorderSizePixel = 0,
-		ClipsDescendants = true,
-	}, parent)
-	round(section, 12)
-	outline(section)
-
-	local head = new("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1 }, section)
-	local t = label(head, titleText, 14, THEME.Text, FONT_BOLD)
-	t.Position = UDim2.fromOffset(16, 0)
-	t.Size = UDim2.new(1, -56, 1, 0)
-
-	local toggle = new("TextButton", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -12, 0.5, 0),
-		Size = UDim2.fromOffset(24, 24),
-		BackgroundTransparency = 1,
-		Text = "^",
-		TextSize = 14,
-		TextColor3 = THEME.Muted,
-		Font = FONT_BOLD,
-	}, head)
-
-	local divider = new("Frame", {
-		Position = UDim2.fromOffset(0, 43),
-		Size = UDim2.new(1, 0, 0, 1),
-		BackgroundColor3 = THEME.Stroke,
-		BorderSizePixel = 0,
-	}, section)
-
-	local body = new("Frame", {
-		Name = "Body",
-		Position = UDim2.fromOffset(0, 44),
-		Size = UDim2.new(1, 0, 1, -44),
-		BackgroundTransparency = 1,
-	}, section)
-
-	local open = true
-	table.insert(Conns, toggle.MouseButton1Click:Connect(function()
-		open = not open
-		toggle.Text = open and "^" or "v"
-		body.Visible = open
-		divider.Visible = open
-		section.Size = UDim2.new(section.Size.X.Scale, section.Size.X.Offset, 0, open and (height + 44) or 44)
-	end))
-
-	table.insert(allSections, {
-		section = section,
-		body = body,
-		title = titleText,
-	})
-
-	return body, section
-end
-
-function Hub.AddRow(parent, height)
-	local isAuto = (height == nil)
-	local row = new("Frame", {
-		Size = UDim2.new(1, 0, 0, isAuto and 0 or (height + 44)),
-		AutomaticSize = isAuto and Enum.AutomaticSize.Y or Enum.AutomaticSize.None,
-		BackgroundTransparency = 1,
-	}, parent)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 12),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, row)
-	return row
-end
-
--- Komponen 1: Status Telemetry Grid
-function Hub.AddStatusGrid(body, statsList)
-	local grid = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 48),
-		BackgroundTransparency = 1,
-	}, body)
-	new("UIListLayout", {
-		FillDirection = Enum.FillDirection.Horizontal,
-		Padding = UDim.new(0, 8),
-		SortOrder = Enum.SortOrder.LayoutOrder,
-	}, grid)
-
-	local count = #statsList
-	local valueLabels = {}
-
-	for i, item in ipairs(statsList) do
-		local box = new("Frame", {
-			Size = UDim2.new(1 / count, -math.floor((8 * (count - 1)) / count), 1, 0),
-			BackgroundColor3 = THEME.Input,
-			BorderSizePixel = 0,
-			LayoutOrder = i,
-		}, grid)
-		round(box, 8)
-		outline(box, THEME.Stroke)
-
-		local kLbl = label(box, item.label, 10, THEME.Muted, FONT)
-		kLbl.Position = UDim2.fromOffset(10, 6)
-		kLbl.Size = UDim2.new(1, -20, 0, 14)
-
-		local vLbl = label(box, item.value or "-", 13, item.color or THEME.Text, FONT_BOLD)
-		vLbl.Position = UDim2.fromOffset(10, 22)
-		vLbl.Size = UDim2.new(1, -20, 0, 20)
-		vLbl.TextTruncate = Enum.TextTruncate.AtEnd
-
-		valueLabels[i] = vLbl
-	end
-
-	return {
-		Set = function(_, idx, text, color)
-			local lbl = valueLabels[idx]
-			if lbl then
-				lbl.Text = tostring(text)
-				if color then
-					lbl.TextColor3 = color
-				end
-			end
-		end,
-	}
-end
-
--- Komponen 2: Toggle Switch
-function Hub.AddToggle(body, text, desc, default, callback)
-	local hasDesc = (desc ~= nil and desc ~= "")
-	local row = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, hasDesc and 46 or 34),
-		BackgroundColor3 = THEME.Input,
-		AutoButtonColor = false,
-		Text = "",
-	}, body)
-	round(row, 8)
-	outline(row, THEME.Stroke)
-
-	local tLbl = label(row, text, 12, THEME.Text, FONT_BOLD)
-	tLbl.Position = UDim2.fromOffset(12, hasDesc and 6 or 0)
-	tLbl.Size = UDim2.new(1, -66, 0, hasDesc and 18 or 34)
-
-	if hasDesc then
-		local dLbl = label(row, desc, 10, THEME.Muted, FONT)
-		dLbl.Position = UDim2.fromOffset(12, 24)
-		dLbl.Size = UDim2.new(1, -66, 0, 16)
-		dLbl.TextTruncate = Enum.TextTruncate.AtEnd
-	end
-
-	local track = new("Frame", {
-		AnchorPoint = Vector2.new(1, 0.5),
-		Position = UDim2.new(1, -12, 0.5, 0),
-		Size = UDim2.fromOffset(38, 20),
-		BackgroundColor3 = THEME.Stroke,
-		BorderSizePixel = 0,
-	}, row)
-	round(track, 10)
-
-	local knob = new("Frame", {
-		Position = UDim2.fromOffset(3, 3),
-		Size = UDim2.fromOffset(14, 14),
-		BackgroundColor3 = THEME.Text,
-		BorderSizePixel = 0,
-	}, track)
-	round(knob, 7)
-
-	local state = (default == true)
-	local function render(instant)
-		local goalTrack = { BackgroundColor3 = state and THEME.Accent or THEME.Stroke }
-		local goalKnob = { Position = state and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) }
-		if instant then
-			track.BackgroundColor3 = goalTrack.BackgroundColor3
-			knob.Position = goalKnob.Position
-		else
-			TweenService:Create(track, TweenInfo.new(0.16), goalTrack):Play()
-			TweenService:Create(knob, TweenInfo.new(0.16), goalKnob):Play()
-		end
-	end
-	render(true)
-
-	local function setState(val, silent)
-		state = (val == true)
-		render(false)
-		if not silent and type(callback) == "function" then
-			task.spawn(callback, state)
-		end
-	end
-
-	table.insert(Conns, row.MouseButton1Click:Connect(function()
-		setState(not state, false)
-	end))
-
-	return {
-		Set = function(_, v) setState(v, false) end,
-		Get = function() return state end,
-	}
-end
-
--- Komponen 3: Slider (Support Touch Android & Mouse PC)
-function Hub.AddSlider(body, text, minVal, maxVal, defaultVal, suffix, callback)
-	local box = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 48),
-		BackgroundColor3 = THEME.Input,
-		BorderSizePixel = 0,
-	}, body)
-	round(box, 8)
-	outline(box, THEME.Stroke)
-
-	local tLbl = label(box, text, 12, THEME.Text, FONT_BOLD)
-	tLbl.Position = UDim2.fromOffset(12, 6)
-	tLbl.Size = UDim2.new(1, -80, 0, 18)
-
-	local valLbl = label(box, "", 12, THEME.Accent, FONT_BOLD)
-	valLbl.Position = UDim2.new(1, -76, 0, 6)
-	valLbl.Size = UDim2.fromOffset(64, 18)
-	valLbl.TextXAlignment = Enum.TextXAlignment.Right
-
-	local hitArea = new("TextButton", {
-		Position = UDim2.fromOffset(12, 26),
-		Size = UDim2.new(1, -24, 0, 16),
-		BackgroundTransparency = 1,
-		Text = "",
-	}, box)
-
-	local track = new("Frame", {
-		AnchorPoint = Vector2.new(0, 0.5),
-		Position = UDim2.fromScale(0, 0.5),
-		Size = UDim2.new(1, 0, 0, 5),
-		BackgroundColor3 = THEME.Stroke,
-		BorderSizePixel = 0,
-	}, hitArea)
-	round(track, 3)
-
-	local fill = new("Frame", {
-		Size = UDim2.fromScale(0, 1),
-		BackgroundColor3 = THEME.Accent,
-		BorderSizePixel = 0,
-	}, track)
-	round(fill, 3)
-
-	local knob = new("Frame", {
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Position = UDim2.fromScale(0, 0.5),
-		Size = UDim2.fromOffset(12, 12),
-		BackgroundColor3 = THEME.Text,
-		BorderSizePixel = 0,
-	}, track)
-	round(knob, 6)
-
-	local current = math.clamp(defaultVal or minVal, minVal, maxVal)
-	local isFloat = (minVal % 1 ~= 0) or (maxVal % 1 ~= 0) or ((defaultVal or 0) % 1 ~= 0)
-
-	local function updateVisual(val, fireCb)
-		if isFloat then
-			current = math.floor(val * 100 + 0.5) / 100
-		else
-			current = math.floor(val + 0.5)
-		end
-		current = math.clamp(current, minVal, maxVal)
-		local alpha = (maxVal > minVal) and ((current - minVal) / (maxVal - minVal)) or 0
-		fill.Size = UDim2.fromScale(alpha, 1)
-		knob.Position = UDim2.fromScale(alpha, 0.5)
-		valLbl.Text = tostring(current) .. (suffix or "")
-		if fireCb and type(callback) == "function" then
-			task.spawn(callback, current)
-		end
-	end
-	updateVisual(current, false)
-
-	local dragging = false
-	local function applyInput(posX)
-		local absX = track.AbsolutePosition.X
-		local absW = track.AbsoluteSize.X
-		if absW > 0 then
-			local alpha = math.clamp((posX - absX) / absW, 0, 1)
-			updateVisual(minVal + (maxVal - minVal) * alpha, true)
-		end
-	end
-
-	table.insert(Conns, hitArea.InputBegan:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			applyInput(i.Position.X)
-		end
-	end))
-	table.insert(Conns, UIS.InputChanged:Connect(function(i)
-		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
-			applyInput(i.Position.X)
-		end
-	end))
-	table.insert(Conns, UIS.InputEnded:Connect(function(i)
-		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end))
-
-	return {
-		Set = function(_, v) updateVisual(v, true) end,
-		Get = function() return current end,
-	}
-end
-
--- Komponen 4: Dropdown Selector
-function Hub.AddDropdown(body, text, options, defaultVal, callback)
-	local wrap = new("Frame", {
-		Size = UDim2.new(1, 0, 0, 34),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundColor3 = THEME.Input,
-		BorderSizePixel = 0,
-	}, body)
-	round(wrap, 8)
-	outline(wrap, THEME.Stroke)
-
-	local btn = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 34),
-		BackgroundTransparency = 1,
-		Text = "",
-	}, wrap)
-
-	local tLbl = label(btn, text, 12, THEME.Text, FONT_BOLD)
-	tLbl.Position = UDim2.fromOffset(12, 0)
-	tLbl.Size = UDim2.new(0.55, 0, 1, 0)
-
-	local selected = defaultVal or options[1] or "-"
-	local selLbl = label(btn, selected .. "  v", 11, THEME.Accent, FONT_BOLD)
-	selLbl.Position = UDim2.new(0.55, 0, 0, 0)
-	selLbl.Size = UDim2.new(0.45, -12, 1, 0)
-	selLbl.TextXAlignment = Enum.TextXAlignment.Right
-
-	local listFrame = new("Frame", {
-		Position = UDim2.fromOffset(0, 34),
-		Size = UDim2.new(1, 0, 0, 0),
-		AutomaticSize = Enum.AutomaticSize.Y,
-		BackgroundTransparency = 1,
-		Visible = false,
-	}, wrap)
-	new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8) }, listFrame)
-	new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, listFrame)
-
-	local expanded = false
-	for idx, opt in ipairs(options) do
-		local optBtn = new("TextButton", {
-			Size = UDim2.new(1, 0, 0, 26),
-			BackgroundColor3 = THEME.Card,
-			AutoButtonColor = false,
-			Text = "  " .. tostring(opt),
-			TextColor3 = THEME.Text,
-			Font = FONT,
-			TextSize = 11,
-			TextXAlignment = Enum.TextXAlignment.Left,
-			LayoutOrder = idx,
-		}, listFrame)
-		round(optBtn, 6)
-
-		table.insert(Conns, optBtn.MouseButton1Click:Connect(function()
-			selected = opt
-			expanded = false
-			listFrame.Visible = false
-			selLbl.Text = tostring(selected) .. "  v"
-			if type(callback) == "function" then
-				task.spawn(callback, selected)
-			end
-		end))
-	end
-
-	table.insert(Conns, btn.MouseButton1Click:Connect(function()
-		expanded = not expanded
-		listFrame.Visible = expanded
-		selLbl.Text = tostring(selected) .. (expanded and "  ^" or "  v")
-	end))
-
-	return {
-		Get = function() return selected end,
-		Set = function(_, v)
-			selected = v
-			selLbl.Text = tostring(selected) .. (expanded and "  ^" or "  v")
-		end,
-	}
-end
-
--- Komponen 5: Action Button
-function Hub.AddButton(body, text, style, callback)
-	local isDanger = (style == "danger")
-	local btn = new("TextButton", {
-		Size = UDim2.new(1, 0, 0, 34),
-		BackgroundColor3 = isDanger and THEME.Danger or THEME.Active,
-		AutoButtonColor = false,
-		Text = text,
-		TextColor3 = isDanger and Color3.new(1, 1, 1) or THEME.Accent,
-		Font = FONT_BOLD,
-		TextSize = 12,
-	}, body)
-	round(btn, 8)
-	if not isDanger then
-		outline(btn, THEME.Accent)
-	end
-
-	table.insert(Conns, btn.MouseButton1Click:Connect(function()
-		if type(callback) == "function" then
-			task.spawn(callback)
-		end
-	end))
-	return btn
-end
-
-------------------------------------------------------------------
--- LOADER MODUL EKSTERNAL
-------------------------------------------------------------------
-local activeFishingCleanup = nil
-
--- Muat modul Lua tambahan dari repo (database/maps.lua, modules/MapInspector.lua)
-local function FetchLuaModule(relPath)
-	local ok, code = pcall(function()
-		return game:HttpGet(BASE_URL .. relPath .. "?t=" .. tostring(os.time()))
-	end)
-	if not ok or type(code) ~= "string" or #code == 0 then
-		return nil
-	end
-	local fn, err = loadstring(code, "@" .. relPath)
-	if not fn then
-		warn("[QUANTUMBLOXHUB] Syntax error on " .. relPath .. ": " .. tostring(err))
-		return nil
-	end
-	local okMod, mod = pcall(fn)
-	if okMod and type(mod) == "table" then
-		return mod
-	end
-	return nil
-end
-
-local function LoadModuleIntoPage(relPath, targetPage, isFishing, deps)
-	-- Bersihkan isi halaman lama kecuali UIPadding & UIListLayout
-	for _, child in ipairs(targetPage:GetChildren()) do
-		if not child:IsA("UIPadding") and not child:IsA("UIListLayout") then
-			child:Destroy()
-		end
-	end
-	for i = #allSections, 1, -1 do
-		if not allSections[i].section or not allSections[i].section.Parent then
-			table.remove(allSections, i)
-		end
-	end
-
-	local statusCard = Hub.CreateCard(targetPage, "Loading Module")
-	local statusLbl = label(statusCard, "Mengunduh " .. relPath .. "...", 12, THEME.Accent, FONT_BOLD)
-	statusLbl.Size = UDim2.new(1, 0, 0, 24)
-
-	task.spawn(function()
-		local url = BASE_URL .. relPath .. "?t=" .. tostring(os.time())
-		local ok, code = pcall(function()
-			return game:HttpGet(url)
-		end)
-		if not ok or type(code) ~= "string" or #code == 0 then
-			statusLbl.Text = "Gagal mengunduh: " .. relPath
-			statusLbl.TextColor3 = THEME.Danger
-			return
-		end
-
-		local fn, err = loadstring(code, "@" .. relPath)
-		if not fn then
-			statusLbl.Text = "Syntax error: " .. tostring(err)
-			statusLbl.TextColor3 = THEME.Danger
-			return
-		end
-
-		local okMod, mod = pcall(fn)
-		if okMod and type(mod) == "table" and type(mod.Mount) == "function" then
-			statusCard.Parent:Destroy()
-			for i = #allSections, 1, -1 do
-				if not allSections[i].section or not allSections[i].section.Parent then
-					table.remove(allSections, i)
-				end
-			end
-
-			-- Kirim targetPage penuh & objek Hub agar modul bisa membuat banyak card terpisah
-			local cleanupFn = mod.Mount(targetPage, THEME, gui, Hub, deps)
-			if type(cleanupFn) == "function" then
-				table.insert(ModuleCleanups, cleanupFn)
-				if isFishing then
-					activeFishingCleanup = cleanupFn
-				end
-			end
-		else
-			statusLbl.Text = "Modul dimuat (format tidak dikenali)."
-			statusLbl.TextColor3 = THEME.Muted
-		end
-	end)
-end
-
-------------------------------------------------------------------
--- TAB & PENEMPATAN FITUR
-------------------------------------------------------------------
-local PageFishing = Hub.AddTab("Fishing", "F")
-local PageBFG = Hub.AddTab("Auto BFG", "B")
-local PageSystem = Hub.AddTab("System", "S")
-
--- 1. TAB FISHING (Memuat database/maps.lua + modules/MapInspector.lua sebagai
---    dependensi, lalu modules/AutoFishing.lua ke PageFishing)
-local function LoadFishing()
-	local deps = {}
-	local mapsLib = FetchLuaModule("database/maps.lua")
-	if mapsLib then
-		deps.MapsLib = mapsLib
-	end
-	local inspector = FetchLuaModule("modules/MapInspector.lua")
-	if inspector then
-		deps.MapInspector = inspector
-	end
-	LoadModuleIntoPage("modules/AutoFishing.lua", PageFishing, true, deps)
-end
-
-LoadFishing()
-
--- 2. TAB AUTO BFG
-local bfgBody = Hub.CreateCard(PageBFG, "Auto BFG Module")
-local bfgDesc = label(
-	bfgBody,
-	"Slot modul siap digunakan. Tambahkan file modules/AutoBFG.lua di repository untuk mengaktifkan fitur ini.",
-	12,
-	THEME.Muted,
-	FONT
-)
-bfgDesc.Size = UDim2.new(1, 0, 0, 34)
-bfgDesc.TextWrapped = true
-
-Hub.AddButton(bfgBody, "Muat modules/AutoBFG.lua", "primary", function()
-	LoadModuleIntoPage("modules/AutoBFG.lua", PageBFG, false)
+TabDashboard:Section({ Title = "Quick Guide", Icon = "book-open" })
+
+TabDashboard:Paragraph({
+    Title = "Controls & Tips",
+    Desc = "Press RightShift to toggle the UI. Use Set Spot Cast in Auto Fishing to lock your favorite water tile with a visual marker.",
+})
+
+-- ============================================================
+-- Tab 2: Auto Fishing
+-- ============================================================
+local TabFishing = Window:Tab({
+    Title = "Auto Fishing",
+    Icon = "fish",
+})
+
+TabFishing:Section({ Title = "Automation Controls", Icon = "sliders-horizontal" })
+
+TabFishing:Toggle({
+    Title = "Auto Fishing",
+    Desc = "Master switch — automatically casts, times, and reels fish",
+    Value = cfg.autoFishing,
+    Flag = "auto_fishing",
+    Callback = function(state)
+        cfg.autoFishing = state
+        STATE.notify("Auto Fishing", state and "Enabled" or "Disabled")
+    end,
+})
+
+TabFishing:Toggle({
+    Title = "Auto Cast",
+    Desc = "Automatically charges and releases the cast power meter",
+    Value = cfg.autoCast,
+    Flag = "auto_cast",
+    Callback = function(state)
+        cfg.autoCast = state
+    end,
+})
+
+TabFishing:Toggle({
+    Title = "Always Perfect Cast",
+    Desc = "ON = Hits the sweet spot (Perfect Cast)  |  OFF = Standard cast",
+    Value = cfg.perfectCast,
+    Flag = "perfect_cast",
+    Callback = function(state)
+        cfg.perfectCast = state
+        STATE.notify("Always Perfect Cast", state and "ON (Perfect)" or "OFF (Standard)")
+    end,
+})
+
+TabFishing:Toggle({
+    Title = "Auto Reel",
+    Desc = "Visually tracks the fish bar and keeps it inside the safe zone",
+    Value = cfg.autoReel,
+    Flag = "auto_reel",
+    Callback = function(state)
+        cfg.autoReel = state
+    end,
+})
+
+-- daftar bait diambil dari konten game (array { id, name }), fallback ke daftar statis
+local baitValues = { "Worm Bait", "Shrimp Lure", "Glowing Lure" }
+local baitMap = {
+    ["Worm Bait"] = 3633,
+    ["Shrimp Lure"] = 3634,
+    ["Glowing Lure"] = 3635,
+}
+pcall(function()
+    local Fishing = require(ReplicatedStorage.Sprout.Content.Fishing)
+    if Fishing and Fishing.BAITS then
+        local list = {}
+        local map = {}
+        for _, entry in pairs(Fishing.BAITS) do
+            if type(entry) == "table" and entry.name and entry.id then
+                local name = tostring(entry.name)
+                table.insert(list, name)
+                map[name] = entry.id
+            end
+        end
+        if #list > 0 then
+            baitValues = list
+            baitMap = map
+        end
+    end
 end)
 
--- 3. TAB SYSTEM
-local sysInfoBody = Hub.CreateCard(PageSystem, "QUANTUMBLOXHUB v2.0 — Informasi Sistem")
-local sysDetails = label(
-	sysInfoBody,
-	"Author    : Raihannn02\nPlatform  : Android & PC Luau\nStatus     : Connected & Active\nRepo       : Raihannn02/QUANTUMBLOXHUB",
-	12,
-	THEME.Text,
-	FONT
-)
-sysDetails.Size = UDim2.new(1, 0, 0, 68)
+local selectedBait = cfg.bait
+if not table.find(baitValues, selectedBait) then
+    selectedBait = baitValues[1]
+    cfg.bait = selectedBait
+end
 
-local sysRow = Hub.AddRow(PageSystem)
+TabFishing:Section({ Title = "Bait & Timing", Icon = "anchor" })
 
-local tipsBody = Hub.CreateCard(sysRow, "Panduan Kontrol", UDim2.new(0.5, -6, 0, 0))
-local tipsLbl = label(
-	tipsBody,
-	"• Tekan [—] untuk mengecilkan Hub menjadi tombol melayang.\n• Tekan [☰] untuk melipat sidebar.\n• Tekan [RightShift] di PC untuk buka/tutup cepat.",
-	11,
-	THEME.Muted,
-	FONT
-)
-tipsLbl.Size = UDim2.new(1, 0, 0, 72)
-tipsLbl.TextWrapped = true
+TabFishing:Dropdown({
+    Title = "Bait Selection",
+    Desc = "Choose the bait or lure used for automatic casts",
+    Values = baitValues,
+    Value = selectedBait,
+    Flag = "bait",
+    Callback = function(selected)
+        cfg.bait = selected
+    end,
+})
 
-local actionBody = Hub.CreateCard(sysRow, "Aksi Cepat", UDim2.new(0.5, -6, 0, 0))
-Hub.AddButton(actionBody, "Reload Auto Fishing", "primary", function()
-	if type(activeFishingCleanup) == "function" then
-		pcall(activeFishingCleanup)
-		activeFishingCleanup = nil
-	end
-	LoadFishing()
-	selectTab(tabs[1])
+TabFishing:Slider({
+    Title = "Cast Delay",
+    Desc = "Wait time (seconds) before starting the next cast",
+    Value = { Min = 0.5, Max = 5, Default = cfg.castDelay },
+    Step = 0.1,
+    Flag = "cast_delay",
+    Callback = function(value)
+        cfg.castDelay = value
+    end,
+})
+
+-- ============================================================
+-- Helper posisi 2D & deteksi air (Own A World memakai grid 2D, bukan HumanoidRootPart)
+-- ============================================================
+local WaterMod, WorldSizeMod
+pcall(function()
+    local Sprout = ReplicatedStorage:WaitForChild("Sprout")
+    WaterMod = require(Sprout:WaitForChild("Water"))
+    WorldSizeMod = require(Sprout:WaitForChild("WorldSize"))
 end)
 
-local function DestroyHub()
-	for _, fn in ipairs(ModuleCleanups) do
-		pcall(fn)
-	end
-	for _, c in ipairs(Conns) do
-		pcall(function()
-			c:Disconnect()
-		end)
-	end
-	gui:Destroy()
+local clientRefs = {}
+local function getClientRefs()
+    if type(filtergc) ~= "function" then
+        return clientRefs
+    end
+    if not clientRefs.avatar or clientRefs.avatar.x == nil then
+        clientRefs.avatar = filtergc("table", { Keys = { "x", "y", "facing", "vx", "vy" } }, true)
+    end
+    if not clientRefs.state or clientRefs.state.world == nil then
+        clientRefs.state = filtergc("table", { Keys = { "world", "uid", "inv" } }, true)
+    end
+    if not clientRefs.net or type(clientRefs.net.castNearby) ~= "function" then
+        clientRefs.net = filtergc("table", { Keys = { "castNearby", "send" } }, true)
+    end
+    if not clientRefs.view or type(clientRefs.view.worldToScreen) ~= "function" then
+        clientRefs.view = filtergc("table", { Keys = { "worldToScreen", "punch", "bubble" } }, true)
+    end
+    return clientRefs
 end
 
-Hub.AddButton(actionBody, "Tutup & Unload Hub", "danger", DestroyHub)
+local activeSpotGui = nil
+local function showSpotMarker(tileX, tileY, duration)
+    pcall(function()
+        if activeSpotGui then
+            activeSpotGui:Destroy()
+            activeSpotGui = nil
+        end
 
-------------------------------------------------------------------
--- SEARCH BAR & KONTROL WINDOW
-------------------------------------------------------------------
-table.insert(Conns, search:GetPropertyChangedSignal("Text"):Connect(function()
-	local q = string.lower(search.Text)
-	for _, item in ipairs(allSections) do
-		if item.section and item.section.Parent then
-			if q == "" then
-				item.section.Visible = true
-			else
-				local match = string.find(string.lower(item.title), q, 1, true) ~= nil
-				if not match then
-					for _, desc in ipairs(item.body:GetDescendants()) do
-						if (desc:IsA("TextLabel") or desc:IsA("TextButton")) and desc.Text then
-							if string.find(string.lower(desc.Text), q, 1, true) then
-								match = true
-								break
-							end
-						end
-					end
-				end
-				item.section.Visible = match
-			end
-		end
-	end
-end))
+        local parent = (type(gethui) == "function" and gethui()) or game:GetService("CoreGui")
+        local gui = Instance.new("ScreenGui")
+        gui.Name = "QBX_SpotMarker"
+        gui.IgnoreGuiInset = true
+        gui.ResetOnSpawn = false
+        gui.DisplayOrder = 100
+        gui.Parent = parent
+        activeSpotGui = gui
 
-local collapsed = false
-table.insert(Conns, collapseBtn.MouseButton1Click:Connect(function()
-	collapsed = not collapsed
-	local w = collapsed and SIDEBAR_CLOSED or SIDEBAR_OPEN
-	local info = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-	TweenService:Create(sidebar, info, { Size = UDim2.new(0, w, 1, -20) }):Play()
-	TweenService:Create(right, info, {
-		Position = UDim2.fromOffset(10 + w + 10, 10),
-		Size = UDim2.new(1, -(10 + w + 20), 1, -20),
-	}):Play()
-end))
+        local box = Instance.new("Frame")
+        box.BackgroundColor3 = Color3.fromRGB(34, 197, 94)
+        box.BackgroundTransparency = 0.72
+        box.BorderSizePixel = 0
+        box.Parent = gui
 
-local function setMinimized(minimized)
-	main.Visible = not minimized
-	pillBtn.Visible = minimized
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = box
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromRGB(74, 222, 128)
+        stroke.Thickness = 2.5
+        stroke.Parent = box
+
+        local tag = Instance.new("TextLabel")
+        tag.BackgroundColor3 = Color3.fromRGB(15, 23, 42)
+        tag.BackgroundTransparency = 0.2
+        tag.Size = UDim2.fromOffset(96, 22)
+        tag.Position = UDim2.new(0.5, -48, 0, -28)
+        tag.Font = Enum.Font.GothamBold
+        tag.TextSize = 11
+        tag.TextColor3 = Color3.fromRGB(74, 222, 128)
+        tag.Text = string.format("SPOT (%d, %d)", tileX, tileY)
+        tag.Parent = box
+
+        local tagCorner = Instance.new("UICorner")
+        tagCorner.CornerRadius = UDim.new(0, 6)
+        tagCorner.Parent = tag
+
+        local expireAt = os.clock() + (duration or 3.5)
+        local conn
+        conn = RunService.RenderStepped:Connect(function()
+            if not STATE.alive() or activeSpotGui ~= gui or os.clock() >= expireAt then
+                conn:Disconnect()
+                if activeSpotGui == gui then
+                    activeSpotGui = nil
+                end
+                gui:Destroy()
+                return
+            end
+            local view = getClientRefs().view
+            if view and view.worldToScreen then
+                local sx, sy, sz = view.worldToScreen(tileX + 0.5, tileY + 0.5)
+                if sx and sy and sz then
+                    box.Visible = true
+                    box.Size = UDim2.fromOffset(sz, sz)
+                    box.Position = UDim2.fromOffset(sx - sz * 0.5, sy - sz * 0.5)
+                else
+                    box.Visible = false
+                end
+            end
+        end)
+    end)
 end
 
-table.insert(Conns, minimizeBtn.MouseButton1Click:Connect(function()
-	setMinimized(true)
-end))
-table.insert(Conns, pillBtn.MouseButton1Click:Connect(function()
-	setMinimized(false)
-end))
-table.insert(Conns, UIS.InputBegan:Connect(function(input, processed)
-	if not processed and input.KeyCode == Enum.KeyCode.RightShift then
-		setMinimized(main.Visible)
-	end
-end))
+local function findNearestWaterTile()
+    local refs = getClientRefs()
+    local avatar = refs.avatar
+    local st = refs.state
+    if not avatar or not st or not st.world or not WaterMod then
+        return nil
+    end
+    local world = st.world
+    local w = (WorldSizeMod and WorldSizeMod.width and WorldSizeMod.width(world)) or 100
+    local h = (WorldSizeMod and WorldSizeMod.height and WorldSizeMod.height(world)) or 60
+    local px, py = math.floor(avatar.x), math.floor(avatar.y)
 
-table.insert(Conns, closeBtn.MouseButton1Click:Connect(DestroyHub))
+    local function isPool(tx, ty)
+        for ox = -1, 0 do
+            for oy = -1, 0 do
+                local ok = true
+                for dx = 0, 1 do
+                    for dy = 0, 1 do
+                        local cx, cy = tx + ox + dx, ty + oy + dy
+                        if cx < 0 or cx >= w or cy < 0 or cy >= h or not WaterMod.has(world, cy * w + cx) then
+                            ok = false
+                            break
+                        end
+                    end
+                    if not ok then break end
+                end
+                if ok then return true end
+            end
+        end
+        return false
+    end
 
-local function MakeDraggable(handle, target)
-	local dragging, dragStart, startPos = false, nil, nil
-	table.insert(Conns, handle.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			dragStart = input.Position
-			startPos = target.Position
-		end
-	end))
-	table.insert(Conns, UIS.InputChanged:Connect(function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			local d = input.Position - dragStart
-			target.Position = UDim2.new(
-				startPos.X.Scale, startPos.X.Offset + d.X,
-				startPos.Y.Scale, startPos.Y.Offset + d.Y
-			)
-		end
-	end))
-	table.insert(Conns, UIS.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = false
-		end
-	end))
+    local bestX, bestY, bestScore = nil, nil, math.huge
+    local facing = avatar.facing or 1
+    for dy = -6, 6 do
+        for dx = -6, 6 do
+            local tx, ty = px + dx, py + dy
+            if tx >= 0 and tx < w and ty >= 0 and ty < h and WaterMod.has(world, ty * w + tx) and isPool(tx, ty) then
+                local rx = (tx + 0.5) - avatar.x
+                local ry = (ty + 0.5) - avatar.y
+                local score = rx * rx + ry * ry + (rx * facing < 0 and 4 or 0)
+                if score < bestScore then
+                    bestScore = score
+                    bestX, bestY = tx, ty
+                end
+            end
+        end
+    end
+    if bestX then
+        return { x = bestX, y = bestY }
+    end
+    return nil
 end
 
-MakeDraggable(header, main)
-MakeDraggable(pillBtn, pillBtn)
+TabFishing:Section({ Title = "Spot Lock", Icon = "map-pin" })
 
-return Hub
+local SpotLabel = TabFishing:Paragraph({
+    Title = "Current Spot",
+    Desc = (STATE.fish and STATE.fish.spotTile)
+        and string.format("Locked: Tile (%d, %d)", STATE.fish.spotTile.x, STATE.fish.spotTile.y)
+        or "Not set (uses nearest water tile)",
+})
+
+TabFishing:Button({
+    Title = "Set Spot Cast",
+    Desc = "Lock your current position & nearest water tile (shows a 3.5s marker)",
+    Callback = function()
+        local refs = getClientRefs()
+        local avatar = refs.avatar
+        if not avatar then
+            if STATE.fish.lastTile then
+                STATE.fish.spotTile = { x = STATE.fish.lastTile.x, y = STATE.fish.lastTile.y }
+                STATE.fish.spotPos = nil
+                STATE.fish.pendingSpot = false
+                local msg = string.format("Locked: Tile (%d, %d)", STATE.fish.spotTile.x, STATE.fish.spotTile.y)
+                pcall(function() SpotLabel:SetDesc(msg) end)
+                showSpotMarker(STATE.fish.spotTile.x, STATE.fish.spotTile.y, 3.5)
+                STATE.notify("Spot Cast", msg)
+            else
+                STATE.fish.pendingSpot = true
+                pcall(function() SpotLabel:SetDesc("Waiting for 1 manual cast (press F) to lock tile…") end)
+                STATE.notify("Spot Cast", "Press F once near water to lock the tile.")
+            end
+            return
+        end
+
+        STATE.fish.spotPos = { x = avatar.x, y = avatar.y }
+
+        local tile = findNearestWaterTile()
+        if not tile and STATE.fish.lastTile and STATE.fish.lastCastPos then
+            local dx = avatar.x - STATE.fish.lastCastPos.x
+            local dy = avatar.y - STATE.fish.lastCastPos.y
+            if (dx * dx + dy * dy) <= 36 then
+                tile = { x = STATE.fish.lastTile.x, y = STATE.fish.lastTile.y }
+            end
+        end
+
+        if tile then
+            STATE.fish.spotTile = tile
+            STATE.fish.pendingSpot = false
+            local msg = string.format("Locked: Tile (%d, %d)  •  Pos (%.1f, %.1f)", tile.x, tile.y, avatar.x, avatar.y)
+            pcall(function() SpotLabel:SetDesc(msg) end)
+            showSpotMarker(tile.x, tile.y, 3.5)
+            STATE.notify("Spot Cast", msg)
+        else
+            STATE.fish.spotTile = nil
+            STATE.fish.pendingSpot = true
+            pcall(function() SpotLabel:SetDesc("No water nearby — press F once at a water spot") end)
+            STATE.notify("Spot Cast", "No water found nearby! Stand near water and press F once.")
+        end
+    end,
+})
+
+TabFishing:Button({
+    Title = "Reset Spot Cast",
+    Desc = "Clear the locked spot and return to nearest water",
+    Callback = function()
+        STATE.fish.spotTile = nil
+        STATE.fish.spotPos = nil
+        STATE.fish.pendingSpot = false
+        pcall(function() SpotLabel:SetDesc("Not set (uses nearest water tile)") end)
+        STATE.notify("Spot Cast", "Spot Cast has been reset.")
+    end,
+})
+
+TabFishing:Section({ Title = "Live Status", Icon = "radio" })
+
+local FishStatus = TabFishing:Paragraph({
+    Title = "Fishing Status",
+    Desc = "Idle — enable Auto Fishing to begin.",
+})
+
+-- ============================================================
+-- Tab 3: Auto BFG
+-- ============================================================
+local TabBfg = Window:Tab({
+    Title = "Auto BFG",
+    Icon = "rocket",
+})
+
+TabBfg:Section({ Title = "BFG Automation", Icon = "hammer" })
+
+TabBfg:Paragraph({
+    Title = "Coming Soon",
+    Desc = "This module is currently under active development. Stay tuned for upcoming QUANTUMBLOXHUB updates.",
+    Image = "clock",
+    ImageSize = 32,
+})
+
+-- ============================================================
+-- Tab 4: Settings
+-- ============================================================
+local TabSettings = Window:Tab({
+    Title = "Settings",
+    Icon = "settings",
+})
+
+TabSettings:Section({ Title = "Performance & Visuals", Icon = "cpu" })
+
+-- ---------- Hide All Player ----------
+local hiddenConnections = {}
+
+local function applyHide(player)
+    if player == LocalPlayer then
+        return
+    end
+    local char = player.Character
+    if not char then
+        return
+    end
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.LocalTransparencyModifier = 1
+        elseif part:IsA("Decal") then
+            part.Transparency = 1
+        end
+    end
+end
+
+local function setHideAll(enabled)
+    cfg.hidePlayers = enabled
+
+    for _, conn in ipairs(hiddenConnections) do
+        conn:Disconnect()
+    end
+    hiddenConnections = {}
+
+    if not enabled then
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and player.Character then
+                for _, part in ipairs(player.Character:GetDescendants()) do
+                    if part:IsA("BasePart") then
+                        part.LocalTransparencyModifier = 0
+                    elseif part:IsA("Decal") then
+                        part.Transparency = 0
+                    end
+                end
+            end
+        end
+        return
+    end
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        applyHide(player)
+        if player ~= LocalPlayer then
+            STATE.connect(player.CharacterAdded, function()
+                task.defer(applyHide, player)
+            end)
+        end
+    end
+end
+
+TabSettings:Toggle({
+    Title = "Hide All Players",
+    Desc = "Hides other player avatars locally to reduce screen clutter",
+    Value = cfg.hidePlayers,
+    Flag = "hide_players",
+    Callback = function(state)
+        setHideAll(state)
+    end,
+})
+
+-- ---------- Potato Mode / Boost FPS ----------
+local savedQuality = nil
+local savedShadows = nil
+
+local function setPotato(enabled)
+    cfg.potato = enabled
+    pcall(function()
+        local Settings = game:GetService("Settings")
+        if enabled then
+            if savedQuality == nil then
+                savedQuality = Settings.RenderingQualityLevel
+            end
+            Settings.RenderingQualityLevel = 1
+            Lighting.GlobalShadows = false
+        else
+            if savedQuality then
+                Settings.RenderingQualityLevel = savedQuality
+                savedQuality = nil
+            end
+            if not cfg.boostFps then
+                Lighting.GlobalShadows = true
+            end
+        end
+    end)
+end
+
+local function setBoostFps(enabled)
+    cfg.boostFps = enabled
+    pcall(function()
+        if enabled then
+            Lighting.GlobalShadows = false
+            for _, item in ipairs(Lighting:GetChildren()) do
+                if item:IsA("Atmosphere") or item:IsA("BloomEffect") or item:IsA("SunRaysEffect") then
+                    item.Enabled = false
+                end
+            end
+        else
+            for _, item in ipairs(Lighting:GetChildren()) do
+                if item:IsA("Atmosphere") or item:IsA("BloomEffect") or item:IsA("SunRaysEffect") then
+                    item.Enabled = true
+                end
+            end
+            if not cfg.potato then
+                Lighting.GlobalShadows = true
+            end
+        end
+    end)
+end
+
+TabSettings:Toggle({
+    Title = "Potato Mode",
+    Desc = "Lowers rendering quality to minimum for maximum performance",
+    Value = cfg.potato,
+    Flag = "potato",
+    Callback = function(state)
+        setPotato(state)
+    end,
+})
+
+TabSettings:Toggle({
+    Title = "FPS Boost",
+    Desc = "Disables global shadows and heavy lighting effects",
+    Value = cfg.boostFps,
+    Flag = "boost_fps",
+    Callback = function(state)
+        setBoostFps(state)
+    end,
+})
+
+TabSettings:Section({ Title = "Interface", Icon = "palette" })
+
+TabSettings:Dropdown({
+    Title = "Theme",
+    Desc = "Switch between Dark and Light appearance",
+    Values = { "Dark", "Light" },
+    Value = "Dark",
+    Flag = "theme",
+    Callback = function(selected)
+        pcall(function()
+            Window:SetTheme(selected)
+        end)
+    end,
+})
+
+TabSettings:Paragraph({
+    Title = "Keybind",
+    Desc = "Press RightShift to hide or show QUANTUMBLOXHUB",
+})
+
+-- ============================================================
+-- Pengumpulan data Dashboard
+-- ============================================================
+
+-- sumber data langsung dari HUD game (lebih andal daripada menunggu pesan Net)
+local function findHud()
+    local pg = LocalPlayer:FindFirstChild("PlayerGui")
+    return pg and pg:FindFirstChild("SproutHud")
+end
+
+-- jalur relatif terhadap SproutHud; langkah pertama dicari rekursif (nama "Frame" ambigu)
+local function walkHud(path)
+    local hud = findHud()
+    if not hud or #path == 0 then
+        return nil
+    end
+    local obj = hud:FindFirstChild(path[1], true)
+    if not obj then
+        return nil
+    end
+    for i = 2, #path do
+        obj = obj:FindFirstChild(path[i])
+        if not obj then
+            return nil
+        end
+    end
+    return obj
+end
+
+local function readHudNumber(path)
+    local obj = walkHud(path)
+    local text = obj and obj.Text
+    if type(text) ~= "string" then
+        return nil
+    end
+    local clean = text:gsub(",", "")
+    return tonumber(clean)
+end
+
+local function readHudText(path)
+    local obj = walkHud(path)
+    local text = obj and obj.Text
+    if type(text) == "string" and text ~= "" then
+        return text
+    end
+    return nil
+end
+
+local GEMS_PATH = { "Frame", "WorldHud", "PlayerCard", "Frame", "Frame", "TextLabel" }
+local WORLD_PATH = { "Frame", "WorldHud", "TextLabel" }
+
+-- ============================================================
+-- Auto Fishing Engine
+-- ============================================================
+STATE.fish = STATE.fish or {
+    active = false,
+    phase = "done",
+    lastTile = nil,
+    boltQueue = {},
+}
+
+local function setFishStatus(text)
+    pcall(function()
+        if FishStatus then
+            FishStatus:SetDesc(text)
+        end
+    end)
+end
+
+-- dengarkan Net sebagai pelengkap & event fishing
+local netOk, net = pcall(function()
+    return ReplicatedStorage:WaitForChild("Sprout"):WaitForChild("Net"):WaitForChild("Net")
+end)
+
+local FishReel = nil
+pcall(function()
+    FishReel = require(ReplicatedStorage:WaitForChild("Sprout"):WaitForChild("FishReel"))
+end)
+
+-- tangkap koordinat air terakhir dari packet "use" agar cast berikutnya bisa berjalan walau window tidak fokus
+if netOk and net and STATE.namecallHook then
+    STATE.namecallHook("FireServer", function(self, method, a1, a2, a3)
+        if self == net and a1 == "use" and type(a2) == "number" and type(a3) == "number" then
+            STATE.fish.lastTile = { x = a2, y = a3 }
+            local avatar = getClientRefs().avatar
+            if avatar then
+                STATE.fish.lastCastPos = { x = avatar.x, y = avatar.y }
+            end
+            if STATE.fish.pendingSpot then
+                STATE.fish.spotTile = { x = a2, y = a3 }
+                if avatar then
+                    STATE.fish.spotPos = { x = avatar.x, y = avatar.y }
+                end
+                STATE.fish.pendingSpot = false
+                local msg = string.format("Locked: Tile (%d, %d)", a2, a3)
+                pcall(function() SpotLabel:SetDesc(msg) end)
+                showSpotMarker(a2, a3, 3.5)
+                STATE.notify("Spot Cast", msg)
+            end
+        end
+    end)
+end
+
+local function runAutoReel(payload)
+    if not FishReel or not net then
+        return
+    end
+
+    -- Prioritas 1: kendalikan UI reel asli FishingPanel agar bar hijau bergerak mengikuti ikan secara visual
+    if type(filtergc) == "function" then
+        local panelCtrl, simState
+        for _ = 1, 12 do
+            RunService.Heartbeat:Wait()
+            if STATE.fish.phase ~= "reel" or not cfg.autoFishing or not cfg.autoReel or not STATE.alive() then
+                return
+            end
+            panelCtrl = filtergc("table", { Keys = { "holding", "acc", "sent", "blocker" } }, true)
+            simState = filtergc("table", { Keys = { "fish", "x", "width", "progress", "n" } }, true)
+            if panelCtrl and simState then
+                break
+            end
+        end
+
+        if panelCtrl and simState then
+            while STATE.alive() and STATE.fish.phase == "reel" and cfg.autoFishing and cfg.autoReel and not panelCtrl.sent do
+                local zoneCenter = simState.x + simState.width * 0.5 + (simState.v or 0) * 0.06
+                panelCtrl.holding = simState.fish > zoneCenter
+                RunService.RenderStepped:Wait()
+            end
+            if panelCtrl then
+                panelCtrl.holding = false
+            end
+            return
+        end
+    end
+
+    -- Fallback: simulasi manual jika filtergc tidak tersedia
+    local seed = payload.seed or math.random(1, 2147483646)
+    local sim = FishReel.new(payload, seed)
+    local toggles = {}
+    local boltSteps = {}
+    local prevHolding = false
+    local acc = 0
+    local stepDt = FishReel.STEP or (1 / 60)
+
+    while STATE.alive() and STATE.fish.phase == "reel" and cfg.autoFishing and cfg.autoReel do
+        local dt = RunService.Heartbeat:Wait()
+        acc = acc + math.min(dt, 0.05)
+
+        local finished = nil
+        while acc >= stepDt and not finished do
+            acc = acc - stepDt
+
+            -- terapkan bolt jika ada
+            if #STATE.fish.boltQueue > 0 then
+                for _, b in ipairs(STATE.fish.boltQueue) do
+                    if b.seed == seed and b.idx == #boltSteps + 1 then
+                        FishReel.bolt(sim, b.val)
+                        table.insert(boltSteps, sim.n)
+                    end
+                end
+                table.clear(STATE.fish.boltQueue)
+            end
+
+            -- kejar posisi ikan di tengah zona hijau (dengan sedikit lookahead kecepatan)
+            local zoneCenter = sim.x + sim.width * 0.5 + (sim.v or 0) * 0.06
+            local holding = sim.fish > zoneCenter
+            if holding ~= prevHolding then
+                prevHolding = holding
+                table.insert(toggles, sim.n)
+            end
+
+            finished = FishReel.step(sim, holding)
+        end
+
+        if finished == "win" then
+            net:FireServer("fishReel", "win", sim.n, FishReel.encode(toggles), table.concat(boltSteps, ","))
+            setFishStatus("Caught! (" .. (sim.perfect and "Perfect" or "OK") .. ")")
+            break
+        elseif finished == "lose" then
+            net:FireServer("fishReel", payload.heavy and "snap" or "lose")
+            setFishStatus("Fish escaped…")
+            break
+        end
+    end
+end
+
+if netOk and net then
+    STATE.connect(net.OnClientEvent, function(cmd, a1, a2, a3)
+        if cmd == "inv" and type(a1) == "table" and a1.gems then
+            STATE.data.gems = a1.gems
+        elseif cmd == "worldInit" and type(a1) == "table" and a1.name then
+            STATE.data.world = tostring(a1.name)
+        elseif cmd == "fishBolt" then
+            table.insert(STATE.fish.boltQueue, { seed = a1, idx = a2, val = a3 })
+        elseif cmd == "fishResult" then
+            STATE.fish.active = false
+            STATE.fish.phase = "done"
+            if cfg.autoFishing then
+                setFishStatus("Caught! Waiting for next cast…")
+            end
+        elseif cmd == "fishState" and type(a1) == "table" then
+            local phase = a1.phase or "done"
+            STATE.fish.phase = phase
+            STATE.fish.active = (phase ~= "done")
+
+            if phase == "charge" and cfg.autoFishing and cfg.autoCast then
+                local isPerfect = cfg.perfectCast ~= false
+                setFishStatus(isPerfect and "Charging (Perfect Cast)…" or "Charging (Standard Cast)…")
+                task.spawn(function()
+                    task.wait(0.06)
+                    if STATE.fish.phase ~= "charge" or not cfg.autoFishing or not cfg.autoCast or not STATE.alive() then
+                        return
+                    end
+                    net:FireServer("fishReel", "charge")
+                    local chargeCtrl = type(filtergc) == "function"
+                        and filtergc("table", { Keys = { "t", "held", "sent", "blocker" } }, true)
+                        or nil
+                    if chargeCtrl then
+                        chargeCtrl.t = 0
+                        chargeCtrl.held = true
+                    end
+                    local sweet = a1.sweet or { 0.78, 0.92 }
+                    local ratio = isPerfect
+                        and ((sweet[1] + sweet[2]) * 0.5)
+                        or math.max(0.1, (sweet[1] or 0.78) * 0.35)
+                    task.wait((a1.period or 1.2) * ratio)
+                    if chargeCtrl then
+                        chargeCtrl.held = false
+                        chargeCtrl.sent = true
+                    end
+                    if STATE.fish.phase == "charge" and cfg.autoFishing and cfg.autoCast and STATE.alive() then
+                        net:FireServer("fishReel", "cast")
+                    end
+                end)
+            elseif phase == "wait" and cfg.autoFishing then
+                setFishStatus("Waiting for bite…")
+            elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
+                setFishStatus("Reeling in…")
+                table.clear(STATE.fish.boltQueue)
+                task.spawn(runAutoReel, a1)
+            elseif phase == "done" then
+                STATE.fish.active = false
+                setFishStatus(cfg.autoFishing and "Ready for next cast…" or "Idle — enable Auto Fishing to begin.")
+            end
+        end
+    end)
+end
+
+-- Loop Auto Cast
+task.spawn(function()
+    local nextCastAt = 0
+    while STATE.alive() do
+        if cfg.autoFishing and not STATE.fish.active and os.clock() >= nextCastAt then
+            local targetTile = STATE.fish.spotTile or findNearestWaterTile() or STATE.fish.lastTile
+            if targetTile and netOk and net then
+                if STATE.fish.spotTile and STATE.fish.spotPos then
+                    local avatar = getClientRefs().avatar
+                    if avatar then
+                        local dx = avatar.x - STATE.fish.spotPos.x
+                        local dy = avatar.y - STATE.fish.spotPos.y
+                        if (dx * dx + dy * dy) > 36 then
+                            avatar.x = STATE.fish.spotPos.x
+                            avatar.y = STATE.fish.spotPos.y
+                            avatar.vx = 0
+                            avatar.vy = 0
+                            task.wait(0.15)
+                        end
+                    end
+                end
+                local baitId = baitMap[cfg.bait] or 3633
+                setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
+                net:FireServer("use", targetTile.x, targetTile.y, baitId)
+                nextCastAt = os.clock() + (cfg.castDelay or 1.5)
+            else
+                local castNearby = getClientRefs().net and getClientRefs().net.castNearby
+                if type(castNearby) == "function" then
+                    setFishStatus("Searching for nearest water…")
+                    pcall(castNearby)
+                    nextCastAt = os.clock() + (cfg.castDelay or 1.5)
+                elseif type(isrbxactive) == "function" and isrbxactive() and type(keypress) == "function" and type(keyrelease) == "function" then
+                    setFishStatus("Searching for water (tap F)…")
+                    keypress(0x46)
+                    task.wait(0.05)
+                    keyrelease(0x46)
+                    nextCastAt = os.clock() + (cfg.castDelay or 1.5)
+                else
+                    setFishStatus("Cast manually once (F) near water first.")
+                    nextCastAt = os.clock() + 1.5
+                end
+            end
+        elseif not cfg.autoFishing and not STATE.fish.active then
+            setFishStatus("Idle — enable Auto Fishing to begin.")
+        end
+        task.wait(0.25)
+    end
+end)
+
+-- FPS counter: jumlah frame dalam jendela 1 detik
+local frames = 0
+local lastSample = os.clock()
+STATE.connect(RunService.RenderStepped, function()
+    frames = frames + 1
+    local now = os.clock()
+    local elapsed = now - lastSample
+    if elapsed >= 1 then
+        STATE.data.fps = math.floor(frames / elapsed + 0.5)
+        frames = 0
+        lastSample = now
+    end
+end)
+
+local function readPing()
+    local ok, value = pcall(function()
+        return Stats.Network.ServerStatsItem["Data Ping"]:GetValueString()
+    end)
+    if ok and value then
+        -- "74.98 (12%CV)" -> ambil angka di depan
+        local num = string.match(tostring(value), "([%d%.]+)")
+        if num then
+            return math.floor(tonumber(num) + 0.5)
+        end
+    end
+    return 0
+end
+
+local function updateStats()
+    local d = STATE.data
+    d.players = #Players:GetPlayers()
+    d.ping = readPing()
+
+    -- Gems & World: baca langsung dari HUD game
+    local gems = readHudNumber(GEMS_PATH)
+    if gems then
+        d.gems = gems
+    end
+
+    local worldText = readHudText(WORLD_PATH)
+    if worldText then
+        -- "FISHONMARS  [Locked: weyang]" -> ambil nama sebelum "["
+        local name = worldText:match("^(.-)%s*%[") or worldText
+        name = name:gsub("%s+$", "")
+        if name ~= "" then
+            d.world = name
+        end
+    end
+
+    local identity = LocalPlayer.Name
+    if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= LocalPlayer.Name then
+        identity = string.format("%s (%s)", LocalPlayer.DisplayName, LocalPlayer.Name)
+    end
+
+    if Stat.gems then
+        local gemsStr = tostring(d.gems):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+        local fpsLabel = d.fps >= 50 and "Smooth" or (d.fps >= 30 and "Stable" or "Low")
+        local pingLabel = d.ping <= 90 and "Optimal" or (d.ping <= 160 and "Moderate" or "High")
+        Stat.gems:SetDesc(gemsStr .. " Gems")
+        Stat.fps:SetDesc(string.format("%d FPS  •  %s", d.fps, fpsLabel))
+        Stat.ping:SetDesc(string.format("%d ms  •  %s", d.ping, pingLabel))
+        Stat.players:SetDesc(string.format("%d %s in server", d.players, d.players == 1 and "player" or "players"))
+        Stat.identity:SetDesc(identity)
+        Stat.world:SetDesc(d.world)
+    end
+end
+
+task.spawn(function()
+    while STATE.alive() do
+        pcall(updateStats)
+        task.wait(1)
+    end
+end)
+
+-- restore efek kalau script dimatikan
+STATE.onCleanup(function()
+    for _, conn in ipairs(hiddenConnections) do
+        conn:Disconnect()
+    end
+    pcall(function()
+        if STATE.window and STATE.window.Destroy then
+            STATE.window:Destroy()
+        end
+    end)
+end)
+
+TabDashboard:Select()
