@@ -76,9 +76,9 @@ STATE.data = STATE.data or {
 local cfg = STATE.cfg or {}
 STATE.cfg = cfg
 cfg.autoFishing = cfg.autoFishing or false
-cfg.autoCast = cfg.autoCast or false
+cfg.autoCast = (cfg.autoCast == nil) and true or cfg.autoCast
 cfg.perfectCast = (cfg.perfectCast == nil) and true or cfg.perfectCast
-cfg.autoReel = cfg.autoReel or false
+cfg.autoReel = (cfg.autoReel == nil) and true or cfg.autoReel
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
 cfg.webhookEnabled = cfg.webhookEnabled or false
@@ -330,7 +330,10 @@ local BaitDropdown = TabFishing:Dropdown({
     Value = selectedBait,
     Flag = "bait",
     Callback = function(selected)
-        cfg.bait = selected
+        if type(selected) == "table" then
+            selected = selected[1] or selected.Title or selected.Name
+        end
+        cfg.bait = tostring(selected or "")
     end,
 })
 
@@ -944,6 +947,40 @@ if netOk and net and STATE.namecallHook then
     end)
 end
 
+local function findActiveCtrl(keys)
+    if type(filtergc) ~= "function" then
+        return nil
+    end
+    local matches = filtergc("table", { Keys = keys }, false)
+    if type(matches) ~= "table" then
+        return nil
+    end
+    for i = #matches, 1, -1 do
+        local t = matches[i]
+        if type(t) == "table" and not t.sent and t.blocker and t.blocker.Parent then
+            return t
+        end
+    end
+    return nil
+end
+
+local function findActiveSim()
+    if type(filtergc) ~= "function" then
+        return nil
+    end
+    local matches = filtergc("table", { Keys = { "fish", "x", "width", "progress", "n" } }, false)
+    if type(matches) ~= "table" then
+        return nil
+    end
+    for i = #matches, 1, -1 do
+        local t = matches[i]
+        if type(t) == "table" and type(t.progress) == "number" and t.progress > 0 and t.progress < 1 then
+            return t
+        end
+    end
+    return matches[#matches]
+end
+
 local function runAutoReel(payload)
     if not FishReel or not net then
         return
@@ -952,13 +989,13 @@ local function runAutoReel(payload)
     -- Prioritas 1: kendalikan UI reel asli FishingPanel agar bar hijau bergerak mengikuti ikan secara visual
     if type(filtergc) == "function" then
         local panelCtrl, simState
-        for _ = 1, 12 do
+        for _ = 1, 20 do
             RunService.Heartbeat:Wait()
             if STATE.fish.phase ~= "reel" or not cfg.autoFishing or not cfg.autoReel or not STATE.alive() then
                 return
             end
-            panelCtrl = filtergc("table", { Keys = { "holding", "acc", "sent", "blocker" } }, true)
-            simState = filtergc("table", { Keys = { "fish", "x", "width", "progress", "n" } }, true)
+            panelCtrl = findActiveCtrl({ "holding", "acc", "sent", "blocker" })
+            simState = findActiveSim()
             if panelCtrl and simState then
                 break
             end
@@ -1082,6 +1119,7 @@ if netOk and net then
             local phase = a1.phase or "done"
             STATE.fish.phase = phase
             STATE.fish.active = (phase ~= "done")
+            STATE.fish.phaseChangedAt = os.clock()
 
             if phase == "charge" and cfg.autoFishing and cfg.autoCast then
                 local isPerfect = cfg.perfectCast ~= false
@@ -1092,9 +1130,7 @@ if netOk and net then
                         return
                     end
                     net:FireServer("fishReel", "charge")
-                    local chargeCtrl = type(filtergc) == "function"
-                        and filtergc("table", { Keys = { "t", "held", "sent", "blocker" } }, true)
-                        or nil
+                    local chargeCtrl = findActiveCtrl({ "t", "held", "sent", "blocker" })
                     if chargeCtrl then
                         chargeCtrl.t = 0
                         chargeCtrl.held = true
@@ -1130,6 +1166,16 @@ end
 task.spawn(function()
     local nextCastAt = 0
     while STATE.alive() do
+        -- Anti-stuck: reset jika phase menggantung > 30 detik atau game sudah tidak fishing
+        if STATE.fish.active and STATE.fish.phaseChangedAt then
+            local elapsed = os.clock() - STATE.fish.phaseChangedAt
+            local netRef = getClientRefs().net
+            if elapsed > 30 or (elapsed > 2.5 and netRef and netRef.fishing == false) then
+                STATE.fish.active = false
+                STATE.fish.phase = "done"
+            end
+        end
+
         if cfg.autoFishing and not STATE.fish.active and os.clock() >= nextCastAt then
             local targetTile = STATE.fish.spotTile or findNearestWaterTile() or STATE.fish.lastTile
             if targetTile and netOk and net then
@@ -1148,11 +1194,16 @@ task.spawn(function()
                     end
                 end
                 local baitId = baitMap[cfg.bait]
+                if not baitId and baitValues[1] and baitMap[baitValues[1]] then
+                    cfg.bait = baitValues[1]
+                    baitId = baitMap[cfg.bait]
+                end
                 if not baitId then
                     setFishStatus("No bait in inventory.")
                     nextCastAt = os.clock() + 1.5
                 else
                     setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
+                    STATE.fish.phaseChangedAt = os.clock()
                     net:FireServer("use", targetTile.x, targetTile.y, baitId)
                     nextCastAt = os.clock() + (cfg.castDelay or 1.5)
                 end
