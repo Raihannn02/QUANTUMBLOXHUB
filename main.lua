@@ -122,7 +122,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.5.0"
+local HUB_VERSION = "v1.6.0"
 local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
 
 -- Signature QuantumBlue theme matching the QB logo (#38BDF8 cyan -> #2563EB electric blue)
@@ -896,8 +896,17 @@ local function readHudNumber(path)
     if type(text) ~= "string" then
         return nil
     end
-    local clean = text:gsub(",", "")
-    return tonumber(clean)
+    local ok, clean = pcall(function()
+        return tostring(text):gsub(",", "")
+    end)
+    if not ok or type(clean) ~= "string" then
+        return nil
+    end
+    local n = tonumber(clean)
+    if type(n) ~= "number" then
+        return nil
+    end
+    return n
 end
 
 local function readHudText(path)
@@ -1174,7 +1183,9 @@ if netOk and net then
             elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
                 setFishStatus("Reeling in…")
                 table.clear(STATE.fish.boltQueue)
-                task.spawn(runAutoReel, a1)
+                task.spawn(function()
+                    pcall(runAutoReel, a1)
+                end)
             elseif phase == "done" then
                 STATE.fish.active = false
                 setFishStatus(cfg.autoFishing and "Ready for next cast…" or "Idle — enable Auto Fishing to begin.")
@@ -1187,11 +1198,10 @@ end
 task.spawn(function()
     local nextCastAt = 0
     while STATE.alive() do
-        -- Anti-stuck: reset jika phase menggantung > 30 detik atau game sudah tidak fishing
+        -- Anti-stuck: reset hanya jika phase benar-benar menggantung (> 30 detik tanpa perubahan state)
         if STATE.fish.active and STATE.fish.phaseChangedAt then
             local elapsed = os.clock() - STATE.fish.phaseChangedAt
-            local netRef = getClientRefs().net
-            if elapsed > 30 or (elapsed > 4 and netRef and netRef.fishing == false) then
+            if elapsed > 30 then
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
             end
@@ -1225,6 +1235,8 @@ task.spawn(function()
                 else
                     setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
                     STATE.fish.phaseChangedAt = os.clock()
+                    -- sinkronkan phase lokal segera setelah fire "use" agar loop tidak menembak "use" dobel
+                    STATE.fish.phase = "charge"
                     net:FireServer("use", targetTile.x, targetTile.y, baitId)
                     nextCastAt = os.clock() + (cfg.castDelay or 1.5)
                 end
@@ -1274,7 +1286,10 @@ local function readPing()
         -- "74.98 (12%CV)" -> ambil angka di depan
         local num = string.match(tostring(value), "([%d%.]+)")
         if num then
-            return math.floor(tonumber(num) + 0.5)
+            local n = tonumber(num)
+            if n then
+                return math.floor(n + 0.5)
+            end
         end
     end
     return 0
