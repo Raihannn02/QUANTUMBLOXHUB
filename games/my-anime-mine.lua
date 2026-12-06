@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine Module (v1.1.1)
+    QUANTUMBLOXHUB — My Anime Mine Module (v1.2.0)
     Fully isolated module for My Anime Mine (PlaceId: 79389059854988 / GameId: 10740316645).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -8,9 +8,11 @@
       - Uses official game modules (GameState, MineConfig, MineInventory, MineTradeHistoryConfig).
       - Pure-Executor UI Bridge (queueUI / flushPendingUI) prevents thread-identity capability errors.
       - Separate 1s fast telemetry loop (FPS/Ping/Players) and 3s inventory/index/RecentTrades sync.
-      - Auto Trade Index with official Zone filtering (Z1-Z16 / All Zones), background safety guards,
-        batch trading (up to 8 unique units per session), rate-limit cooldowns, and per-target tracking.
-      - Structured History tab with statistics, filters, clipboard export, and server RecentTrades sync.
+      - Fixed Auto Accept Trade using exact server events (MineTradeShowRequest / MineTradeCancelRequest / MineTradeRespond).
+      - Dedicated Auto Ready toggle (safe Ready & Confirm handling for both sender and receiver accounts).
+      - Multi-Batch Auto-Continue (> 8 units): automatically chains batches of up to 8 unique units per trade
+        until all eligible units in the selected Zone are completed, waiting for server settle/busy flags between batches.
+      - Structured History tab with batch info, statistics, filters, clipboard export, and server RecentTrades sync.
 ]]
 
 local Players = game:GetService("Players")
@@ -41,7 +43,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.1.1"
+    local HUB_VERSION = ctx.version or "v1.2.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -52,7 +54,8 @@ function M.init(ctx)
 
     -- Auto Trade Index configuration (streamlined & safe defaults)
     mam.autoTradeIndex = false
-    mam.autoAcceptFromTarget = mam.autoAcceptFromTarget == true
+    mam.autoAcceptTrade = mam.autoAcceptTrade == true
+    mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
     mam.targetLabel = mam.targetLabel or "Not selected"
     mam.selectedZoneKey = mam.selectedZoneKey or "ALL"
@@ -64,6 +67,7 @@ function M.init(ctx)
     local DEFAULT_BATCH_SIZE = 8
     local DEFAULT_TRADE_DELAY = 2.5
     local DEFAULT_REQUEST_TIMEOUT = 25
+    local MAX_CONSECUTIVE_FAILS = 5
 
     -- Pure-Executor UI Bridge: calling game ModuleScript functions lowers Luau thread identity to 2,
     -- which blocks WindUI:SetDesc() on CoreGui instances. All UI text is queued in a plain table
@@ -179,6 +183,9 @@ function M.init(ctx)
                 local okZ, zName = pcall(cfg.TradeZoneName)
                 return false, "Trading is locked (reach " .. tostring(okZ and zName or "Trade Zone") .. ")."
             end
+        end
+        if LocalPlayer:GetAttribute("MineTradeSettling") == true then
+            return false, "Previous trade is still settling on the server."
         end
         if mg.PendingTrade ~= nil and mg.PendingTrade ~= false then
             return false, "Previous trade is still settling on the server."
@@ -555,7 +562,7 @@ function M.init(ctx)
         end
 
         queueUI("historySummary", string.format(
-            "Sessions: %d  •  Success: %d  •  Units Sent: %d  •  Failed/Cancelled: %d",
+            "Sessions: %d  •  Success: %d  •  Units Traded: %d  •  Failed/Cancelled: %d",
             totalCount, okCount, totalUnitsSent, failCount
         ))
 
@@ -578,11 +585,13 @@ function M.init(ctx)
                         and string.format("%s (@%s)", h.targetDisplay, tostring(h.targetName))
                         or ("@" .. tostring(h.targetName or "Unknown"))
                     local zoneStr = tostring(h.zoneLabel or "All Zones")
+                    local batchTag = (type(h.batchLabel) == "string" and h.batchLabel ~= "") and (" [" .. h.batchLabel .. "]") or ""
                     local notePart = (type(h.note) == "string" and h.note ~= "" and not isOk) and ("  •  " .. h.note) or ""
                     table.insert(lines, string.format(
-                        "[%s] %s  •  %s (ID: %s)\nZone: %s  |  Units (%d): %s%s",
+                        "[%s] %s%s  •  %s (ID: %s)\nZone: %s  |  Units (%d): %s%s",
                         tostring(h.time or "--:--:--"),
                         statusBadge,
+                        batchTag,
                         who,
                         tostring(h.targetUserId or 0),
                         zoneStr,
@@ -646,7 +655,7 @@ function M.init(ctx)
         end
     end
 
-    local function recordTradeHistory(targetInfo, zoneLabel, units, status, note)
+    local function recordTradeHistory(targetInfo, zoneLabel, units, status, note, batchLabel)
         local entry = {
             id = #mam.history + 1,
             time = os.date("%H:%M:%S"),
@@ -654,6 +663,7 @@ function M.init(ctx)
             targetName = targetInfo and targetInfo.name or "Unknown",
             targetUserId = targetInfo and targetInfo.userId or 0,
             zoneLabel = zoneLabel or mam.selectedZoneLabel or "All Zones",
+            batchLabel = batchLabel or "",
             units = units or {},
             unitCount = type(units) == "table" and #units or 0,
             status = status or "Failed",
@@ -668,7 +678,7 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Live Trade Session Listener (GameState.ListenToEvent)
+    -- Live Trade Session & Incoming Request Manager (Verified Game Events)
     -- =========================================================================
     local currentSession = nil
     local sessionReadyAfterAt = 0
@@ -677,9 +687,68 @@ function M.init(ctx)
     local lastClosedSessionId = 0
     local lastClosedReason = nil
     local editSeq = 0
-    local pendingIncomingReqId = nil
-    local pendingIncomingSenderId = nil
+    local isAddingBatchItems = false
+    local lastBatchSentEditId = 0
+
+    -- Incoming request state (MineTradeShowRequest(senderName, senderUserId, requestId))
+    local pendingRequest = nil -- { requestId = number, senderUserId = number, senderName = string, receivedAt = number }
+    local respondedRequestIds = {}
     local eventUnsubscribes = {}
+
+    -- Forward declarations
+    local updateStatusQueueCard
+    local setTradeStatus
+
+    local function hideTradeRequestFrame()
+        pcall(function()
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local mgui = pg and pg:FindFirstChild("MineGui")
+            local frame = mgui and mgui:FindFirstChild("TradeRequestFrame")
+            if frame and frame.Visible then
+                frame.Visible = false
+            end
+        end)
+    end
+
+    local function tryAutoAcceptPendingRequest()
+        if not STATE.alive() or not mam.autoAcceptTrade then
+            return false
+        end
+        if currentSession ~= nil then
+            return false
+        end
+        local req = pendingRequest
+        if not req or type(req.requestId) ~= "number" then
+            return false
+        end
+        if respondedRequestIds[req.requestId] then
+            return false
+        end
+        -- Expire stale requests (> 30s)
+        if os.clock() - (req.receivedAt or 0) > 30 then
+            pendingRequest = nil
+            return false
+        end
+        -- If Target Player is selected, only accept from that Target Player; otherwise accept any incoming request
+        if mam.targetUserId and req.senderUserId and req.senderUserId ~= mam.targetUserId then
+            return false
+        end
+        -- Do not accept while previous trade is still settling
+        if LocalPlayer:GetAttribute("MineTradeSettling") == true then
+            return false
+        end
+
+        respondedRequestIds[req.requestId] = true
+        pendingRequest = nil
+        local ok = sendGameEvent("MineTradeRespond", true, req.requestId)
+        if ok then
+            hideTradeRequestFrame()
+            if not mam.autoTradeIndex and setTradeStatus then
+                setTradeStatus(string.format("Accepted trade request from %s.", tostring(req.senderName or "Player")))
+            end
+        end
+        return ok
+    end
 
     local function bindGameEvent(eventName, handler)
         local gs = getModule("GameState")
@@ -697,6 +766,9 @@ function M.init(ctx)
         end
     end
 
+    -- Snapshot received items for History logging when running in passive receiver mode
+    local lastSessionSnapshot = nil
+
     bindGameEvent("MineTradeSync", function(session)
         if type(session) ~= "table" or type(session.SessionId) ~= "number" then
             return
@@ -708,6 +780,7 @@ function M.init(ctx)
         if isNew then
             editSeq = tonumber(session.LastEditId) or 0
             sessionReachedSaving = false
+            pendingRequest = nil
         else
             editSeq = math.max(editSeq, tonumber(session.LastEditId) or 0)
         end
@@ -717,6 +790,25 @@ function M.init(ctx)
         if session.Stage == "saving" or session.Stage == "countdown" then
             sessionReachedSaving = true
         end
+
+        -- Save lightweight snapshot for passive receiver history logging
+        if not mam.autoTradeIndex then
+            local gotUnits = {}
+            if type(session.Get) == "table" then
+                for k, cnt in pairs(session.Get) do
+                    if (tonumber(cnt) or 0) > 0 then
+                        local name = tostring(k):match("^([^|]+)") or tostring(k)
+                        table.insert(gotUnits, { key = k, name = name, display = name, count = tonumber(cnt) or 1 })
+                    end
+                end
+            end
+            lastSessionSnapshot = {
+                sessionId = session.SessionId,
+                partnerUserId = tonumber(session.PartnerUserId) or 0,
+                partnerName = tostring(session.PartnerName or "Partner"),
+                gotUnits = gotUnits,
+            }
+        end
     end)
 
     bindGameEvent("MineTradeClosed", function(reason, sessionId)
@@ -725,40 +817,186 @@ function M.init(ctx)
         end
         lastClosedSessionId = math.max(lastClosedSessionId, sessionId)
         lastClosedReason = reason
+        local wasSaving = sessionReachedSaving
         if currentSession and currentSession.SessionId == sessionId then
             currentSession = nil
         end
+
+        -- If passive receiver mode completed a trade, record it in History
+        if not mam.autoTradeIndex and lastSessionSnapshot and lastSessionSnapshot.sessionId == sessionId then
+            local snap = lastSessionSnapshot
+            lastSessionSnapshot = nil
+            if wasSaving and #snap.gotUnits > 0 then
+                local partnerPlr = findPlayerByUserId(snap.partnerUserId)
+                recordTradeHistory(
+                    {
+                        userId = snap.partnerUserId,
+                        name = partnerPlr and partnerPlr.Name or snap.partnerName,
+                        displayName = partnerPlr and partnerPlr.DisplayName or snap.partnerName,
+                    },
+                    "Received",
+                    snap.gotUnits,
+                    "Success",
+                    "",
+                    "Received"
+                )
+                if setTradeStatus then
+                    setTradeStatus(string.format("Received %d unit stacks from @%s.", #snap.gotUnits, snap.partnerName))
+                end
+            end
+        end
     end)
 
-    local function handleIncomingInvite(reqId, senderUserId)
-        if not reqId then
+    -- Exact game event from MineTradeClient: MineTradeShowRequest(senderName, senderUserId, requestId)
+    bindGameEvent("MineTradeShowRequest", function(senderName, senderUserId, requestId)
+        if type(requestId) ~= "number" then
             return
         end
-        pendingIncomingReqId = reqId
-        pendingIncomingSenderId = tonumber(senderUserId)
-        if mam.autoAcceptFromTarget and mam.targetUserId and pendingIncomingSenderId == mam.targetUserId then
-            task.delay(0.35, function()
-                if STATE.alive() and mam.autoAcceptFromTarget and pendingIncomingReqId == reqId then
-                    sendGameEvent("MineTradeRespond", true, reqId)
+        if currentSession ~= nil then
+            return
+        end
+        pendingRequest = {
+            requestId = requestId,
+            senderUserId = tonumber(senderUserId),
+            senderName = tostring(senderName or "Player"),
+            receivedAt = os.clock(),
+        }
+        if mam.autoAcceptTrade then
+            task.delay(0.25, function()
+                if STATE.alive() and mam.autoAcceptTrade then
+                    tryAutoAcceptPendingRequest()
                 end
             end)
         end
-    end
+    end)
 
-    bindGameEvent("MineTradeInvite", handleIncomingInvite)
-    bindGameEvent("MineTradeRequest", handleIncomingInvite)
+    bindGameEvent("MineTradeCancelRequest", function(requestId)
+        if pendingRequest and pendingRequest.requestId == requestId then
+            pendingRequest = nil
+        end
+    end)
 
     -- =========================================================================
-    -- Auto Trade Index Engine (Run-Token, Zone-Filtered, Safe State Machine)
+    -- Dedicated Auto Ready Engine (Safe for Both Sender & Receiver Accounts)
+    -- =========================================================================
+    local autoReadyRunToken = 0
+    local lastReadySentKey = nil
+    local lastConfirmSentKey = nil
+    local lastReadyActionAt = 0
+
+    local function countOfferStacks(tbl)
+        if type(tbl) ~= "table" then
+            return 0
+        end
+        local n = 0
+        for _, v in pairs(tbl) do
+            if (tonumber(v) or 0) > 0 then
+                n = n + 1
+            end
+        end
+        return n
+    end
+
+    local function tryAutoReadyStep()
+        if not STATE.alive() or not mam.autoReady then
+            return
+        end
+        local s = currentSession
+        if not s or type(s.SessionId) ~= "number" then
+            return
+        end
+        -- Never press Ready while Auto Trade Index is still adding batch units
+        if isAddingBatchItems then
+            return
+        end
+        local now = os.clock()
+        if now - lastReadyActionAt < 0.6 then
+            return
+        end
+
+        local revKey = tostring(s.SessionId) .. ":" .. tostring(s.Revision or 0)
+
+        if s.Stage == "negotiate" then
+            if s.MeReady then
+                return
+            end
+            if now < (sessionReadyAfterAt + 0.2) then
+                return
+            end
+            -- If Auto Trade Index is active, ensure server acknowledged our last added item
+            if mam.autoTradeIndex and (tonumber(s.LastEditId) or 0) < lastBatchSentEditId then
+                return
+            end
+            -- In passive/receiver mode, wait until partner is Ready or at least 1 stack is offered
+            if not mam.autoTradeIndex then
+                local hasOffers = (countOfferStacks(s.Get) > 0) or (countOfferStacks(s.Give) > 0)
+                if not s.ThemReady and not hasOffers then
+                    return
+                end
+                -- If partner hasn't clicked Ready yet, wait for partner to finish adding their batch
+                if not s.ThemReady then
+                    return
+                end
+            end
+
+            if lastReadySentKey ~= revKey then
+                lastReadySentKey = revKey
+                lastReadyActionAt = now
+                sendGameEvent("MineTradeReady", true, s.SessionId, s.Revision)
+                if not mam.autoTradeIndex and setTradeStatus then
+                    setTradeStatus("Auto Ready — Ready sent, waiting for Confirm stage...")
+                end
+            end
+        elseif s.Stage == "confirm" then
+            if s.MeConfirmed then
+                return
+            end
+            if now < (sessionConfirmAfterAt + 0.2) then
+                return
+            end
+            if lastConfirmSentKey ~= revKey then
+                lastConfirmSentKey = revKey
+                lastReadyActionAt = now
+                sendGameEvent("MineTradeConfirm", s.SessionId, s.Revision)
+                if not mam.autoTradeIndex and setTradeStatus then
+                    setTradeStatus("Auto Ready — Trade confirmed, waiting for partner...")
+                end
+            end
+        end
+    end
+
+    local function startAutoReadyLoop()
+        autoReadyRunToken = autoReadyRunToken + 1
+        local token = autoReadyRunToken
+
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoReady and autoReadyRunToken == token do
+                pcall(tryAutoReadyStep)
+                task.wait(0.25)
+            end
+        end)
+    end
+
+    local function stopAutoReadyLoop()
+        autoReadyRunToken = autoReadyRunToken + 1
+        lastReadySentKey = nil
+        lastConfirmSentKey = nil
+    end
+
+    -- =========================================================================
+    -- Auto Trade Index Engine (Multi-Batch > 8 Units, Zone-Filtered, Run-Token)
     -- =========================================================================
     local autoTradeRunToken = 0
     local statusQueuePara = nil
 
-    local function updateStatusQueueCard()
+    updateStatusQueueCard = function()
         local eligible, totalOwnedAll, totalOwnedInZone = collectTradeableUnits(mam.targetUserId, mam.selectedZoneKey)
         local zoneInfo = zoneByKey[mam.selectedZoneKey]
         local poolInfo = zoneInfo and string.format("%d/%d owned", totalOwnedInZone, zoneInfo.poolCount)
             or string.format("%d owned", totalOwnedInZone)
+
+        local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
+        local estBatches = #eligible > 0 and math.ceil(#eligible / maxStacks) or 0
 
         local preview = {}
         for i = 1, math.min(5, #eligible) do
@@ -773,18 +1011,20 @@ function M.init(ctx)
             or (mam.targetUserId and "All eligible units in this zone are completed." or "Select a Target Player to begin.")
 
         queueUI("statusQueue", string.format(
-            "Status: %s\nTarget: %s  •  Zone: %s\nReady to Send: %d units (%s, Total Owned: %d)\nQueue: %s",
+            "Status: %s\nTarget: %s  •  Zone: %s\nReady to Send: %d units (%d batch%s)  •  %s (Total: %d)\nQueue: %s",
             tostring(mam.statusText),
             targetLine,
             tostring(mam.selectedZoneLabel),
             #eligible,
+            estBatches,
+            estBatches == 1 and "" or "es",
             poolInfo,
             totalOwnedAll,
             nextLine
         ))
     end
 
-    local function setTradeStatus(msg)
+    setTradeStatus = function(msg)
         mam.statusText = tostring(msg or "Idle")
         updateStatusQueueCard()
     end
@@ -792,17 +1032,43 @@ function M.init(ctx)
     local function stopAutoTrade(reason)
         autoTradeRunToken = autoTradeRunToken + 1
         mam.autoTradeIndex = false
+        isAddingBatchItems = false
         if reason then
             setTradeStatus("Stopped — " .. tostring(reason))
         end
     end
 
-    local function executeOneTradeBatch(targetPlayer, zoneLabel, batch, token)
+    local function waitForSettleBetweenBatches(targetPlayer, token, maxWaitSec)
+        local cfg = getModule("MineConfig")
+        local attrBusy = (cfg and cfg.TradeBusyAttribute) or "MineTradeBusy"
+        local deadline = os.clock() + (maxWaitSec or 10)
+        while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
+            if not targetPlayer or not targetPlayer.Parent then
+                return false
+            end
+            local mg = getMineData()
+            local selfSettling = LocalPlayer:GetAttribute("MineTradeSettling") == true
+            local selfBusy = LocalPlayer:GetAttribute(attrBusy) == true
+            local targetBusy = targetPlayer:GetAttribute(attrBusy) == true
+            local pendingFlag = mg and (mg.PendingTrade ~= nil and mg.PendingTrade ~= false)
+            if not currentSession and not selfSettling and not selfBusy and not targetBusy and not pendingFlag then
+                return true
+            end
+            if os.clock() >= deadline then
+                return true
+            end
+            task.wait(0.3)
+        end
+        return false
+    end
+
+    local function executeOneTradeBatch(targetPlayer, zoneLabel, batch, batchNum, totalBatches, token)
         local targetInfo = {
             userId = targetPlayer.UserId,
             name = targetPlayer.Name,
             displayName = targetPlayer.DisplayName,
         }
+        local batchLabel = string.format("Batch %d/%d", batchNum, math.max(batchNum, totalBatches))
 
         local function isStillValid()
             return STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token and targetPlayer.Parent ~= nil
@@ -812,14 +1078,14 @@ function M.init(ctx)
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             local okPlayer, playerReason = getPlayerTradeStatus(targetPlayer)
             if not okPlayer then
-                setTradeStatus("Waiting for target: " .. tostring(playerReason))
+                setTradeStatus(string.format("[%s] Waiting for target: %s", batchLabel, tostring(playerReason)))
                 return "wait", playerReason
             end
 
-            setTradeStatus(string.format("Sending trade request to %s (%d units)...", formatPlayerTag(targetPlayer), #batch))
+            setTradeStatus(string.format("[%s] Sending trade request to %s (%d units)...", batchLabel, formatPlayerTag(targetPlayer), #batch))
             local sentOk, sendErr = sendGameEvent("MineTradeRequest", targetPlayer.UserId)
             if not sentOk then
-                recordTradeHistory(targetInfo, zoneLabel, batch, "Failed", tostring(sendErr))
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Failed", tostring(sendErr), batchLabel)
                 return "failed", tostring(sendErr)
             end
 
@@ -836,8 +1102,8 @@ function M.init(ctx)
             end
 
             if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
-                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Target did not respond (" .. DEFAULT_REQUEST_TIMEOUT .. "s)")
-                setTradeStatus("Timeout — target did not accept the request.")
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Target did not respond (" .. DEFAULT_REQUEST_TIMEOUT .. "s)", batchLabel)
+                setTradeStatus(string.format("[%s] Timeout — target did not accept the request.", batchLabel))
                 return "timeout", "Request timeout"
             end
         end
@@ -845,13 +1111,18 @@ function M.init(ctx)
         local activeSessionId = currentSession.SessionId
         sessionReachedSaving = false
         lastClosedReason = nil
+        lastReadySentKey = nil
+        lastConfirmSentKey = nil
 
-        -- 2. Negotiate stage: add batch units (1x per unique unit)
-        setTradeStatus(string.format("Adding %d units to trade window...", #batch))
+        -- 2. Negotiate stage: add batch units (1x per unique unit) while holding Auto Ready guard
+        isAddingBatchItems = true
+        setTradeStatus(string.format("[%s] Adding %d units to trade window...", batchLabel, #batch))
         local lastSentEditId = editSeq
+
         for idx, unit in ipairs(batch) do
             if not isStillValid() or not currentSession or currentSession.SessionId ~= activeSessionId then
-                recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", "Session closed while adding units")
+                isAddingBatchItems = false
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", "Session closed while adding units", batchLabel)
                 return "cancelled", "Session closed"
             end
             if currentSession.Stage ~= "negotiate" then
@@ -859,8 +1130,9 @@ function M.init(ctx)
             end
             editSeq = editSeq + 1
             lastSentEditId = editSeq
+            lastBatchSentEditId = editSeq
             sendGameEvent("MineTradeSetItem", unit.key, 1, activeSessionId, editSeq)
-            setTradeStatus(string.format("Adding unit %d/%d: %s", idx, #batch, unit.display))
+            setTradeStatus(string.format("[%s] Adding unit %d/%d: %s", batchLabel, idx, #batch, unit.display))
             task.wait(0.2)
         end
 
@@ -878,59 +1150,54 @@ function M.init(ctx)
             task.wait(0.15)
         end
 
+        isAddingBatchItems = false
+
         if not isStillValid() then
             return "stopped", "Stopped by user"
         end
         if not currentSession or currentSession.SessionId ~= activeSessionId then
-            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", "Cancelled before Ready")
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", "Cancelled before Ready", batchLabel)
             return "cancelled", "Cancelled before Ready"
         end
 
-        -- 3. Ready & Confirm stages
-        if currentSession.Stage == "negotiate" and not currentSession.MeReady then
-            setTradeStatus("Ready sent — waiting for partner...")
-            sendGameEvent("MineTradeReady", true, activeSessionId, currentSession.Revision)
-        end
-
-        local confirmSentRev = nil
+        -- 3. Ready & Confirm stages (respects Auto Ready toggle)
         local sessionDeadline = os.clock() + 90
         while isStillValid() and currentSession and currentSession.SessionId == activeSessionId do
             local stage = currentSession.Stage
             if stage == "negotiate" then
-                if not currentSession.MeReady and os.clock() >= (sessionReadyAfterAt + 0.2) then
-                    sendGameEvent("MineTradeReady", true, activeSessionId, currentSession.Revision)
-                end
-                setTradeStatus("Negotiate — waiting for partner to Ready...")
-            elseif stage == "confirm" then
-                if not currentSession.MeConfirmed then
-                    if os.clock() >= (sessionConfirmAfterAt + 0.15) and confirmSentRev ~= currentSession.Revision then
-                        confirmSentRev = currentSession.Revision
-                        setTradeStatus("Confirm — sending trade confirmation...")
-                        sendGameEvent("MineTradeConfirm", activeSessionId, currentSession.Revision)
-                    else
-                        setTradeStatus("Confirm — waiting for review timer...")
-                    end
+                if mam.autoReady then
+                    tryAutoReadyStep()
+                    setTradeStatus(string.format("[%s] Negotiate — Ready sent, waiting for partner...", batchLabel))
                 else
-                    setTradeStatus("Confirmed — waiting for partner to Confirm...")
+                    setTradeStatus(string.format("[%s] Units loaded — Click Ready (or enable Auto Ready)...", batchLabel))
+                end
+            elseif stage == "confirm" then
+                if mam.autoReady then
+                    tryAutoReadyStep()
+                    setTradeStatus(currentSession.MeConfirmed
+                        and string.format("[%s] Confirmed — waiting for partner...", batchLabel)
+                        or string.format("[%s] Confirm — waiting for review timer...", batchLabel))
+                else
+                    setTradeStatus(string.format("[%s] Confirm stage — Click Confirm (or enable Auto Ready)...", batchLabel))
                 end
             elseif stage == "countdown" then
                 sessionReachedSaving = true
-                setTradeStatus("Countdown — finalizing trade...")
+                setTradeStatus(string.format("[%s] Countdown — finalizing trade...", batchLabel))
             elseif stage == "saving" then
                 sessionReachedSaving = true
-                setTradeStatus("Saving — server is saving the trade...")
+                setTradeStatus(string.format("[%s] Saving — server is saving the trade...", batchLabel))
             end
 
             if os.clock() > sessionDeadline then
                 sendGameEvent("MineTradeCancel", activeSessionId)
-                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Partner took too long in trade window")
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Partner took too long in trade window", batchLabel)
                 return "timeout", "Trade session timeout"
             end
             task.wait(0.25)
         end
 
         -- 4. Evaluate session outcome
-        task.wait(0.45)
+        task.wait(0.5)
         local succeeded = sessionReachedSaving
         if not succeeded and type(lastClosedReason) == "string" then
             local low = string.lower(lastClosedReason)
@@ -945,13 +1212,13 @@ function M.init(ctx)
                 bucket[u.name] = true
             end
             syncSentFromRecentTrades()
-            recordTradeHistory(targetInfo, zoneLabel, batch, "Success", "")
-            setTradeStatus(string.format("Successfully traded %d units (%s) to %s!", #batch, zoneLabel, formatPlayerTag(targetPlayer)))
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Success", "", batchLabel)
+            setTradeStatus(string.format("[%s] Traded %d units (%s) to %s!", batchLabel, #batch, zoneLabel, formatPlayerTag(targetPlayer)))
             return "success", nil
         else
             local reasonText = (type(lastClosedReason) == "string" and lastClosedReason ~= "") and lastClosedReason or "Cancelled"
-            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", reasonText)
-            setTradeStatus("Trade cancelled: " .. reasonText)
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancelled", reasonText, batchLabel)
+            setTradeStatus(string.format("[%s] Trade cancelled: %s", batchLabel, reasonText))
             return "cancelled", reasonText
         end
     end
@@ -963,13 +1230,15 @@ function M.init(ctx)
 
         STATE.spawn(function()
             local consecutiveFails = 0
+            local completedBatches = 0
+            local totalUnitsTradedInRun = 0
             syncSentFromRecentTrades()
 
             while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
                 local ready, readyErr = isTradingReady()
                 if not ready then
                     setTradeStatus("Paused — " .. tostring(readyErr))
-                    task.wait(2.5)
+                    task.wait(2.0)
                 elseif not mam.targetUserId then
                     setTradeStatus("Waiting — Select a Target Player first.")
                     task.wait(1.5)
@@ -991,8 +1260,12 @@ function M.init(ctx)
                     updateStatusQueueCard()
 
                     if #eligible == 0 then
-                        setTradeStatus("Completed! No eligible units left in " .. tostring(activeZoneLabel))
-                        STATE.notify("Auto Trade Index", "All eligible units in " .. tostring(activeZoneLabel) .. " have been traded!", 4)
+                        local summaryMsg = completedBatches > 0
+                            and string.format("Completed! Sent %d units across %d batch%s in %s.",
+                                totalUnitsTradedInRun, completedBatches, completedBatches == 1 and "" or "es", tostring(activeZoneLabel))
+                            or ("Completed! No eligible units left in " .. tostring(activeZoneLabel))
+                        setTradeStatus(summaryMsg)
+                        STATE.notify("Auto Trade Index", summaryMsg, 4)
                         stopAutoTrade("Zone queue completed")
                         if autoTradeToggle and autoTradeToggle.Set then
                             pcall(function() autoTradeToggle:Set(false) end)
@@ -1001,25 +1274,50 @@ function M.init(ctx)
                     end
 
                     local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
+                    local remainingBatches = math.ceil(#eligible / maxStacks)
+                    local currentBatchNum = completedBatches + 1
+                    local totalPlannedBatches = completedBatches + remainingBatches
+
                     local batch = {}
                     for i = 1, math.min(maxStacks, #eligible) do
                         table.insert(batch, eligible[i])
                     end
 
-                    local outcome = executeOneTradeBatch(targetPlayer, activeZoneLabel, batch, token)
+                    local outcome = executeOneTradeBatch(targetPlayer, activeZoneLabel, batch, currentBatchNum, totalPlannedBatches, token)
                     updateStatusQueueCard()
 
                     if outcome == "success" then
                         consecutiveFails = 0
-                        task.wait(DEFAULT_TRADE_DELAY)
+                        completedBatches = completedBatches + 1
+                        totalUnitsTradedInRun = totalUnitsTradedInRun + #batch
+
+                        -- Check if more units remain in this Zone (> 8 unit multi-batch continuation)
+                        local remaining = collectTradeableUnits(targetPlayer.UserId, activeZoneKey)
+                        if #remaining > 0 and STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token then
+                            setTradeStatus(string.format(
+                                "Batch %d done (%d units left in %s) — Preparing next batch...",
+                                completedBatches, #remaining, tostring(activeZoneLabel)
+                            ))
+                            waitForSettleBetweenBatches(targetPlayer, token, 10)
+                            task.wait(DEFAULT_TRADE_DELAY)
+                        end
                     elseif outcome == "stopped" then
                         break
                     elseif outcome == "wait" then
                         task.wait(2.0)
                     else
                         consecutiveFails = consecutiveFails + 1
+                        if consecutiveFails >= MAX_CONSECUTIVE_FAILS then
+                            local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
+                            STATE.notify("Auto Trade Index", stopMsg, 4)
+                            stopAutoTrade(stopMsg)
+                            if autoTradeToggle and autoTradeToggle.Set then
+                                pcall(function() autoTradeToggle:Set(false) end)
+                            end
+                            break
+                        end
                         local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
-                        setTradeStatus(string.format("Cooling down %.1fs before next attempt...", backoff))
+                        setTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
                         task.wait(backoff)
                     end
                 end
@@ -1104,7 +1402,7 @@ function M.init(ctx)
 
     TabTrade:Dropdown({
         Title = "Select Zone",
-        Desc = "Filter units by a specific Zone (only trades units from the selected Zone).",
+        Desc = "Filter units by a specific Zone (auto-continues multi-batch if > 8 units).",
         Values = getZoneDropdownValues(),
         Value = mam.selectedZoneLabel,
         Callback = function(selected)
@@ -1130,7 +1428,7 @@ function M.init(ctx)
 
     autoTradeToggle = TabTrade:Toggle({
         Title = "Start Auto Trade Index",
-        Desc = "Automatically send unique units in safe batches (up to 8 per trade).",
+        Desc = "Automatically sends unique units in chained batches (up to 8 per trade) until the Zone completes.",
         Value = false,
         Callback = function(enabled)
             mam.autoTradeIndex = enabled == true
@@ -1153,11 +1451,28 @@ function M.init(ctx)
     })
 
     TabTrade:Toggle({
-        Title = "Auto Accept Trade (Target)",
-        Desc = "Automatically accept incoming trade requests from the selected Target Player.",
-        Value = mam.autoAcceptFromTarget,
+        Title = "Auto Accept Trade",
+        Desc = "Automatically accept incoming trade requests (from selected Target Player, or any player if none selected).",
+        Value = mam.autoAcceptTrade,
         Callback = function(v)
-            mam.autoAcceptFromTarget = v == true
+            mam.autoAcceptTrade = v == true
+            if mam.autoAcceptTrade then
+                tryAutoAcceptPendingRequest()
+            end
+        end,
+    })
+
+    TabTrade:Toggle({
+        Title = "Auto Ready",
+        Desc = "Automatically press Ready & Confirm once batch units are loaded and review timers finish.",
+        Value = mam.autoReady,
+        Callback = function(v)
+            mam.autoReady = v == true
+            if mam.autoReady then
+                startAutoReadyLoop()
+            else
+                stopAutoReadyLoop()
+            end
         end,
     })
 
@@ -1231,7 +1546,7 @@ function M.init(ctx)
 
     historySummaryPara = TabHistory:Paragraph({
         Title = "Trade Statistics",
-        Desc = "Sessions: 0  •  Success: 0  •  Units Sent: 0  •  Failed/Cancelled: 0",
+        Desc = "Sessions: 0  •  Success: 0  •  Units Traded: 0  •  Failed/Cancelled: 0",
         Image = "clipboard-list",
         ImageSize = 18,
     })
@@ -1287,10 +1602,12 @@ function M.init(ctx)
         Callback = function()
             local lines = { "=== QUANTUMBLOXHUB — My Anime Mine Trade History ===" }
             for _, h in ipairs(mam.history) do
+                local batchPart = (type(h.batchLabel) == "string" and h.batchLabel ~= "") and (" [" .. h.batchLabel .. "]") or ""
                 table.insert(lines, string.format(
-                    "[%s] [%s] -> %s (@%s | ID:%s) | Zone: %s | Units(%d): %s",
+                    "[%s] [%s]%s -> %s (@%s | ID:%s) | Zone: %s | Units(%d): %s",
                     tostring(h.time or ""),
                     tostring(h.status or ""),
+                    batchPart,
                     tostring(h.targetDisplay or ""),
                     tostring(h.targetName or ""),
                     tostring(h.targetUserId or 0),
@@ -1323,28 +1640,25 @@ function M.init(ctx)
     local TabChangelogs = Window:Tab({ Title = "Changelogs", Icon = "file-clock" })
     TabChangelogs:Section({ Title = "Release Notes", Icon = "sparkles" })
     TabChangelogs:Paragraph({
-        Title = "v1.1.1 — Full English UI Standardization",
+        Title = "v1.2.0 — Auto Accept Fix, Auto Ready & Multi-Batch Chaining",
         Desc = table.concat({
-            "• Standardized all UI labels, descriptions, live status messages, notifications, trade logs, and changelogs to clean English.",
-            "• Preserved Pure-Executor UI Bridge, real-time Dashboard telemetry, Zone filtering, and server RecentTrades sync.",
+            "• Fixed Auto Accept Trade using exact server events (MineTradeShowRequest / MineTradeCancelRequest / MineTradeRespond) with anti-spam & settle guards.",
+            "• Added dedicated Auto Ready toggle with review-timer, revision-dedupe, and batch-loading guards for both sender and receiver accounts.",
+            "• Added Multi-Batch Auto-Continue (> 8 units): automatically chains batches of up to 8 unique units until the selected Zone completes, with server settle waits and per-batch History logging.",
         }, "\n"),
+        Image = "zap",
+        ImageSize = 18,
+    })
+    TabChangelogs:Paragraph({
+        Title = "v1.1.1 — Full English UI Standardization",
+        Desc = "• Standardized all UI labels, descriptions, live status messages, notifications, trade logs, and changelogs to clean English.",
         Image = "globe",
         ImageSize = 18,
     })
     TabChangelogs:Paragraph({
         Title = "v1.1.0 — Telemetry Fix, Zone Filter & UI Overhaul",
-        Desc = table.concat({
-            "• Fixed Dashboard live telemetry (FPS, Ping via GetNetworkPing, Server Population, and Unit Inventory & Index).",
-            "• Added official Zone selector (Z1-Z16 + All Zones) with live eligible unit queue summary.",
-            "• Streamlined Auto Trade Index and redesigned History tab layout with server RecentTrades sync.",
-        }, "\n"),
+        Desc = "• Fixed Dashboard telemetry with Pure-Executor UI Bridge, added official Zone selector (Z1-Z16), and redesigned Auto Trade & History tabs.",
         Image = "check-circle",
-        ImageSize = 18,
-    })
-    TabChangelogs:Paragraph({
-        Title = "v1.0.0 — Initial Release",
-        Desc = "• Isolated My Anime Mine module with Auto Trade Index & History powered by official GameState events.",
-        Image = "history",
         ImageSize = 18,
     })
 
@@ -1467,6 +1781,11 @@ function M.init(ctx)
         pcall(updateHistoryUI)
     end
 
+    -- Start Auto Ready loop if enabled by default
+    if mam.autoReady then
+        startAutoReadyLoop()
+    end
+
     -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (identity stays 8)
     STATE.spawn(function()
         local lastFastAt = 0
@@ -1481,20 +1800,26 @@ function M.init(ctx)
         end
     end)
 
-    -- Loop 2 (Game Data Thread): Inventory, Index & RecentTrades sync (3s)
+    -- Loop 2 (Game Data Thread): Inventory, Index, RecentTrades & pending Auto Accept check (3s)
     STATE.spawn(function()
         syncSentFromRecentTrades()
         while STATE.alive() do
             updateInventoryAndHistory()
+            if mam.autoAcceptTrade and pendingRequest then
+                pcall(tryAutoAcceptPendingRequest)
+            end
             task.wait(3)
         end
     end)
 
     STATE.onCleanup(function()
         stopAutoTrade("Module cleanup")
+        stopAutoReadyLoop()
         currentSession = nil
-        pendingIncomingReqId = nil
-        pendingIncomingSenderId = nil
+        pendingRequest = nil
+        lastSessionSnapshot = nil
+        isAddingBatchItems = false
+        table.clear(respondedRequestIds)
         for _, unsub in ipairs(eventUnsubscribes) do
             if type(unsub) == "function" then
                 pcall(unsub)
