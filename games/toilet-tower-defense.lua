@@ -42,7 +42,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.0.1"
+    local HUB_VERSION = ctx.version or "v2.0.2"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -446,6 +446,9 @@ function M.init(ctx)
         })
     end
 
+    -- Pilih TabDashboard segera agar konten kanan langsung tampil tanpa menunggu tab lain selesai dibangun
+    pcall(function() TabDashboard:Select() end)
+
     -- ============================================================
     -- Tab 2: Match & Farm (Perombakan Total)
     -- ============================================================
@@ -763,20 +766,24 @@ function M.init(ctx)
     local lastDiffSentForQueue = nil
     local lastStartSentAt = 0
 
-    local fw = getFramework()
-    if fw and fw.Network and type(fw.Network.Fired) == "function" then
-        pcall(function()
-            local sig = fw.Network.Fired("QueueLeaderChanged")
-            if sig and sig.Connect then
-                STATE.connect(sig, function(info)
-                    if type(info) == "table" and info.queueLeader == LocalPlayer then
-                        activeQueueId = info.queueId
-                        activeQueueInfo = info
-                    elseif type(info) == "table" and activeQueueId == info.queueId and info.queueLeader ~= LocalPlayer then
-                        activeQueueId = nil
-                        activeQueueInfo = nil
-                    end
-                end)
+    -- Hubungkan QueueLeaderChanged di thread terpisah & HANYA saat di Lobby,
+    -- karena di dalam Match identifier "QueueLeaderChanged" tidak ada dan Fired() akan yield selamanya.
+    if isInLobby() then
+        STATE.spawn(function()
+            local fw = getFramework()
+            if fw and fw.Network and type(fw.Network.Fired) == "function" then
+                local sig = fw.Network.Fired("QueueLeaderChanged")
+                if STATE.alive() and sig and sig.Connect then
+                    STATE.connect(sig, function(info)
+                        if type(info) == "table" and info.queueLeader == LocalPlayer then
+                            activeQueueId = info.queueId
+                            activeQueueInfo = info
+                        elseif type(info) == "table" and activeQueueId == info.queueId and info.queueLeader ~= LocalPlayer then
+                            activeQueueId = nil
+                            activeQueueInfo = nil
+                        end
+                    end)
+                end
             end
         end)
     end
@@ -1065,6 +1072,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.0.2",
+            date = "2026-12-06",
+            items = {
+                "Fix blank UI / missing Changelogs & Settings tabs inside Matches",
+                "Moved QueueLeaderChanged listener to Lobby-only non-blocking spawn (fixed infinite yield in Matches)",
+                "Select Dashboard immediately after creation so right content pane always renders",
+            },
+        },
         {
             version = "v2.0.1",
             date = "2026-12-06",
