@@ -89,6 +89,13 @@ cfg.autoFishing = cfg.autoFishing or false
 cfg.autoCast = (cfg.autoCast == nil) and false or cfg.autoCast
 cfg.perfectCast = (cfg.perfectCast == nil) and false or cfg.perfectCast
 cfg.autoReel = (cfg.autoReel == nil) and false or cfg.autoReel
+
+-- QBX_TEST_FORCE: hanya untuk pengujian lokal, dihapus sebelum commit
+if true then
+    cfg.autoFishing = true
+    cfg.autoCast = true
+    cfg.autoReel = true
+end
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
 cfg.webhookEnabled = cfg.webhookEnabled or false
@@ -122,7 +129,15 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.0"
+local HUB_VERSION = "v1.6.2"
+local QBX_DEBUG = true
+local QBX_TEST_NO_SEND = false
+
+local function dbg(msg)
+    if QBX_DEBUG then
+        print("[QBX] " .. msg)
+    end
+end
 local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
 
 -- Signature QuantumBlue theme matching the QB logo (#38BDF8 cyan -> #2563EB electric blue)
@@ -468,11 +483,19 @@ local function showSpotMarker(tileX, tileY, duration)
     end)
 end
 
+local diagWaterFail, diagWaterEmpty = 0, 0
+
 local function findNearestWaterTile()
     local refs = getClientRefs()
     local avatar = refs.avatar
     local st = refs.state
     if not avatar or not st or not st.world or not WaterMod then
+        diagWaterFail = (diagWaterFail or 0) + 1
+        if diagWaterFail % 10 == 1 then
+            dbg(string.format("WATER: guard fail avatar=%s st=%s world=%s WaterMod=%s",
+                tostring(avatar ~= nil), tostring(st ~= nil),
+                tostring(st and st.world ~= nil), tostring(WaterMod ~= nil)))
+        end
         return nil
     end
     local world = st.world
@@ -518,6 +541,10 @@ local function findNearestWaterTile()
     end
     if bestX then
         return { x = bestX, y = bestY }
+    end
+    diagWaterEmpty = (diagWaterEmpty or 0) + 1
+    if diagWaterEmpty % 10 == 1 then
+        dbg(string.format("WATER: scan empty px=%d py=%d w=%d h=%d", px, py, w, h))
     end
     return nil
 end
@@ -698,6 +725,59 @@ TabBfg:Paragraph({
     Image = "clock",
     ImageSize = 32,
 })
+
+-- ============================================================
+-- Tab: Changelogs
+-- ============================================================
+local TabChangelog = Window:Tab({
+    Title = "Changelogs",
+    Icon = "scroll-text",
+})
+
+local CHANGELOGS = {
+    {
+        version = "v1.6.2",
+        date = "2026-12-06",
+        items = {
+            "Fix Auto Reel: reel bar now follows the fish instead of staying still",
+            "Fix 'Reel In' never being sent (test flag left enabled)",
+            "Detect the live reel minigame (ignore stale data from previous rounds)",
+            "Velocity-aware bar control for smoother fish tracking",
+            "Wait up to 4s for the reel panel before using fallback",
+            "No more conflicting hidden-sim result while the panel is active",
+            "Added Changelogs tab",
+        },
+    },
+    {
+        version = "v1.6.1",
+        items = {
+            "Fix Auto Reel fallback when state disappears",
+            "Fix Auto Reel holding loop exit via sent/timeout/state",
+        },
+    },
+    {
+        version = "v1.6.0",
+        items = {
+            "Auto Fishing fixes: safe tonumber, anti-stuck reset, cast phase guard",
+            "REEL debug traces",
+        },
+    },
+}
+
+for i, log in ipairs(CHANGELOGS) do
+    TabChangelog:Section({
+        Title = log.version .. (log.date and ("  •  " .. log.date) or "") .. (i == 1 and "  (Latest)" or ""),
+        Icon = i == 1 and "sparkles" or "history",
+    })
+    local lines = {}
+    for _, item in ipairs(log.items) do
+        table.insert(lines, "• " .. item)
+    end
+    TabChangelog:Paragraph({
+        Title = i == 1 and "What's New" or "Changes",
+        Desc = table.concat(lines, "\n"),
+    })
+end
 
 -- ============================================================
 -- Tab 4: Settings
@@ -977,43 +1057,67 @@ local function findActiveCtrl(keys)
     if type(filtergc) ~= "function" then
         return nil
     end
-    local matches = filtergc("table", { Keys = keys }, false)
-    if type(matches) ~= "table" then
+    local ok, matches = pcall(filtergc, "table", { Keys = keys }, false)
+    if not ok or type(matches) ~= "table" then
         return nil
     end
+    -- GC bisa masih menyimpan ctrl lama yang belum "sent" (panel ditutup paksa).
+    -- Ambil ctrl terbaru = nilai t (waktu hidup panel) paling kecil.
+    local best, bestT = nil, math.huge
     for i = #matches, 1, -1 do
         local t = matches[i]
         if type(t) == "table" and not t.sent and t.blocker ~= nil then
-            return t
+            local age = tonumber(t.t) or 0
+            if age < bestT then
+                best, bestT = t, age
+            end
         end
     end
-    return nil
+    return best
 end
 
+local function isSimTable(t)
+    return type(t) == "table"
+        and type(t.fish) == "number"
+        and type(t.x) == "number"
+        and type(t.width) == "number"
+        and t.width > 0
+        and t.width <= 1
+        and type(t.progress) == "number"
+        and t.progress >= 0
+        and t.progress <= 1
+        and type(t.n) == "number"
+end
+
+-- Cari sim yang benar-benar sedang di-step oleh FishingPanel (n bertambah).
+-- Sim dari ronde sebelumnya masih ada di GC dan nilainya beku; memakai sim itu
+-- membuat bar hanya diam / tidak mengikuti ikan.
 local function findActiveSim()
     if type(filtergc) ~= "function" then
         return nil
     end
-    local matches = filtergc("table", { Keys = { "fish", "x", "width", "progress", "n" } }, false)
-    if type(matches) ~= "table" then
+    local ok, matches = pcall(filtergc, "table", { Keys = { "fish", "x", "width", "progress", "n" } }, false)
+    if not ok or type(matches) ~= "table" then
         return nil
     end
-    for i = #matches, 1, -1 do
-        local t = matches[i]
-        if type(t) == "table"
-            and type(t.fish) == "number"
-            and type(t.x) == "number"
-            and type(t.width) == "number"
-            and t.width > 0
-            and type(t.progress) == "number"
-            and t.progress > 0
-            and t.progress < 1
-            and type(t.n) == "number"
-        then
-            return t
+    local cands, snap = {}, {}
+    for _, t in ipairs(matches) do
+        if isSimTable(t) then
+            table.insert(cands, t)
+            snap[t] = t.n
         end
     end
-    return nil
+    if #cands == 0 then
+        return nil
+    end
+    RunService.RenderStepped:Wait()
+    local best, bestN = nil, math.huge
+    for _, t in ipairs(cands) do
+        if t.n ~= snap[t] and t.n < bestN then
+            best, bestN = t, t.n
+        end
+    end
+    return best
 end
 
 local function runAutoReel(payload)
@@ -1021,65 +1125,91 @@ local function runAutoReel(payload)
         return
     end
 
-    print("[QBX] FISH: runAutoReel start")
-
     -- Prioritas 1: kendalikan UI reel asli FishingPanel agar bar hijau bergerak mengikuti ikan secara visual
     if type(filtergc) == "function" then
         local panelCtrl, simState
-        for _ = 1, 30 do
-            RunService.Heartbeat:Wait()
+        -- Panel reel bisa muncul beberapa frame setelah phase "reel" (tween/UI build).
+        -- Tunggu sampai 4 detik; sebelumnya hanya 30 frame lalu jatuh ke fallback
+        -- tersembunyi sehingga bar asli terlihat diam.
+        local searchStart = os.clock()
+        while os.clock() - searchStart < 4 do
             if not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
                 return
             end
             panelCtrl = findActiveCtrl({ "holding", "acc", "sent", "blocker" })
-            simState = findActiveSim()
-            if panelCtrl and simState then
-                break
-            end
-        end
-
-        print("[QBX] FISH: scan done panel=" .. tostring(panelCtrl ~= nil) .. " sim=" .. tostring(simState ~= nil))
-
-        if panelCtrl and simState then
-            -- Loop holding: jalan selama panel belum mengirim win/loss (atau timeout).
-            -- Jangan keluar hanya dari phase; fase bisa berubah lebih cepat dari perkiraan.
-            local startAt = os.clock()
-            local missingSimSince = nil
-            while true do
-                panelCtrl = findActiveCtrl({ "holding", "acc", "sent", "blocker" })
-                if not panelCtrl or panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
-                    print("[QBX] FISH: holding loop exit (cond) panel=" .. tostring(panelCtrl ~= nil) .. " sent=" .. tostring(panelCtrl and panelCtrl.sent) .. " alive=" .. tostring(STATE.alive()) .. " phase=" .. tostring(STATE.fish.phase))
-                    break
-                end
+            if panelCtrl then
                 simState = findActiveSim()
                 if simState then
-                    missingSimSince = nil
-                    local zoneCenter = simState.x + simState.width * 0.5 + (simState.v or 0) * 0.06
-                    panelCtrl.holding = simState.fish > zoneCenter
-                    if panelCtrl.sent then
-                        print("[QBX] FISH: holding loop exit (sent) sent=true phase=" .. tostring(STATE.fish.phase))
-                        break
-                    end
-                else
-                    missingSimSince = missingSimSince or os.clock()
-                    if os.clock() - missingSimSince > 0.5 then
-                        print("[QBX] FISH: holding loop exit (sim missing)")
-                        break
-                    end
+                    break
                 end
-                if os.clock() - startAt > 30 then
-                    print("[QBX] FISH: holding loop exit (timeout)")
+            end
+            RunService.Heartbeat:Wait()
+        end
+
+        if panelCtrl and simState then
+            dbg("REEL: panelCtrl + simState found, entering holding loop")
+            local startAt = os.clock()
+            local lastN, lastNAt = simState.n, os.clock()
+            local tick = 0
+            while true do
+                if panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
+                    dbg("REEL: loop exit sent=" .. tostring(panelCtrl.sent) .. " phase=" .. tostring(STATE.fish.phase))
+                    break
+                end
+                -- sim terkunci; keluar jika panel berhenti men-step (ditutup/diganti)
+                if simState.n ~= lastN then
+                    lastN, lastNAt = simState.n, os.clock()
+                elseif os.clock() - lastNAt > 1.0 then
+                    dbg("REEL: sim stopped advancing >1s -> exit")
+                    break
+                end
+
+                -- Kontrol berbasis kecepatan: bar punya inersia (push 2.4 / pull ~2.1),
+                -- jadi hold ditentukan dari kecepatan bar vs kecepatan yang dibutuhkan
+                -- untuk menempatkan tengah zona di posisi ikan.
+                local width = simState.width
+                local center = simState.x + width * 0.5
+                local fishPos = simState.fish
+                local target = simState.target
+                if type(target) == "number" then
+                    fishPos = fishPos + (target - fishPos) * 0.08
+                end
+                local err = fishPos - center
+                local desiredV = math.clamp(err * 9, -1.6, 1.6)
+                local holdingNow = (simState.v or 0) < desiredV
+                -- di tepi track jangan melawan dinding
+                if simState.x <= 0.001 and err < 0 then
+                    holdingNow = false
+                elseif simState.x >= 1 - width - 0.001 and err > 0 then
+                    holdingNow = true
+                end
+                panelCtrl.holding = holdingNow
+
+                tick = tick + 1
+                if tick % 60 == 0 then
+                    dbg(string.format("REEL: n=%s fish=%.3f zone=[%.3f,%.3f] v=%.2f prog=%.3f hold=%s t=%.1f",
+                        tostring(simState.n), simState.fish, simState.x, simState.x + width,
+                        simState.v or 0, tonumber(simState.progress) or -1, tostring(holdingNow),
+                        os.clock() - startAt))
+                end
+                if os.clock() - startAt > 60 then
+                    dbg("REEL: timeout 60s -> exit")
                     break
                 end
                 RunService.RenderStepped:Wait()
             end
-            if panelCtrl then
-                panelCtrl.holding = false
-            end
-            if panelCtrl and panelCtrl.sent then
-                return
-            end
+            panelCtrl.holding = false
+            dbg("REEL: holding loop done sent=" .. tostring(panelCtrl.sent))
+            return
         end
+
+        if panelCtrl then
+            -- panel ada tapi sim tidak terdeteksi: jangan kirim hasil terpisah
+            -- (akan bentrok dengan panel). Biarkan pemain/ronde berikutnya.
+            dbg("REEL: panel found but sim not detected -> skip fallback")
+            return
+        end
+        dbg("REEL: panel not found in 4s -> fallback sim")
     end
 
     -- Fallback: simulasi manual jika filtergc tidak tersedia
@@ -1133,8 +1263,63 @@ local function runAutoReel(payload)
     end
 end
 
+-- ============================================================
+-- Auto "Reel In"
+-- Saat umpan dimakan, FishingPanel menampilkan chip "Reel In"
+-- yang hanya mengirim ("fishReel", "reelin"). Server baru mengirim
+-- phase "reel" (yang memicu bar minigame) setelah menerima "reelin".
+-- Script ini sebelumnya tidak pernah mengirimnya, sehingga ikan selalu
+-- lepas karena bar reel tidak pernah dimulai.
+-- ============================================================
+local reelinToken = 0
+
+local function startAutoReelin()
+    if not netOk or not net then
+        return
+    end
+    if not (cfg.autoFishing and cfg.autoReel) then
+        return
+    end
+    reelinToken = reelinToken + 1
+    local token = reelinToken
+    task.spawn(function()
+        for attempt = 1, 30 do
+            if token ~= reelinToken or not STATE.alive() then
+                return
+            end
+            if STATE.fish.phase ~= "wait" then
+                return
+            end
+            if not (cfg.autoFishing and cfg.autoReel) then
+                return
+            end
+            pcall(function()
+                if not QBX_TEST_NO_SEND then
+                    net:FireServer("fishReel", "reelin")
+                end
+            end)
+            dbg("REELIN: attempt " .. attempt .. " sent (phase=" .. tostring(STATE.fish.phase) .. ")")
+            task.wait(1.0)
+        end
+    end)
+end
+
 if netOk and net then
     STATE.connect(net.OnClientEvent, function(cmd, a1, a2, a3)
+        if cmd ~= "inv" and cmd ~= "worldInit" then
+            local s
+            if type(a1) == "table" then
+                local ks = {}
+                for k, v in pairs(a1) do
+                    table.insert(ks, tostring(k) .. "=" .. (type(v) == "table" and "<tbl>" or tostring(v)))
+                end
+                table.sort(ks)
+                s = table.concat(ks, " ")
+            else
+                s = tostring(a1)
+            end
+            dbg("NET: cmd=" .. tostring(cmd) .. " a2=" .. tostring(a2) .. " | " .. tostring(s):sub(1, 300))
+        end
         if cmd == "inv" and type(a1) == "table" then
             if a1.gems then
                 STATE.data.gems = a1.gems
@@ -1158,6 +1343,7 @@ if netOk and net then
         elseif cmd == "fishBolt" then
             table.insert(STATE.fish.boltQueue, { seed = a1, idx = a2, val = a3 })
         elseif cmd == "fishResult" then
+            dbg("RESULT: " .. HttpService:JSONEncode(a1))
             STATE.fish.active = false
             STATE.fish.phase = "done"
             STATE.fish.caughtCount = (STATE.fish.caughtCount or 0) + 1
@@ -1191,6 +1377,7 @@ if netOk and net then
 
             if phase == "charge" and cfg.autoFishing and cfg.autoCast then
                 local isPerfect = cfg.perfectCast ~= false
+                dbg("CHARGE: start perfect=" .. tostring(isPerfect) .. " sweet=" .. tostring(a1.sweet) .. " period=" .. tostring(a1.period))
                 setFishStatus(isPerfect and "Charging (Perfect Cast)…" or "Charging (Standard Cast)…")
                 task.spawn(function()
                     task.wait(0.06)
@@ -1213,6 +1400,7 @@ if netOk and net then
                         chargeCtrl.sent = true
                     end
                     if STATE.fish.phase == "charge" and cfg.autoFishing and cfg.autoCast and STATE.alive() then
+                        dbg("CHARGE: firing cast")
                         net:FireServer("fishReel", "cast")
                         task.wait(0.2)
                         if STATE.fish.phase == "charge" then
@@ -1221,9 +1409,14 @@ if netOk and net then
                     end
                 end)
             elseif phase == "wait" and cfg.autoFishing then
-                setFishStatus("Waiting for bite…")
+                if cfg.autoReel then
+                    setFishStatus("Bite! Sending Reel In…")
+                    dbg("WAIT: phase received -> startAutoReelin")
+                    startAutoReelin()
+                else
+                    setFishStatus("Waiting for bite… (press Reel In manually)")
+                end
             elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
-                print("[QBX] FISH: reel phase -> spawn runAutoReel")
                 setFishStatus("Reeling in…")
                 table.clear(STATE.fish.boltQueue)
                 task.spawn(function()
@@ -1240,14 +1433,23 @@ end
 -- Loop Auto Cast
 task.spawn(function()
     local nextCastAt = 0
+    local diagTick = 0
     while STATE.alive() do
         -- Anti-stuck: reset hanya jika phase benar-benar menggantung (> 30 detik tanpa perubahan state)
         if STATE.fish.active and STATE.fish.phaseChangedAt then
             local elapsed = os.clock() - STATE.fish.phaseChangedAt
             if elapsed > 30 then
+                dbg("STUCK: reset phase from " .. tostring(STATE.fish.phase) .. " elapsed=" .. string.format("%.1f", elapsed))
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
             end
+        end
+
+        diagTick = (diagTick or 0) + 1
+        if diagTick % 20 == 0 then
+            dbg(string.format("LOOP phase=%s active=%s changedAt=%s nextCastAt=%.1f now=%.1f",
+                tostring(STATE.fish.phase), tostring(STATE.fish.active),
+                tostring(STATE.fish.phaseChangedAt), nextCastAt, os.clock()))
         end
 
         if cfg.autoFishing and not STATE.fish.active and STATE.fish.phase == "done" and os.clock() >= nextCastAt then
@@ -1273,11 +1475,13 @@ task.spawn(function()
                     baitId = baitMap[cfg.bait]
                 end
                 if not baitId then
+                    dbg("CAST: no baitId cfg.bait=" .. tostring(cfg.bait) .. " baitValues=" .. table.concat(baitValues, "|"))
                     setFishStatus("No bait in inventory.")
                     nextCastAt = os.clock() + 1.5
                 else
                     setFishStatus("Casting (" .. tostring(cfg.bait) .. ")…")
                     STATE.fish.phaseChangedAt = os.clock()
+                    dbg("CAST: fire use tile=(" .. tostring(targetTile.x) .. "," .. tostring(targetTile.y) .. ") bait=" .. tostring(baitId))
                     -- sinkronkan phase lokal segera setelah fire "use" agar loop tidak menembak "use" dobel
                     STATE.fish.phase = "charge"
                     net:FireServer("use", targetTile.x, targetTile.y, baitId)
@@ -1285,6 +1489,7 @@ task.spawn(function()
                 end
             else
                 local castNearby = getClientRefs().net and getClientRefs().net.castNearby
+                dbg("CAST: no targetTile targetTile=" .. tostring(targetTile) .. " netOk=" .. tostring(netOk) .. " castNearby=" .. type(castNearby))
                 if type(castNearby) == "function" then
                     setFishStatus("Searching for nearest water…")
                     pcall(castNearby)
@@ -1397,3 +1602,8 @@ STATE.onCleanup(function()
 end)
 
 TabDashboard:Select()
+
+-- QBX_DEBUG_TEMP: diagnostik sementara
+print(string.format("[QBX] DIAG autoFishing=%s autoCast=%s autoReel=%s phase=%s alive=%s",
+    tostring(cfg.autoFishing), tostring(cfg.autoCast), tostring(cfg.autoReel),
+    tostring(STATE.fish.phase), tostring(STATE.alive())))
