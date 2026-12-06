@@ -45,7 +45,7 @@ end
 
 function UI.loadHubLogo()
     if type(getcustomasset) ~= "function" then
-        return "fish"
+        return "fish", false
     end
     local filename = "qbx_logo.png"
     if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" then
@@ -59,10 +59,84 @@ function UI.loadHubLogo()
     if type(isfile) == "function" and isfile(filename) then
         local ok, asset = pcall(getcustomasset, filename)
         if ok and type(asset) == "string" and asset ~= "" then
-            return asset
+            return asset, true
         end
     end
-    return "fish"
+    return "fish", false
+end
+
+-- WindUI hanya menerima rbxassetid:// / nama Lucide di opsi Icon dan mewarnai icon
+-- dengan Theme.Icon (biru muda). Fungsi ini menempelkan logo asli user (getcustomasset)
+-- langsung ke ImageLabel di sebelah judul QUANTUMBLOXHUB tanpa tint warna.
+function UI.applyTopbarLogo(STATE, titleText, logoAsset)
+    if type(logoAsset) ~= "string" or logoAsset == "" or logoAsset == "fish" then
+        return
+    end
+    titleText = titleText or "QUANTUMBLOXHUB"
+
+    local function patchOnce()
+        local roots = { game:GetService("CoreGui") }
+        if type(gethui) == "function" then
+            local ok, hui = pcall(gethui)
+            if ok and hui then
+                table.insert(roots, hui)
+            end
+        end
+
+        for _, root in ipairs(roots) do
+            for _, v in ipairs(root:GetDescendants()) do
+                if v:IsA("TextLabel") and v.Text == titleText then
+                    local left = v.Parent and v.Parent.Parent
+                    if left then
+                        for _, c in ipairs(left:GetDescendants()) do
+                            if c:IsA("ImageLabel") then
+                                c.Image = logoAsset
+                                c.ImageColor3 = Color3.new(1, 1, 1)
+                                c.ImageTransparency = 0
+                                c.ScaleType = Enum.ScaleType.Fit
+                                if c.Parent and c.Parent:IsA("Frame") then
+                                    c.Parent.Size = UDim2.fromOffset(26, 26)
+                                    if c.Parent.Parent and c.Parent.Parent:IsA("Frame") and c.Parent.Parent ~= left then
+                                        c.Parent.Parent.Size = UDim2.fromOffset(26, 26)
+                                    end
+                                end
+                                return c
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return nil
+    end
+
+    task.defer(function()
+        local img = nil
+        for _ = 1, 15 do
+            if not STATE.alive() then
+                return
+            end
+            img = patchOnce()
+            if img then
+                break
+            end
+            task.wait(0.05)
+        end
+        if img and STATE.alive() then
+            -- Jaga agar SetTheme() WindUI tidak menimpa ImageColor3 kembali ke tint biru
+            STATE.connect(img:GetPropertyChangedSignal("ImageColor3"), function()
+                if STATE.alive() and img.Image == logoAsset and img.ImageColor3 ~= Color3.new(1, 1, 1) then
+                    img.ImageColor3 = Color3.new(1, 1, 1)
+                end
+            end)
+            STATE.connect(img:GetPropertyChangedSignal("Image"), function()
+                if STATE.alive() and img.Image ~= logoAsset then
+                    img.Image = logoAsset
+                    img.ImageColor3 = Color3.new(1, 1, 1)
+                end
+            end)
+        end
+    end)
 end
 
 function UI.attachNotify(STATE, WindUI)
@@ -91,9 +165,12 @@ function UI.createWindow(STATE, WindUI, opts)
         author = author .. "  •  " .. opts.version
     end
 
+    local logoAsset, isCustomLogo = UI.loadHubLogo()
+    local titleText = opts.title or "QUANTUMBLOXHUB"
+
     local Window = WindUI:CreateWindow({
-        Title = opts.title or "QUANTUMBLOXHUB",
-        Icon = opts.icon or UI.loadHubLogo(),
+        Title = titleText,
+        Icon = opts.icon or (isCustomLogo and "fish" or logoAsset),
         Author = author,
         Folder = "QUANTUMBLOXHUB",
         Size = opts.size or UDim2.fromOffset(620, 480),
@@ -102,6 +179,10 @@ function UI.createWindow(STATE, WindUI, opts)
         Topbar = { Height = 52, ButtonsType = "Default" },
         User = { Enabled = true, Anonymous = false },
     })
+
+    if isCustomLogo and not opts.icon then
+        UI.applyTopbarLogo(STATE, titleText, logoAsset)
+    end
 
     STATE.window = Window
     return Window

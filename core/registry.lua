@@ -24,7 +24,7 @@ Registry.GAMES = {
     {
         id = "toilet-tower-defense",
         name = "Toilet Tower Defense",
-        version = "v1.0.0",
+        version = "v1.1.0",
         placeIds = { 13775256536 },
         gameIds = { 4778845442 },
         path = "games/toilet-tower-defense.lua",
