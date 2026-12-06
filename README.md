@@ -17,7 +17,7 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLO
 | :--- | :--- | :--- | :--- | :--- |
 | **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation, live dashboard & common settings |
 | **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Auto Play / Difficulty Vote, Auto Place Best Spot (tiered unit selection & wave-based Auto Sell), Auto Upgrade, Auto Skip Wave, Auto Next & Replay Match |
-| **My Anime Mine** | `v1.3.0` | `79389059854988` | `10740316645` | Live Dashboard Telemetry, Auto Trade Index (official Zone Filter `Z1`–`Z16` & Multi-Batch `> 8` units), Auto Trade Item (dynamic multi-item queue with custom amounts for Gems, Enchanted Dice, Summon Scroll, Potions, Pickaxes, etc.), Auto Accept Trade, Auto Ready & structured Trade History + server `RecentTrades` sync |
+| **My Anime Mine** | `v1.4.0` | `79389059854988` | `10740316645` | Modern compact Dashboard, unified **Auto Trade** hub combining **Auto Trade Index** (official Zone Filter `Z1`–`Z16` & Multi-Batch `> 8` units) and **Auto Trade Item** (Multi-Select inventory items with custom per-item/bulk amounts for Gems, Enchanted Dice, Summon Scroll, Potions, Pickaxes, etc.), Auto Accept Trade, Auto Ready & structured Trade History + server `RecentTrades` sync |
 
 ### Per-Map Standalone Loaders
 

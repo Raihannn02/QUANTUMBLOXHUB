@@ -12,7 +12,7 @@ QUANTUMBLOXHUB/
 ├── games/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0)
-│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v1.3.0)
+│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v1.4.0)
 ├── assets/
 │   └── logo.png
 ├── AGENTS.md                       # Architecture, isolation & verification rules

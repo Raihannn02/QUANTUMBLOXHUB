@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.3.0"
+    local HUB_VERSION = ctx.version or "v1.4.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -65,11 +65,12 @@ function M.init(ctx)
     mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
 
-    -- Auto Trade Item queue & selection state
+    -- Auto Trade Item queue & multi-select state
     mam.itemQueue = mam.itemQueue or {} -- [itemKey] = { key, display, kind, remaining, requested, maxPerTrade }
-    mam.selectedItemKey = mam.selectedItemKey or nil
+    mam.selectedItemKeys = mam.selectedItemKeys or {} -- array of keys selected in Multi-Select dropdown
+    mam.configAmountTarget = mam.configAmountTarget or "ALL_SELECTED"
     mam.itemAmountInput = mam.itemAmountInput or "1"
-    mam.itemStatusText = "Idle — Add items & amounts, then enable Start Auto Trade Item."
+    mam.itemStatusText = "Idle — Select items, set amounts, then enable Start Auto Trade Item."
 
     local function isSenderActive()
         return mam.autoTradeIndex == true or mam.autoTradeItem == true
@@ -1536,7 +1537,7 @@ function M.init(ctx)
             estBatches = math.max(maxItemBatches, math.ceil(#ordered / maxStacks))
         end
 
-        local targetLine = mam.targetUserId and tostring(mam.targetLabel) or "Not selected (select in Auto Trade Index)"
+        local targetLine = mam.targetUserId and tostring(mam.targetLabel) or "Not selected"
         local lines = {}
         for i, q in ipairs(ordered) do
             if i <= 8 then
@@ -1556,13 +1557,14 @@ function M.init(ctx)
             table.insert(lines, string.format("• ... +%d more items", #ordered - 8))
         end
 
-        local queueBody = #lines > 0 and table.concat(lines, "\n") or "• Queue is empty — select an item, enter amount, and click Add / Update."
+        local queueBody = #lines > 0 and table.concat(lines, "\n") or "• No items selected — pick one or more items in Select Items above."
 
         queueUI("itemStatusQueue", string.format(
-            "Status: %s\nTarget: %s\nQueued Items: %d (%d batch%s)\n%s",
+            "Status: %s\nTarget: %s  •  Selected: %d item%s (%d batch%s)\n%s",
             tostring(mam.itemStatusText),
             targetLine,
             #ordered,
+            #ordered == 1 and "" or "s",
             estBatches,
             estBatches == 1 and "" or "es",
             queueBody
@@ -1865,26 +1867,23 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- WindUI Window & Tabs (Consistent QuantumBlue Theme)
+    -- WindUI Window & Tabs (Modern QuantumBlue Layout — Unified Auto Trade)
     -- =========================================================================
     local Window = UI.createWindow(STATE, WindUI, {
         title = "QUANTUMBLOXHUB",
         author = "My Anime Mine",
         version = HUB_VERSION,
-        size = UDim2.fromOffset(630, 500),
+        size = UDim2.fromOffset(650, 520),
     })
 
-    -- TAB 1: DASHBOARD
+    -- TAB 1: DASHBOARD (Clean, Compact Live Overview)
     local TabDashboard = Window:Tab({ Title = "Dashboard", Icon = "layout-dashboard" })
-    TabDashboard:Section({ Title = "Live Telemetry", Icon = "activity" })
+    TabDashboard:Section({ Title = "Overview", Icon = "activity" })
 
     local statCards = {
-        identity = TabDashboard:Paragraph({ Title = "Player Account", Desc = "Loading...", Image = "user", ImageSize = 20 }),
-        inventory = TabDashboard:Paragraph({ Title = "Unit Inventory & Index", Desc = "Syncing...", Image = "book-open", ImageSize = 20 }),
-        tradeState = TabDashboard:Paragraph({ Title = "Trade Status", Desc = "Idle", Image = "arrow-left-right", ImageSize = 20 }),
-        fps = TabDashboard:Paragraph({ Title = "Performance (FPS)", Desc = "Calculating...", Image = "gauge", ImageSize = 20 }),
-        ping = TabDashboard:Paragraph({ Title = "Network Latency", Desc = "Measuring...", Image = "wifi", ImageSize = 20 }),
-        players = TabDashboard:Paragraph({ Title = "Server Population", Desc = "Checking...", Image = "users", ImageSize = 20 }),
+        accountPerf = TabDashboard:Paragraph({ Title = "Account & Performance", Desc = "Loading...", Image = "user", ImageSize = 20 }),
+        inventory = TabDashboard:Paragraph({ Title = "Inventory & Index", Desc = "Syncing...", Image = "book-open", ImageSize = 20 }),
+        tradeState = TabDashboard:Paragraph({ Title = "Active Trade Status", Desc = "[IDLE] Ready", Image = "arrow-left-right", ImageSize = 20 }),
     }
 
     local function setCardDesc(key, text)
@@ -1895,9 +1894,9 @@ function M.init(ctx)
         uiTargets[k] = card
     end
 
-    -- TAB 2: AUTO TRADE INDEX
-    local TabTrade = Window:Tab({ Title = "Auto Trade Index", Icon = "repeat" })
-    TabTrade:Section({ Title = "Auto Trade Index", Icon = "users" })
+    -- TAB 2: AUTO TRADE (Unified Hub: Shared Setup + Index Trade + Item Trade)
+    local TabTrade = Window:Tab({ Title = "Auto Trade", Icon = "arrow-left-right" })
+    TabTrade:Section({ Title = "Trade Setup & Automation", Icon = "users" })
 
     local playerOptionMap = {}
     local function buildPlayerDropdownValues()
@@ -1919,7 +1918,7 @@ function M.init(ctx)
 
     local targetDropdown = TabTrade:Dropdown({
         Title = "Target Player",
-        Desc = "Choose the recipient player to help complete their Unit Index.",
+        Desc = "Shared recipient for both Auto Trade Index and Auto Trade Item.",
         Values = buildPlayerDropdownValues(),
         Value = nil,
         Callback = function(selected)
@@ -1927,23 +1926,111 @@ function M.init(ctx)
             if uid then
                 mam.targetUserId = uid
                 mam.targetLabel = selected
-                syncSentFromRecentTrades()
-                mam.statusText = "Target ready: " .. selected
-                updateStatusQueueCard()
-                updateItemQueueCard()
-                updateHistoryUI()
+                task.spawn(function()
+                    syncSentFromRecentTrades()
+                    mam.statusText = "Target ready: " .. selected
+                    updateStatusQueueCard()
+                    updateItemQueueCard()
+                    updateHistoryUI()
+                end)
             else
                 mam.targetUserId = nil
                 mam.targetLabel = "Not selected"
-                updateStatusQueueCard()
-                updateItemQueueCard()
+                task.spawn(function()
+                    updateStatusQueueCard()
+                    updateItemQueueCard()
+                end)
+            end
+        end,
+    })
+    dropdownTargets.targetDropdown = targetDropdown
+
+    TabTrade:Toggle({
+        Title = "Auto Accept Trade",
+        Desc = "Accept incoming trade requests automatically (Target Player, or any player if none selected).",
+        Value = mam.autoAcceptTrade,
+        Callback = function(v)
+            mam.autoAcceptTrade = v == true
+            if mam.autoAcceptTrade then
+                task.spawn(tryAutoAcceptPendingRequest)
             end
         end,
     })
 
+    TabTrade:Toggle({
+        Title = "Auto Ready",
+        Desc = "Press Ready & Confirm automatically once batch items are loaded and review timers finish.",
+        Value = mam.autoReady,
+        Callback = function(v)
+            mam.autoReady = v == true
+            if mam.autoReady then
+                startAutoReadyLoop()
+            else
+                stopAutoReadyLoop()
+            end
+        end,
+    })
+
+    local itemOptionMap = {}
+    local function buildItemDropdownValues()
+        itemOptionMap = {}
+        local items = collectTradeableItems()
+        local values = {}
+        for _, item in ipairs(items) do
+            local label = string.format("%s (Stock: %s)", item.display, formatNumber(item.stock))
+            itemOptionMap[label] = item.key
+            table.insert(values, label)
+        end
+        if #values == 0 then
+            table.insert(values, "No tradeable items in inventory")
+        end
+        return values
+    end
+
+    local configAmountOptionMap = {}
+    local function syncConfigAmountDropdown()
+        configAmountOptionMap = { ["All Selected Items"] = "ALL_SELECTED" }
+        local values = { "All Selected Items" }
+        local ordered = getOrderedItemQueue()
+        for _, q in ipairs(ordered) do
+            local label = string.format("%s (Set: %s)", tostring(q.display or q.key), formatNumber(q.remaining))
+            configAmountOptionMap[label] = q.key
+            table.insert(values, label)
+        end
+        queueDropdown("configAmount", values)
+    end
+
+    local function refreshPlayerList()
+        queueDropdown("targetDropdown", buildPlayerDropdownValues())
+        task.spawn(function()
+            updateStatusQueueCard()
+            updateItemQueueCard()
+        end)
+    end
+
+    TabTrade:Button({
+        Title = "Refresh Players & Inventory",
+        Desc = "Sync active server players, unit queues, and live tradeable item stocks.",
+        Icon = "refresh-cw",
+        Callback = function()
+            task.spawn(function()
+                syncSentFromRecentTrades()
+                queueDropdown("targetDropdown", buildPlayerDropdownValues())
+                queueDropdown("itemDropdown", buildItemDropdownValues())
+                syncConfigAmountDropdown()
+                updateStatusQueueCard()
+                updateItemQueueCard()
+                queueNotify("Auto Trade", "Players and inventory stocks refreshed.", 2)
+            end)
+        end,
+    })
+
+    -- SECTION 2: AUTO TRADE INDEX (Units by Zone)
+    TabTrade:Section({ Title = "Auto Trade Index — Units by Zone", Icon = "book-open" })
+
     TabTrade:Dropdown({
         Title = "Select Zone",
-        Desc = "Filter units by a specific Zone (auto-continues multi-batch if > 8 units).",
+        Desc = "Trade unique units from the selected Zone (auto-chains multi-batch if > 8 units).",
         Values = getZoneDropdownValues(),
         Value = mam.selectedZoneLabel,
         Callback = function(selected)
@@ -1963,21 +2050,21 @@ function M.init(ctx)
                     mam.selectedZoneLabel = "All Zones"
                 end
             end
-            updateStatusQueueCard()
+            task.spawn(updateStatusQueueCard)
         end,
     })
 
     autoTradeToggle = TabTrade:Toggle({
         Title = "Start Auto Trade Index",
-        Desc = "Automatically sends unique units in chained batches (up to 8 per trade) until the Zone completes.",
+        Desc = "Send unique units in safe 8-slot batches until the selected Zone completes.",
         Value = false,
         Callback = function(enabled)
             mam.autoTradeIndex = enabled == true
             if mam.autoTradeIndex then
                 if not mam.targetUserId then
                     mam.autoTradeIndex = false
-                    STATE.notify("Auto Trade Index", "Please select a Target Player first!", 3)
-                    setTradeStatus("Cannot start — no Target Player selected.")
+                    queueNotify("Auto Trade Index", "Please select a Target Player first!", 3)
+                    task.spawn(function() setTradeStatus("Cannot start — no Target Player selected.") end)
                     if autoTradeToggle and autoTradeToggle.Set then
                         pcall(function() autoTradeToggle:Set(false) end)
                     end
@@ -1989,7 +2076,7 @@ function M.init(ctx)
                         pcall(function() autoTradeItemToggle:Set(false) end)
                     end
                 end
-                setTradeStatus("Starting Auto Trade Index (" .. tostring(mam.selectedZoneLabel) .. ")...")
+                task.spawn(function() setTradeStatus("Starting Auto Trade Index (" .. tostring(mam.selectedZoneLabel) .. ")...") end)
                 startAutoTradeLoop()
             else
                 stopAutoTrade("Disabled by user")
@@ -1997,41 +2084,13 @@ function M.init(ctx)
         end,
     })
 
-    TabTrade:Toggle({
-        Title = "Auto Accept Trade",
-        Desc = "Automatically accept incoming trade requests (from selected Target Player, or any player if none selected).",
-        Value = mam.autoAcceptTrade,
-        Callback = function(v)
-            mam.autoAcceptTrade = v == true
-            if mam.autoAcceptTrade then
-                tryAutoAcceptPendingRequest()
-            end
-        end,
-    })
-
-    TabTrade:Toggle({
-        Title = "Auto Ready",
-        Desc = "Automatically press Ready & Confirm once batch units are loaded and review timers finish.",
-        Value = mam.autoReady,
-        Callback = function(v)
-            mam.autoReady = v == true
-            if mam.autoReady then
-                startAutoReadyLoop()
-            else
-                stopAutoReadyLoop()
-            end
-        end,
-    })
-
     statusQueuePara = TabTrade:Paragraph({
-        Title = "Status & Zone Queue",
-        Desc = "Preparing queue summary...",
+        Title = "Index Status & Queue",
+        Desc = "Preparing unit queue...",
         Image = "list-checks",
         ImageSize = 18,
     })
     uiTargets.statusQueue = statusQueuePara
-
-    TabTrade:Section({ Title = "Safety & Quick Actions", Icon = "shield-check" })
 
     TabTrade:Toggle({
         Title = "Keep 1 Copy (Duplicates Only)",
@@ -2039,90 +2098,111 @@ function M.init(ctx)
         Value = mam.keepDuplicatesOnly,
         Callback = function(v)
             mam.keepDuplicatesOnly = v == true
-            updateStatusQueueCard()
+            task.spawn(updateStatusQueueCard)
         end,
     })
 
     TabTrade:Toggle({
         Title = "Skip Equipped Units",
-        Desc = "Protect units currently equipped in Hotbar, Holder, or Ace slots.",
+        Desc = "Protect units equipped in Hotbar, Holder, or Ace slots.",
         Value = mam.skipEquipped,
         Callback = function(v)
             mam.skipEquipped = v == true
-            updateStatusQueueCard()
-        end,
-    })
-
-    local function refreshPlayerList()
-        local vals = buildPlayerDropdownValues()
-        if targetDropdown and targetDropdown.Refresh then
-            pcall(function() targetDropdown:Refresh(vals) end)
-        end
-        updateStatusQueueCard()
-    end
-
-    TabTrade:Button({
-        Title = "Refresh Players & Queue",
-        Desc = "Reload the server player list and recalculate eligible units.",
-        Icon = "refresh-cw",
-        Callback = function()
-            syncSentFromRecentTrades()
-            refreshPlayerList()
-            STATE.notify("Auto Trade Index", "Player list and zone queue refreshed.", 2)
+            task.spawn(updateStatusQueueCard)
         end,
     })
 
     TabTrade:Button({
         Title = "Reset Target Index Progress",
-        Desc = "Clear tracked traded units for the current target so they can be sent again.",
+        Desc = "Clear tracked sent units for the current target so they can be traded again.",
         Icon = "rotate-ccw",
         Callback = function()
             if mam.targetUserId then
                 mam.sentIndexByTarget[tostring(mam.targetUserId)] = {}
-                updateStatusQueueCard()
-                STATE.notify("Index Progress", "Progress for the current target has been reset.", 2)
+                task.spawn(updateStatusQueueCard)
+                queueNotify("Auto Trade Index", "Target progress has been reset.", 2)
             else
-                STATE.notify("Index Progress", "Please select a Target Player first.", 2)
+                queueNotify("Auto Trade Index", "Please select a Target Player first.", 2)
             end
         end,
     })
 
-    -- TAB 3: AUTO TRADE ITEM (Dynamic Inventory Multi-Item & Custom Amounts)
-    local TabTradeItem = Window:Tab({ Title = "Auto Trade Item", Icon = "package" })
-    TabTradeItem:Section({ Title = "Select Items & Amounts", Icon = "boxes" })
+    -- SECTION 3: AUTO TRADE ITEM (Multi-Select & Custom Amounts)
+    TabTrade:Section({ Title = "Auto Trade Item — Multi-Select & Amounts", Icon = "package" })
 
-    local itemOptionMap = {}
-    local function buildItemDropdownValues()
-        itemOptionMap = {}
-        local items = collectTradeableItems()
-        local values = {}
-        for _, item in ipairs(items) do
-            local label = string.format("%s (Stock: %s)", item.display, formatNumber(item.stock))
-            itemOptionMap[label] = item.key
-            table.insert(values, label)
-        end
-        if #values == 0 then
-            table.insert(values, "No tradeable items in inventory")
-        end
-        return values
-    end
-
-    local itemDropdown = TabTradeItem:Dropdown({
-        Title = "Select Item",
-        Desc = "Choose any tradeable item currently in your inventory (Gems, Enchanted Dice, Summon Scroll, Potions, etc.).",
+    local itemDropdown = TabTrade:Dropdown({
+        Title = "Select Items",
+        Desc = "Multi-select tradeable items from your inventory (Gems, Enchanted Dice, Summon Scroll, Potions, etc.).",
         Values = { "Loading inventory items..." },
-        Value = nil,
+        Value = {},
+        Multi = true,
+        AllowNone = true,
         Callback = function(selected)
-            local key = itemOptionMap[selected]
-            mam.selectedItemKey = key
-            task.spawn(updateItemQueueCard)
+            local chosenList = {}
+            if type(selected) == "table" then
+                for _, label in ipairs(selected) do
+                    local key = itemOptionMap[label]
+                    if key then
+                        table.insert(chosenList, key)
+                    end
+                end
+            elseif type(selected) == "string" then
+                local key = itemOptionMap[selected]
+                if key then
+                    table.insert(chosenList, key)
+                end
+            end
+
+            task.spawn(function()
+                local _, liveByKey = collectTradeableItems()
+                local chosenSet = {}
+                for _, key in ipairs(chosenList) do
+                    chosenSet[key] = true
+                    if not mam.itemQueue[key] then
+                        local live = liveByKey[key]
+                        if live and live.stock > 0 then
+                            local defAmt = math.min(live.stock, 1)
+                            mam.itemQueue[key] = {
+                                key = live.key,
+                                display = live.display,
+                                kind = live.kind,
+                                requested = defAmt,
+                                remaining = defAmt,
+                                maxPerTrade = live.maxPerTrade,
+                            }
+                        end
+                    end
+                end
+                -- Remove unchecked items from queue
+                for key in pairs(mam.itemQueue) do
+                    if not chosenSet[key] then
+                        mam.itemQueue[key] = nil
+                    end
+                end
+                mam.selectedItemKeys = chosenList
+                syncConfigAmountDropdown()
+                setItemTradeStatus(#chosenList > 0
+                    and string.format("%d item%s selected — customize amounts below or start.", #chosenList, #chosenList == 1 and "" or "s")
+                    or "Idle — Select one or more items above.")
+            end)
         end,
     })
     dropdownTargets.itemDropdown = itemDropdown
 
-    TabTradeItem:Input({
+    local configAmountDropdown = TabTrade:Dropdown({
+        Title = "Configure Amount For",
+        Desc = "Pick a specific selected item to set its amount, or choose All Selected Items.",
+        Values = { "All Selected Items" },
+        Value = "All Selected Items",
+        Callback = function(selected)
+            mam.configAmountTarget = configAmountOptionMap[selected] or "ALL_SELECTED"
+        end,
+    })
+    dropdownTargets.configAmount = configAmountDropdown
+
+    TabTrade:Input({
         Title = "Amount to Send",
-        Desc = "Enter amount for the selected item (supports numbers like 10, 5000, 10k, or 'max' for full stock).",
+        Desc = "Enter amount (supports numbers like 10, 5000, 10k, or 'max' for full stock).",
         Value = mam.itemAmountInput,
         Placeholder = "e.g. 10, 5000, 10k, or max",
         Callback = function(val)
@@ -2130,108 +2210,87 @@ function M.init(ctx)
         end,
     })
 
-    TabTradeItem:Button({
-        Title = "Add / Update Item in Queue",
-        Desc = "Add the selected item & amount to the multi-item trade queue (clamped to current stock).",
-        Icon = "plus-circle",
+    TabTrade:Button({
+        Title = "Apply Amount",
+        Desc = "Apply the entered amount to the configured item (or all selected items), clamped to live stock.",
+        Icon = "check-circle",
         Callback = function()
-            local key = mam.selectedItemKey
-            if not key then
-                queueNotify("Auto Trade Item", "Please select an item from the dropdown first.", 3)
-                return
-            end
             task.spawn(function()
+                local ordered = getOrderedItemQueue()
+                if #ordered == 0 then
+                    queueNotify("Auto Trade Item", "Select at least one item in Select Items first.", 3)
+                    return
+                end
                 local _, liveByKey = collectTradeableItems()
-                local liveItem = liveByKey[key]
-                if not liveItem or liveItem.stock <= 0 then
-                    queueNotify("Auto Trade Item", "Selected item is no longer available in your inventory.", 3)
-                    return
+                local targetKey = mam.configAmountTarget or "ALL_SELECTED"
+
+                if targetKey == "ALL_SELECTED" then
+                    local updatedCount = 0
+                    local lastErr = nil
+                    for _, q in ipairs(ordered) do
+                        local live = liveByKey[q.key]
+                        if live and live.stock > 0 then
+                            local parsed, err = parseAmountInput(mam.itemAmountInput, live.stock)
+                            if parsed and parsed > 0 then
+                                local finalAmt = math.min(parsed, live.stock)
+                                q.requested = finalAmt
+                                q.remaining = finalAmt
+                                q.maxPerTrade = live.maxPerTrade
+                                updatedCount = updatedCount + 1
+                            else
+                                lastErr = err
+                            end
+                        end
+                    end
+                    if updatedCount > 0 then
+                        syncConfigAmountDropdown()
+                        setItemTradeStatus(string.format("Updated amounts for %d selected items.", updatedCount))
+                        queueNotify("Auto Trade Item", string.format("Applied amount to %d selected items.", updatedCount), 2.5)
+                    else
+                        queueNotify("Auto Trade Item", tostring(lastErr or "Invalid amount."), 3)
+                    end
+                else
+                    local q = mam.itemQueue[targetKey]
+                    local live = liveByKey[targetKey]
+                    if not q or not live or live.stock <= 0 then
+                        queueNotify("Auto Trade Item", "That item is no longer selected or out of stock.", 3)
+                        return
+                    end
+                    local parsed, err = parseAmountInput(mam.itemAmountInput, live.stock)
+                    if not parsed or parsed <= 0 then
+                        queueNotify("Auto Trade Item", tostring(err or "Invalid amount."), 3)
+                        return
+                    end
+                    local clamped = parsed > live.stock
+                    local finalAmt = math.min(parsed, live.stock)
+                    q.requested = finalAmt
+                    q.remaining = finalAmt
+                    q.maxPerTrade = live.maxPerTrade
+                    syncConfigAmountDropdown()
+                    setItemTradeStatus(string.format("Set %s amount to %s.", live.display, formatNumber(finalAmt)))
+                    queueNotify(
+                        "Auto Trade Item",
+                        clamped
+                            and string.format("Clamped to stock: %s x%s.", live.display, formatNumber(finalAmt))
+                            or string.format("Updated %s to x%s.", live.display, formatNumber(finalAmt)),
+                        2.5
+                    )
                 end
-                local parsedAmt, parseErr = parseAmountInput(mam.itemAmountInput, liveItem.stock)
-                if not parsedAmt or parsedAmt <= 0 then
-                    queueNotify("Auto Trade Item", tostring(parseErr or "Invalid amount."), 3)
-                    return
-                end
-                local clamped = false
-                if parsedAmt > liveItem.stock then
-                    parsedAmt = liveItem.stock
-                    clamped = true
-                end
-                mam.itemQueue[key] = {
-                    key = liveItem.key,
-                    display = liveItem.display,
-                    kind = liveItem.kind,
-                    requested = parsedAmt,
-                    remaining = parsedAmt,
-                    maxPerTrade = liveItem.maxPerTrade,
-                }
-                setItemTradeStatus(string.format("Queued %s x%s.", liveItem.display, formatNumber(parsedAmt)))
-                queueNotify(
-                    "Auto Trade Item",
-                    clamped
-                        and string.format("Clamped to available stock: %s x%s.", liveItem.display, formatNumber(parsedAmt))
-                        or string.format("Added %s x%s to queue.", liveItem.display, formatNumber(parsedAmt)),
-                    2.5
-                )
             end)
         end,
     })
 
-    TabTradeItem:Button({
-        Title = "Remove Selected Item",
-        Desc = "Remove the currently selected item from the trade queue.",
-        Icon = "minus-circle",
-        Callback = function()
-            local key = mam.selectedItemKey
-            if key and mam.itemQueue[key] then
-                local name = mam.itemQueue[key].display or key
-                mam.itemQueue[key] = nil
-                task.spawn(function()
-                    setItemTradeStatus("Removed " .. tostring(name) .. " from queue.")
-                end)
-                queueNotify("Auto Trade Item", "Removed " .. tostring(name) .. " from queue.", 2)
-            else
-                queueNotify("Auto Trade Item", "Selected item is not in the queue.", 2)
-            end
-        end,
-    })
-
-    TabTradeItem:Button({
-        Title = "Clear Item Queue",
-        Desc = "Remove all items from the trade queue.",
-        Icon = "trash-2",
-        Callback = function()
-            table.clear(mam.itemQueue)
-            task.spawn(function()
-                setItemTradeStatus("Item queue cleared.")
-            end)
-            queueNotify("Auto Trade Item", "Item queue cleared.", 2)
-        end,
-    })
-
-    TabTradeItem:Section({ Title = "Execution & Live Queue", Icon = "send" })
-
-    autoTradeItemToggle = TabTradeItem:Toggle({
+    autoTradeItemToggle = TabTrade:Toggle({
         Title = "Start Auto Trade Item",
-        Desc = "Send all queued items & amounts to the selected Target Player (auto-continues multi-batch if needed).",
+        Desc = "Send all selected items & custom amounts to Target Player (multi-batch auto-continue).",
         Value = false,
         Callback = function(enabled)
             mam.autoTradeItem = enabled == true
             if mam.autoTradeItem then
                 if not mam.targetUserId then
                     mam.autoTradeItem = false
-                    STATE.notify("Auto Trade Item", "Please select a Target Player in Auto Trade Index first!", 3)
-                    setItemTradeStatus("Cannot start — no Target Player selected.")
-                    if autoTradeItemToggle and autoTradeItemToggle.Set then
-                        pcall(function() autoTradeItemToggle:Set(false) end)
-                    end
-                    return
-                end
-                local batch = buildNextItemBatch()
-                if #batch == 0 then
-                    mam.autoTradeItem = false
-                    STATE.notify("Auto Trade Item", "Add at least one available item to the queue first!", 3)
-                    setItemTradeStatus("Cannot start — item queue is empty or out of stock.")
+                    queueNotify("Auto Trade Item", "Please select a Target Player first!", 3)
+                    task.spawn(function() setItemTradeStatus("Cannot start — no Target Player selected.") end)
                     if autoTradeItemToggle and autoTradeItemToggle.Set then
                         pcall(function() autoTradeItemToggle:Set(false) end)
                     end
@@ -2243,36 +2302,51 @@ function M.init(ctx)
                         pcall(function() autoTradeToggle:Set(false) end)
                     end
                 end
-                setItemTradeStatus("Starting Auto Trade Item to " .. tostring(mam.targetLabel) .. "...")
-                startAutoTradeItemLoop()
+                task.spawn(function()
+                    local batch = buildNextItemBatch()
+                    if #batch == 0 then
+                        mam.autoTradeItem = false
+                        queueNotify("Auto Trade Item", "Select at least one available item first!", 3)
+                        setItemTradeStatus("Cannot start — no available items selected.")
+                        if autoTradeItemToggle and autoTradeItemToggle.Set then
+                            pcall(function() autoTradeItemToggle:Set(false) end)
+                        end
+                        return
+                    end
+                    setItemTradeStatus("Starting Auto Trade Item to " .. tostring(mam.targetLabel) .. "...")
+                    startAutoTradeItemLoop()
+                end)
             else
                 stopAutoTradeItem("Disabled by user")
             end
         end,
     })
 
-    itemStatusQueuePara = TabTradeItem:Paragraph({
-        Title = "Item Queue & Live Status",
+    itemStatusQueuePara = TabTrade:Paragraph({
+        Title = "Item Status & Queue",
         Desc = "Preparing inventory items...",
-        Image = "list-checks",
+        Image = "boxes",
         ImageSize = 18,
     })
     uiTargets.itemStatusQueue = itemStatusQueuePara
 
-    TabTradeItem:Button({
-        Title = "Refresh Inventory Items",
-        Desc = "Rescan your inventory for updated item stocks.",
-        Icon = "refresh-cw",
+    TabTrade:Button({
+        Title = "Clear Selected Items",
+        Desc = "Clear all items from the Auto Trade Item queue.",
+        Icon = "trash-2",
         Callback = function()
+            table.clear(mam.itemQueue)
+            table.clear(mam.selectedItemKeys)
+            mam.configAmountTarget = "ALL_SELECTED"
             task.spawn(function()
-                queueDropdown("itemDropdown", buildItemDropdownValues())
-                updateItemQueueCard()
-                queueNotify("Auto Trade Item", "Inventory item list refreshed.", 2)
+                syncConfigAmountDropdown()
+                setItemTradeStatus("Item queue cleared.")
             end)
+            queueNotify("Auto Trade Item", "Cleared all queued items.", 2)
         end,
     })
 
-    -- TAB 4: HISTORY
+    -- TAB 3: HISTORY
     local TabHistory = Window:Tab({ Title = "History", Icon = "history" })
     TabHistory:Section({ Title = "Summary & Filter", Icon = "bar-chart-2" })
 
@@ -2371,6 +2445,16 @@ function M.init(ctx)
     -- TAB 4: CHANGELOGS
     local TabChangelogs = Window:Tab({ Title = "Changelogs", Icon = "file-clock" })
     TabChangelogs:Section({ Title = "Release Notes", Icon = "sparkles" })
+    TabChangelogs:Paragraph({
+        Title = "v1.4.0 — Unified Auto Trade Hub, Multi-Select Items & Modern UI",
+        Desc = table.concat({
+            "• Unified Auto Trade Index & Auto Trade Item under a single Auto Trade sidebar menu with shared Target Player, Auto Accept Trade, and Auto Ready controls.",
+            "• Added Multi-Select support to Select Items so multiple inventory items (Gems, Enchanted Dice, Summon Scroll, Potions, etc.) can be picked together with individual or bulk custom amounts.",
+            "• Modernized Dashboard into 3 compact live overview cards (Account & Performance, Inventory & Index, Active Trade Status) for cleaner readability.",
+        }, "\n"),
+        Image = "sparkles",
+        ImageSize = 18,
+    })
     TabChangelogs:Paragraph({
         Title = "v1.3.0 — Auto Trade Item (Multi-Item & Custom Amounts)",
         Desc = table.concat({
@@ -2483,7 +2567,19 @@ function M.init(ctx)
             local idStr = (dn and dn ~= un)
                 and string.format("%s (@%s)  •  ID %s", dn, un, tostring(LocalPlayer.UserId))
                 or string.format("@%s  •  ID %s", un, tostring(LocalPlayer.UserId))
-            setCardDesc("identity", idStr)
+            local fpsVal = tonumber(mam.fps) or 0
+            local fpsLabel = fpsVal >= 55 and "Smooth" or (fpsVal >= 30 and "Stable" or "Low")
+            mam.ping = readPingMs()
+            local pingLabel = mam.ping <= 90 and "Optimal" or (mam.ping <= 160 and "Moderate" or "High")
+            mam.players = #Players:GetPlayers()
+            local maxP = Players.MaxPlayers or 0
+            local popStr = maxP > 0
+                and string.format("%d/%d players", mam.players, maxP)
+                or string.format("%d players", mam.players)
+            setCardDesc("accountPerf", string.format(
+                "%s\n%s  •  %d FPS (%s)  •  %d ms (%s)",
+                idStr, popStr, fpsVal, fpsLabel, mam.ping, pingLabel
+            ))
         end)
 
         pcall(function()
@@ -2498,27 +2594,13 @@ function M.init(ctx)
                 modeStr = "IDLE"
                 activeStatus = mam.statusText
             end
-            setCardDesc("tradeState", string.format("[%s] %s", modeStr, tostring(activeStatus)))
-        end)
-
-        pcall(function()
-            local fpsVal = tonumber(mam.fps) or 0
-            local label = fpsVal >= 55 and "Smooth" or (fpsVal >= 30 and "Stable" or "Low")
-            setCardDesc("fps", string.format("%d FPS  •  %s", fpsVal, label))
-        end)
-
-        pcall(function()
-            mam.ping = readPingMs()
-            local label = mam.ping <= 90 and "Optimal" or (mam.ping <= 160 and "Moderate" or "High")
-            setCardDesc("ping", string.format("%d ms  •  %s", mam.ping, label))
-        end)
-
-        pcall(function()
-            mam.players = #Players:GetPlayers()
-            local maxP = Players.MaxPlayers or 0
-            setCardDesc("players", maxP > 0
-                and string.format("%d / %d players", mam.players, maxP)
-                or string.format("%d players", mam.players))
+            local autoFlags = string.format(
+                "Target: %s  •  Auto Accept: %s  •  Auto Ready: %s",
+                mam.targetUserId and tostring(mam.targetLabel) or "None",
+                mam.autoAcceptTrade and "ON" or "OFF",
+                mam.autoReady and "ON" or "OFF"
+            )
+            setCardDesc("tradeState", string.format("[%s] %s\n%s", modeStr, tostring(activeStatus), autoFlags))
         end)
     end
 
@@ -2526,15 +2608,17 @@ function M.init(ctx)
         pcall(function()
             local foundCount, zoneCatalogCount = getIndexStats()
             local eligible, totalOwnedAll = collectTradeableUnits(mam.targetUserId, mam.selectedZoneKey)
+            local tradeableItems = collectTradeableItems()
             local idxPart = zoneCatalogCount > 0
                 and string.format("%d Found (%d Zone Pool)", foundCount, zoneCatalogCount)
                 or string.format("%d Discovered", foundCount)
             queueUI("inventory", string.format(
-                "%d Unique Units Owned  •  %s  •  %d Ready to Trade (%s)",
+                "%d Unique Units  •  %s  •  %d Tradeable Items\nZone Queue (%s): %d units ready",
                 totalOwnedAll,
                 idxPart,
-                #eligible,
-                tostring(mam.selectedZoneLabel)
+                #tradeableItems,
+                tostring(mam.selectedZoneLabel),
+                #eligible
             ))
         end)
         pcall(updateStatusQueueCard)
