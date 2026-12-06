@@ -9,6 +9,7 @@ QUANTUMBLOXHUB/
 │   ├── lifecycle.lua               # Reload-safe STATE, event cleanup, __namecall hook, anti-duplicate
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, topbar logo, common Settings tab
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
+│   ├── license.lua                 # Mandatory license verification & in-game Get/Input License Gate UI
 │   └── telemetry.lua               # Shared adaptive telemetry sender (QBH_CONFIG, dedup, backoff, zero secrets)
 ├── games/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8)

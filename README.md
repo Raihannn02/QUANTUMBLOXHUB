@@ -3,27 +3,21 @@
 Modular multi-map Roblox script hub built on **WindUI** (`QuantumBlue` theme, Toggle Key: `RightShift`).  
 Each supported game runs inside its own isolated module under `games/` with reload-safe lifecycle cleanup and zero cross-map contamination.
 
-## Main Loader (Auto-Detect Game)
+## Quick Loader (License Required)
 
-Automatically detects the current `PlaceId` / `GameId` via `core/registry.lua` and loads the matching game module (hosted on GitHub Raw for zero Vercel CDN/compute overhead):
-
-```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/main.lua?t=" .. tostring(os.time())))()
-```
-
-### Optional: Connect to QUANTUMBLOXHUB Web Dashboard
-
-Set `getgenv().QBH_CONFIG` with your personal `ApiKey` from `https://quantumbloxhub-dashboard.vercel.app/` before running the loader (never commit your `ApiKey` to a public repo). If `QBH_CONFIG` is omitted, telemetry stays in silent standby (`0` HTTP requests).
+Get your personal license key from `https://quantumbloxhub-dashboard.vercel.app/` (never commit your key publicly) and run the dedicated loader for your current map:
 
 ```lua
-getgenv().QBH_CONFIG = {
-    ApiKey = "qbh_live_YOUR_PERSONAL_KEY",
-    Endpoint = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push",
-    HeartbeatInterval = 30, -- active push interval (min 20s)
-    IdleInterval = 60,      -- keepalive interval when metrics are unchanged
-}
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/main.lua?t=" .. tostring(os.time())))()
+_G.qbh_key = "QBH-YOUR-LICENSE-KEY"
+loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
+
+Dedicated per-map endpoints (validates `PlaceId` automatically and shows an English `Wrong Loader` notice if executed in the wrong map):
+- **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
+- **Toilet Tower Defense:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/toilet-tower-defense`
+- **Own A World:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/own-a-world`
+
+If `_G.qbh_key` is omitted or invalid, an in-game **License Verification** UI automatically appears where you can paste your key directly or copy the dashboard link to get a license.
 
 ## Supported Games & Standalone Endpoints
 

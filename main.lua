@@ -4,9 +4,9 @@
 
     Alur kerja:
       1. Memuat core/lifecycle.lua & membersihkan instance sebelumnya (anti-duplikat).
-      2. Memuat core/registry.lua & mendeteksi map aktif (PlaceId -> GameId).
-      3. Memuat modul map yang sesuai secara terisolasi (games/<map>.lua atau URL khusus).
-      4. Jika map belum didukung, tampilkan fallback UI informatif tanpa error.
+      2. Memuat core/ui.lua & core/registry.lua, lalu memvalidasi kecocokan map/PlaceId (Wrong Loader check).
+      3. Memvalidasi lisensi wajib via core/license.lua (menampilkan UI Get/Input License jika belum valid).
+      4. Memuat core/telemetry.lua (adaptive 30s/60s) & modul map terisolasi (games/<map>.lua).
 ]]
 
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
@@ -26,6 +26,16 @@ local function fetchModule(relPathOrUrl)
     return fn()
 end
 
+local genv = type(getgenv) == "function" and getgenv() or _G
+
+-- Capture & consume any expected game set by per-map loader (/api/loader/<game>)
+local expectedGameId = genv.__QBX_EXPECTED_GAME__
+local expectedPlaceId = genv.__QBX_EXPECTED_PLACE_ID__
+local expectedGameName = genv.__QBX_EXPECTED_NAME__
+genv.__QBX_EXPECTED_GAME__ = nil
+genv.__QBX_EXPECTED_PLACE_ID__ = nil
+genv.__QBX_EXPECTED_NAME__ = nil
+
 -- 1. Lifecycle & Cleanup (selalu dijalankan pertama sebelum modul lain dimuat)
 local initLifecycle = fetchModule("core/lifecycle.lua")
 local STATE = initLifecycle(STATE)
@@ -37,10 +47,45 @@ UI.attachNotify(STATE, WindUI)
 
 local Registry = fetchModule("core/registry.lua")
 
--- 3. Deteksi Map Aktif
+-- 3. Deteksi Map Aktif & Validasi Wrong Loader (PlaceId / GameId mismatch)
 local placeId = game.PlaceId
 local gameId = game.GameId
 local entry = Registry.resolve(placeId, gameId)
+
+if type(expectedGameId) == "string" and expectedGameId ~= "" then
+    local matchedExpected = (entry ~= nil and entry.id == expectedGameId)
+    if not matchedExpected then
+        local expName = tostring(expectedGameName or expectedGameId)
+        local expPid = expectedPlaceId and tostring(expectedPlaceId) or "N/A"
+        local wrongMsg = "Wrong loader used for this game/map. Please check and use the correct loader for your current map."
+
+        local Window = UI.createWindow(STATE, WindUI, {
+            title = "QUANTUMBLOXHUB",
+            author = "Wrong Loader",
+            version = HUB_VERSION,
+            size = UDim2.fromOffset(500, 300),
+        })
+        local TabErr = Window:Tab({ Title = "Wrong Loader", Icon = "alert-triangle" })
+        TabErr:Section({ Title = "Map / PlaceId Mismatch", Icon = "shield-alert" })
+        TabErr:Paragraph({
+            Title = "Wrong Loader Detected",
+            Desc = string.format(
+                "%s\n\nExpected Map: %s (PlaceId: %s)\nCurrent PlaceId: %s (GameId: %s)",
+                wrongMsg,
+                expName,
+                expPid,
+                tostring(placeId),
+                tostring(gameId)
+            ),
+            Image = "alert-triangle",
+            ImageSize = 20,
+        })
+        TabErr:Select()
+        STATE.notify("Wrong Loader", wrongMsg, 6)
+        warn(string.format("[QBX] Wrong loader: expected=%s (PlaceId=%s), actual PlaceId=%s GameId=%s", expectedGameId, expPid, tostring(placeId), tostring(gameId)))
+        return
+    end
+end
 
 if not entry then
     -- Fallback aman untuk map yang belum didukung
@@ -79,37 +124,49 @@ if not entry then
     return
 end
 
--- 4. Shared Telemetry Sender (standby 0-request jika getgenv().QBH_CONFIG.ApiKey tidak diset)
-local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
-if okTel and type(createTelemetry) == "function" then
-    STATE.telemetry = createTelemetry(STATE, entry.id)
-    STATE.telemetry.start()
-end
+-- 4. Fungsi Launch Modul Setelah Lisensi Terverifikasi
+local function launchVerifiedGame()
+    if not STATE.alive() then
+        return
+    end
 
--- 5. Muat & Inisialisasi Modul Map Terisolasi
-local genv = type(getgenv) == "function" and getgenv() or _G
-genv.__QBX_ROUTER_LOADING = true
-local ok, modOrErr = pcall(fetchModule, Registry.getModuleUrl(entry, BASE_URL))
-genv.__QBX_ROUTER_LOADING = nil
+    -- Shared Telemetry Sender (adaptive 30s/60s, dedup, backoff)
+    local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
+    if okTel and type(createTelemetry) == "function" then
+        STATE.telemetry = createTelemetry(STATE, entry.id)
+        STATE.telemetry.start()
+    end
 
-if not ok then
-    STATE.notify("QUANTUMBLOXHUB Error", "Failed to load " .. tostring(entry.name), 4)
-    warn("[QBX] Failed to load map module '" .. tostring(entry.id) .. "': " .. tostring(modOrErr))
-    return
-end
+    -- Muat & Inisialisasi Modul Map Terisolasi
+    genv.__QBX_ROUTER_LOADING = true
+    local ok, modOrErr = pcall(fetchModule, Registry.getModuleUrl(entry, BASE_URL))
+    genv.__QBX_ROUTER_LOADING = nil
 
-if type(modOrErr) == "table" and type(modOrErr.init) == "function" then
-    local initOk, initErr = pcall(modOrErr.init, {
-        STATE = STATE,
-        UI = UI,
-        WindUI = WindUI,
-        Telemetry = STATE.telemetry,
-        version = entry.version or HUB_VERSION,
-        gameEntry = entry,
-        debug = true,
-    })
-    if not initOk then
-        STATE.notify("QUANTUMBLOXHUB Error", "Init failed for " .. tostring(entry.name), 4)
-        warn("[QBX] Map module init error '" .. tostring(entry.id) .. "': " .. tostring(initErr))
+    if not ok then
+        STATE.notify("QUANTUMBLOXHUB Error", "Failed to load " .. tostring(entry.name), 4)
+        warn("[QBX] Failed to load map module '" .. tostring(entry.id) .. "': " .. tostring(modOrErr))
+        return
+    end
+
+    if type(modOrErr) == "table" and type(modOrErr.init) == "function" then
+        local initOk, initErr = pcall(modOrErr.init, {
+            STATE = STATE,
+            UI = UI,
+            WindUI = WindUI,
+            Telemetry = STATE.telemetry,
+            version = entry.version or HUB_VERSION,
+            gameEntry = entry,
+            debug = true,
+        })
+        if not initOk then
+            STATE.notify("QUANTUMBLOXHUB Error", "Init failed for " .. tostring(entry.name), 4)
+            warn("[QBX] Map module init error '" .. tostring(entry.id) .. "': " .. tostring(initErr))
+        end
     end
 end
+
+-- 5. Validasi Lisensi Wajib (Menampilkan UI Get License / Input License jika belum valid)
+local License = fetchModule("core/license.lua")
+License.requireLicense(STATE, UI, WindUI, entry, function()
+    launchVerifiedGame()
+end)
