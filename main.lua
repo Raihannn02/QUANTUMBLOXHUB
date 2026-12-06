@@ -149,7 +149,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.7"
+local HUB_VERSION = "v1.6.8"
 local QBX_DEBUG = true
 local QBX_TEST_NO_SEND = false
 
@@ -283,6 +283,7 @@ TabFishing:Toggle({
             chargeToken = chargeToken + 1
             reelToken = reelToken + 1
             if STATE.fish then
+                STATE.fish.stoppedAt = nil
                 if STATE.fish.chargeCtrl then
                     pcall(function() STATE.fish.chargeCtrl.held = false end)
                     STATE.fish.chargeCtrl = nil
@@ -780,6 +781,16 @@ local TabChangelog = Window:Tab({
 
 local CHANGELOGS = {
     {
+        version = "v1.6.8",
+        date = "2026-12-06",
+        items = {
+            "Remove taskActive blockers in startAutoCharge/startAutoReel so new rounds never get skipped",
+            "Cancel late in-flight charge packets arriving right after Auto Fishing is turned OFF",
+            "Use task.wait(0.05) in findActiveSim for reliable live sim detection",
+            "Enforce 0.14s toggle cooldown across all branches (including wall edges) to prevent server win rejection",
+        },
+    },
+    {
         version = "v1.6.7",
         date = "2026-12-06",
         items = {
@@ -1211,6 +1222,7 @@ stopAutoFishing = function()
     local wasFishing = (STATE.fish and STATE.fish.active) or (ctx and ctx.fishing) or false
 
     if STATE.fish then
+        STATE.fish.stoppedAt = os.clock()
         if STATE.fish.chargeCtrl then
             pcall(function() STATE.fish.chargeCtrl.held = false end)
             STATE.fish.chargeCtrl = nil
@@ -1320,10 +1332,8 @@ local function findActiveSim()
     if #cands == 0 then
         return nil
     end
-    -- Tunggu 2 Heartbeat (~2-3 frame) agar RenderStepped milik FishingPanel pasti sudah berjalan
-    -- (menghindari race condition di mana RenderStepped:Wait() resume sebelum callback panel).
-    RunService.Heartbeat:Wait()
-    RunService.Heartbeat:Wait()
+    -- Tunggu ~3 frame (0.05s) agar RenderStepped milik FishingPanel pasti sudah men-step sim.
+    task.wait(0.05)
     local best, bestN = nil, math.huge
     for _, t in ipairs(cands) do
         if t.n > snap[t] and t.n < bestN then
@@ -1398,12 +1408,16 @@ local function runAutoReel(payload, token)
                 local v = simState.v or 0
                 local now = os.clock()
 
-                if simState.x <= 0.001 and err < 0 then
-                    holdingNow = false
-                elseif simState.x >= 1 - width - 0.001 and err > 0 then
-                    holdingNow = true
-                elseif now - lastFlipAt >= 0.12 then
-                    if not holdingNow and v < desiredV - 0.12 then
+                if now - lastFlipAt >= 0.14 then
+                    if simState.x <= 0.001 and err < 0 then
+                        if holdingNow then
+                            holdingNow, lastFlipAt = false, now
+                        end
+                    elseif simState.x >= 1 - width - 0.001 and err > 0 then
+                        if not holdingNow then
+                            holdingNow, lastFlipAt = true, now
+                        end
+                    elseif not holdingNow and v < desiredV - 0.12 then
                         holdingNow, lastFlipAt = true, now
                     elseif holdingNow and v > desiredV + 0.12 then
                         holdingNow, lastFlipAt = false, now
@@ -1512,7 +1526,7 @@ end
 --   5. Saat menang/kalah, FishingPanel mengirim hasil & server kirim fishResult + phase="done".
 -- ============================================================
 local function startAutoCharge(payload)
-    if not netOk or not net or not cfg.autoFishing or STATE.fish.chargeTaskActive then
+    if not netOk or not net or not cfg.autoFishing then
         return
     end
     chargeToken = chargeToken + 1
@@ -1597,7 +1611,7 @@ local function startAutoCharge(payload)
 end
 
 local function startAutoReel(payload)
-    if not cfg.autoFishing or STATE.fish.reelTaskActive then
+    if not cfg.autoFishing then
         return
     end
     if not FishReel or not net then
@@ -1721,9 +1735,17 @@ if netOk and net then
             STATE.fish.active = (phase ~= "done")
             STATE.fish.phaseChangedAt = os.clock()
 
-            -- Saat Auto Fishing OFF, hanya pantau state pasif (jangan ganggu mancing manual!)
+            -- Saat Auto Fishing OFF, batalkan hanya jika ada packet charge telat yang baru masuk
+            -- tepat setelah user mematikan Auto Fishing (<= 2.5s), selain itu biarkan mancing manual.
             if not cfg.autoFishing then
-                if phase == "done" then
+                if phase == "charge" and STATE.fish.stoppedAt and (os.clock() - STATE.fish.stoppedAt) <= 2.5 then
+                    dbg("STOP: cancelling late charge packet after Auto Fishing OFF")
+                    sendFishCancel()
+                    resetGameFishingUi()
+                    STATE.fish.active = false
+                    STATE.fish.phase = "done"
+                    STATE.fish.phaseChangedAt = os.clock()
+                elseif phase == "done" then
                     chargeToken = chargeToken + 1
                     reelToken = reelToken + 1
                     STATE.fish.chargeTaskActive = false
