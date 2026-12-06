@@ -5,9 +5,23 @@ Each supported game runs inside its own isolated module under `games/` with relo
 
 ## Main Loader (Auto-Detect Game)
 
-Automatically detects the current `PlaceId` / `GameId` via `core/registry.lua` and loads the matching game module:
+Automatically detects the current `PlaceId` / `GameId` via `core/registry.lua` and loads the matching game module (hosted on GitHub Raw for zero Vercel CDN/compute overhead):
 
 ```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/main.lua?t=" .. tostring(os.time())))()
+```
+
+### Optional: Connect to QUANTUMBLOXHUB Web Dashboard
+
+Set `getgenv().QBH_CONFIG` with your personal `ApiKey` from `https://quantumbloxhub-dashboard.vercel.app/` before running the loader (never commit your `ApiKey` to a public repo). If `QBH_CONFIG` is omitted, telemetry stays in silent standby (`0` HTTP requests).
+
+```lua
+getgenv().QBH_CONFIG = {
+    ApiKey = "qbh_live_YOUR_PERSONAL_KEY",
+    Endpoint = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push",
+    HeartbeatInterval = 30, -- active push interval (min 20s)
+    IdleInterval = 60,      -- keepalive interval when metrics are unchanged
+}
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/main.lua?t=" .. tostring(os.time())))()
 ```
 
@@ -44,7 +58,8 @@ QUANTUMBLOXHUB/
 ├── core/
 │   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager, __namecall hook
 │   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme, logo & common Settings tab
-│   └── registry.lua                # Game registry (placeIds, gameIds, version, module path/URL)
+│   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path/URL)
+│   └── telemetry.lua               # Adaptive dashboard telemetry sender (dedup, debounce, backoff)
 ├── games/
 │   ├── own-a-world.lua             # Isolated module for Own A World
 │   ├── toilet-tower-defense.lua    # Isolated module for Toilet Tower Defense

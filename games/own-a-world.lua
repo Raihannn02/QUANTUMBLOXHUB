@@ -1686,6 +1686,51 @@ STATE.onCleanup(function()
     end)
 end)
 
+-- Register isolated telemetry provider for Own A World
+local Telemetry = ctx.Telemetry or STATE.telemetry
+if not Telemetry then
+    local genvCfg = (type(getgenv) == "function" and getgenv().QBH_CONFIG) or _G.QBH_CONFIG
+    if type(genvCfg) == "table" and type(genvCfg.ApiKey) == "string" and genvCfg.ApiKey ~= "" then
+        local okTel, createTel = pcall(function()
+            return loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/core/telemetry.lua?t=" .. tostring(os.time())))()
+        end)
+        if okTel and type(createTel) == "function" then
+            Telemetry = createTel(STATE, "own-a-world")
+            STATE.telemetry = Telemetry
+            Telemetry.start()
+        end
+    end
+end
+if Telemetry and type(Telemetry.registerProvider) == "function" then
+    Telemetry.registerProvider("own-a-world", function()
+        local ls = LocalPlayer:FindFirstChild("leaderstats")
+        local coins = 0
+        if ls then
+            local cObj = ls:FindFirstChild("Coins") or ls:FindFirstChild("Cash") or ls:FindFirstChild("Money")
+            if cObj and typeof(cObj.Value) == "number" then
+                coins = cObj.Value
+            end
+        end
+        local phase = STATE.fish and tostring(STATE.fish.phase or "idle") or "idle"
+        local activityStr = (cfg and cfg.autoFishing) and ("Auto Fishing (" .. phase .. ")") or "Own A World Live"
+        return {
+            currency = coins,
+            specialCurrencies = {
+                shards = 0,
+                relics = 0,
+                orbs = 0,
+                workers = 0,
+            },
+            inventoryCounts = {
+                Workers = 0,
+                Relics = 0,
+            },
+            progress = (STATE.dashboard and tostring(STATE.dashboard.world or "Active")) or "Active",
+            activity = activityStr,
+        }
+    end)
+end
+
 TabDashboard:Select()
 
 -- QBX_DEBUG_TEMP: diagnostik sementara

@@ -1,0 +1,358 @@
+--[[
+    QUANTUMBLOXHUB — Shared Telemetry Sender Core (v1.0.0)
+    Connects all isolated game modules to https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push
+
+    Vercel Usage & Health Optimizations:
+      - Adaptive Heartbeat: 30s active interval (min 20s), extends to 60s Idle Keepalive when metrics are unchanged.
+      - Payload Deduplication: fingerprints key metrics to skip redundant active pushes.
+      - Event & Trade Debouncing: flushes critical events/trades within ~2.5s without spamming per-tick requests.
+      - Exponential Backoff: quietly backs off on 429 / 5xx / network errors (30s -> 60s -> 120s -> 240s).
+      - Anti-Duplicate Guard: single active sender per client, cleanly released on STATE.onCleanup.
+      - Zero Hardcoded Secrets: reads ApiKey strictly from getgenv().QBH_CONFIG; stays idle (0 requests) if unset.
+]]
+
+local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Stats = game:GetService("Stats")
+
+local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
+local DEFAULT_ACTIVE_INTERVAL = 30
+local DEFAULT_IDLE_INTERVAL = 60
+local MIN_INTERVAL = 20
+
+local function createTelemetry(STATE, defaultGameId)
+    local genv = type(getgenv) == "function" and getgenv() or _G
+    local LocalPlayer = Players.LocalPlayer
+
+    local requestFn = request
+        or http_request
+        or (syn and syn.request)
+        or (fluxus and fluxus.request)
+
+    local telemetry = {
+        active = false,
+        gameId = defaultGameId,
+        provider = nil,
+        lastPushAt = 0,
+        lastError = nil,
+        pushCount = 0,
+    }
+
+    local startClock = os.clock()
+    local currentFps = 60
+    local fpsFrames = 0
+    local fpsLastCheck = os.clock()
+    local lastFingerprint = nil
+    local consecutiveErrors = 0
+    local nextAllowedPushAt = 0
+    local pendingEvents = {}
+    local flushScheduled = false
+    local started = false
+
+    local function readConfig()
+        local cfg = (type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG)
+            or (type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG)
+            or nil
+        if not cfg then
+            return nil
+        end
+        if cfg.Enabled == false then
+            return nil
+        end
+        local apiKey = type(cfg.ApiKey) == "string" and cfg.ApiKey:gsub("^%s+", ""):gsub("%s+$", "") or ""
+        if apiKey == "" then
+            return nil
+        end
+        local endpoint = (type(cfg.Endpoint) == "string" and cfg.Endpoint ~= "") and cfg.Endpoint or DEFAULT_ENDPOINT
+        local activeInterval = math.max(MIN_INTERVAL, tonumber(cfg.HeartbeatInterval) or DEFAULT_ACTIVE_INTERVAL)
+        local idleInterval = math.max(activeInterval, tonumber(cfg.IdleInterval) or DEFAULT_IDLE_INTERVAL)
+        return {
+            apiKey = apiKey,
+            endpoint = endpoint,
+            gameId = (type(cfg.GameId) == "string" and cfg.GameId ~= "") and cfg.GameId or telemetry.gameId,
+            activeInterval = activeInterval,
+            idleInterval = idleInterval,
+        }
+    end
+
+    local function readPingMs()
+        local okLP, lpPing = pcall(function()
+            return LocalPlayer:GetNetworkPing()
+        end)
+        if okLP and type(lpPing) == "number" and lpPing > 0 then
+            return math.floor(lpPing * 1000 + 0.5)
+        end
+        local okSt, stPing = pcall(function()
+            local item = Stats.Network.ServerStatsItem["Data Ping"]
+            return item and tonumber(item:GetValue()) or 0
+        end)
+        if okSt and type(stPing) == "number" and stPing > 0 then
+            return math.floor(stPing + 0.5)
+        end
+        return 0
+    end
+
+    local function readLeaderstatNumber(names)
+        local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+        if not ls then
+            return 0
+        end
+        for _, statName in ipairs(names) do
+            local obj = ls:FindFirstChild(statName)
+            if obj and typeof(obj.Value) == "number" then
+                return obj.Value
+            end
+        end
+        return 0
+    end
+
+    local function buildFingerprint(metrics)
+        local parts = {
+            tostring(math.floor(tonumber(metrics.currency) or 0)),
+            tostring(metrics.progress or ""),
+            tostring(metrics.activity or ""),
+        }
+        if type(metrics.specialCurrencies) == "table" then
+            local keys = {}
+            for k in pairs(metrics.specialCurrencies) do
+                table.insert(keys, tostring(k))
+            end
+            table.sort(keys)
+            for _, k in ipairs(keys) do
+                table.insert(parts, k .. "=" .. tostring(math.floor(tonumber(metrics.specialCurrencies[k]) or 0)))
+            end
+        end
+        if type(metrics.inventoryCounts) == "table" then
+            local keys = {}
+            for k in pairs(metrics.inventoryCounts) do
+                table.insert(keys, tostring(k))
+            end
+            table.sort(keys)
+            for _, k in ipairs(keys) do
+                table.insert(parts, "inv:" .. k .. "=" .. tostring(math.floor(tonumber(metrics.inventoryCounts[k]) or 0)))
+            end
+        end
+        return table.concat(parts, "|")
+    end
+
+    local function collectMetrics(overrideMetrics)
+        local metrics = {}
+        if type(telemetry.provider) == "function" then
+            local ok, provided = pcall(telemetry.provider)
+            if ok and type(provided) == "table" then
+                for k, v in pairs(provided) do
+                    metrics[k] = v
+                end
+            end
+        end
+        if type(overrideMetrics) == "table" then
+            for k, v in pairs(overrideMetrics) do
+                metrics[k] = v
+            end
+        end
+        if metrics.currency == nil then
+            metrics.currency = readLeaderstatNumber({ "Gems", "Cash", "Coins", "Money" })
+        end
+        return metrics
+    end
+
+    local function sendPayload(cfg, metrics, eventItem)
+        if not requestFn or not cfg or not LocalPlayer then
+            return false
+        end
+        local now = os.clock()
+        if now < nextAllowedPushAt then
+            return false
+        end
+
+        local payload = {
+            gameId = cfg.gameId or telemetry.gameId,
+            placeId = game.PlaceId,
+            username = LocalPlayer.Name,
+            displayName = LocalPlayer.DisplayName,
+            robloxUserId = LocalPlayer.UserId,
+            jobId = game.JobId,
+            currency = tonumber(metrics.currency) or 0,
+            specialCurrencies = type(metrics.specialCurrencies) == "table" and metrics.specialCurrencies or {},
+            inventoryCounts = type(metrics.inventoryCounts) == "table" and metrics.inventoryCounts or {},
+            fps = currentFps,
+            ping = readPingMs(),
+            progress = tostring(metrics.progress or "Active"),
+            activity = tostring(metrics.activity or "Connected"),
+            uptimeSeconds = math.floor(os.clock() - startClock),
+        }
+
+        if type(eventItem) == "table" then
+            payload.eventMessage = eventItem.eventMessage
+            payload.eventLevel = eventItem.eventLevel
+            payload.trade = eventItem.trade
+        elseif metrics.eventMessage or metrics.trade then
+            payload.eventMessage = metrics.eventMessage
+            payload.eventLevel = metrics.eventLevel
+            payload.trade = metrics.trade
+        end
+
+        local okEncode, body = pcall(HttpService.JSONEncode, HttpService, payload)
+        if not okEncode or type(body) ~= "string" then
+            return false
+        end
+
+        local okReq, res = pcall(requestFn, {
+            Url = cfg.endpoint,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["x-api-key"] = cfg.apiKey,
+            },
+            Body = body,
+        })
+
+        local statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
+        if okReq and statusCode >= 200 and statusCode < 300 then
+            consecutiveErrors = 0
+            telemetry.lastPushAt = os.clock()
+            telemetry.lastError = nil
+            telemetry.pushCount = telemetry.pushCount + 1
+            return true
+        end
+
+        -- Exponential backoff on 429 / 5xx / transient network errors
+        consecutiveErrors = math.min(consecutiveErrors + 1, 6)
+        local retryAfter = 0
+        if okReq and type(res) == "table" and type(res.Headers) == "table" then
+            retryAfter = tonumber(res.Headers["Retry-After"] or res.Headers["retry-after"]) or 0
+        end
+        local backoff = math.max(retryAfter, math.min(240, 30 * (2 ^ (consecutiveErrors - 1))))
+        nextAllowedPushAt = os.clock() + backoff
+        telemetry.lastError = statusCode > 0 and ("HTTP " .. tostring(statusCode)) or tostring(res)
+        return false
+    end
+
+    function telemetry.registerProvider(gameId, providerFn)
+        if type(gameId) == "string" and gameId ~= "" then
+            telemetry.gameId = gameId
+        end
+        if type(providerFn) == "function" then
+            telemetry.provider = providerFn
+        end
+    end
+
+    function telemetry.pushEvent(level, message, trade)
+        local cfg = readConfig()
+        if not cfg or not requestFn then
+            return
+        end
+        table.insert(pendingEvents, {
+            eventLevel = level or "INFO",
+            eventMessage = message,
+            trade = trade,
+        })
+        while #pendingEvents > 12 do
+            table.remove(pendingEvents, 1)
+        end
+
+        -- Debounced flush (2.5s) so burst events don't spam serverless calls
+        if not flushScheduled then
+            flushScheduled = true
+            task.delay(2.5, function()
+                flushScheduled = false
+                if not STATE.alive() then
+                    return
+                end
+                local liveCfg = readConfig()
+                if not liveCfg or #pendingEvents == 0 then
+                    return
+                end
+                local ev = table.remove(pendingEvents, 1)
+                local metrics = collectMetrics()
+                lastFingerprint = buildFingerprint(metrics)
+                sendPayload(liveCfg, metrics, ev)
+            end)
+        end
+    end
+
+    function telemetry.pushNow(customMetrics)
+        local cfg = readConfig()
+        if not cfg then
+            return false
+        end
+        local metrics = collectMetrics(customMetrics)
+        lastFingerprint = buildFingerprint(metrics)
+        return sendPayload(cfg, metrics, nil)
+    end
+
+    function telemetry.start()
+        if started then
+            return
+        end
+        if genv.__QBH_TELEMETRY_RUNNING__ then
+            return
+        end
+        started = true
+        telemetry.active = true
+        genv.__QBH_TELEMETRY_RUNNING__ = true
+        genv.QBH_PushTelemetry = telemetry.pushNow
+
+        -- Lightweight FPS tracker
+        STATE.connect(RunService.RenderStepped, function(dt)
+            fpsFrames = fpsFrames + 1
+            local now = os.clock()
+            if now - fpsLastCheck >= 1 then
+                currentFps = math.clamp(math.floor(fpsFrames / (now - fpsLastCheck) + 0.5), 1, 240)
+                fpsFrames = 0
+                fpsLastCheck = now
+            elseif dt and dt > 0 and fpsFrames == 1 then
+                currentFps = math.clamp(math.floor(1 / dt + 0.5), 1, 240)
+            end
+        end)
+
+        -- Adaptive heartbeat loop (30s active, 60s idle keepalive when unchanged)
+        STATE.spawn(function()
+            task.wait(2)
+            while STATE.alive() do
+                local cfg = readConfig()
+                if cfg and requestFn then
+                    local metrics = collectMetrics()
+                    local fp = buildFingerprint(metrics)
+                    local now = os.clock()
+                    local elapsed = now - telemetry.lastPushAt
+                    local hasPendingEvent = #pendingEvents > 0
+                    local changed = (fp ~= lastFingerprint)
+
+                    local shouldPush = (telemetry.lastPushAt == 0)
+                        or hasPendingEvent
+                        or (changed and elapsed >= cfg.activeInterval)
+                        or (elapsed >= cfg.idleInterval)
+
+                    if shouldPush and now >= nextAllowedPushAt then
+                        local ev = hasPendingEvent and table.remove(pendingEvents, 1) or nil
+                        if sendPayload(cfg, metrics, ev) then
+                            lastFingerprint = fp
+                        end
+                    end
+                    task.wait(5)
+                else
+                    -- Standby mode when QBH_CONFIG.ApiKey is not set (0 HTTP requests)
+                    task.wait(10)
+                end
+            end
+        end)
+
+        STATE.onCleanup(function()
+            telemetry.active = false
+            started = false
+            table.clear(pendingEvents)
+            if genv.__QBH_TELEMETRY_RUNNING__ then
+                genv.__QBH_TELEMETRY_RUNNING__ = nil
+            end
+            if genv.QBH_PushTelemetry == telemetry.pushNow then
+                genv.QBH_PushTelemetry = nil
+            end
+        end)
+    end
+
+    return telemetry
+end
+
+return createTelemetry

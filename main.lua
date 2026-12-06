@@ -79,7 +79,14 @@ if not entry then
     return
 end
 
--- 4. Muat & Inisialisasi Modul Map Terisolasi
+-- 4. Shared Telemetry Sender (standby 0-request jika getgenv().QBH_CONFIG.ApiKey tidak diset)
+local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
+if okTel and type(createTelemetry) == "function" then
+    STATE.telemetry = createTelemetry(STATE, entry.id)
+    STATE.telemetry.start()
+end
+
+-- 5. Muat & Inisialisasi Modul Map Terisolasi
 local genv = type(getgenv) == "function" and getgenv() or _G
 genv.__QBX_ROUTER_LOADING = true
 local ok, modOrErr = pcall(fetchModule, Registry.getModuleUrl(entry, BASE_URL))
@@ -96,6 +103,7 @@ if type(modOrErr) == "table" and type(modOrErr.init) == "function" then
         STATE = STATE,
         UI = UI,
         WindUI = WindUI,
+        Telemetry = STATE.telemetry,
         version = entry.version or HUB_VERSION,
         gameEntry = entry,
         debug = true,

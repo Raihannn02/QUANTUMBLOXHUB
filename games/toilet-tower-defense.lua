@@ -45,6 +45,21 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
+    local Telemetry = ctx.Telemetry or STATE.telemetry
+    if not Telemetry then
+        local genvCfg = (type(getgenv) == "function" and getgenv().QBH_CONFIG) or _G.QBH_CONFIG
+        if type(genvCfg) == "table" and type(genvCfg.ApiKey) == "string" and genvCfg.ApiKey ~= "" then
+            local okTel, createTel = pcall(function()
+                return loadstring(game:HttpGet(BASE_URL .. "/core/telemetry.lua?t=" .. tostring(os.time())))()
+            end)
+            if okTel and type(createTel) == "function" then
+                Telemetry = createTel(STATE, "toilet-tower-defense")
+                STATE.telemetry = Telemetry
+                Telemetry.start()
+            end
+        end
+    end
+
     local HUB_VERSION = ctx.version or "v2.5.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
@@ -2834,6 +2849,47 @@ function M.init(ctx)
             afkConn = nil
         end
     end)
+
+    -- Register isolated telemetry provider for Toilet Tower Defense
+    if Telemetry and type(Telemetry.registerProvider) == "function" then
+        Telemetry.registerProvider("toilet-tower-defense", function()
+            local ls = LocalPlayer:FindFirstChild("leaderstats")
+            local gems = 0
+            local coins = tonumber(ttd.cash) or 0
+            if ls then
+                local gObj = ls:FindFirstChild("Gems") or ls:FindFirstChild("Diamonds")
+                if gObj and typeof(gObj.Value) == "number" then
+                    gems = gObj.Value
+                end
+                local cObj = ls:FindFirstChild("Coins") or ls:FindFirstChild("Cash")
+                if cObj and typeof(cObj.Value) == "number" and coins == 0 then
+                    coins = cObj.Value
+                end
+            end
+            local waveVal = tonumber(ttd.wave) or 0
+            local inLobby = (game.PlaceId == LOBBY_PLACE_ID)
+            local modeParts = {}
+            if ttd.autoFarm then table.insert(modeParts, "Auto Farm") end
+            if ttd.autoPlace then table.insert(modeParts, "Auto Place") end
+            if ttd.autoUpgrade then table.insert(modeParts, "Auto Upgrade") end
+            local activityStr = #modeParts > 0 and table.concat(modeParts, " + ") or (inLobby and "Lobby" or "In Match")
+            return {
+                currency = gems > 0 and gems or coins,
+                specialCurrencies = {
+                    coins = coins,
+                    crates = 0,
+                    mythics = 0,
+                    boosts = 0,
+                },
+                inventoryCounts = {
+                    Units = type(cachedEquippedTroops) == "table" and #cachedEquippedTroops or 0,
+                    Crates = 0,
+                },
+                progress = inLobby and "Lobby" or ("Wave " .. tostring(waveVal)),
+                activity = activityStr,
+            }
+        end)
+    end
 
     TabDashboard:Select()
     print(string.format("[QBX] TTD %s initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))

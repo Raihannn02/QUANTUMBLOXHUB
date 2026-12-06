@@ -44,6 +44,21 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
+    local Telemetry = ctx.Telemetry or STATE.telemetry
+    if not Telemetry then
+        local genvCfg = (type(getgenv) == "function" and getgenv().QBH_CONFIG) or _G.QBH_CONFIG
+        if type(genvCfg) == "table" and type(genvCfg.ApiKey) == "string" and genvCfg.ApiKey ~= "" then
+            local okTel, createTel = pcall(function()
+                return loadstring(game:HttpGet(BASE_URL .. "/core/telemetry.lua?t=" .. tostring(os.time())))()
+            end)
+            if okTel and type(createTel) == "function" then
+                Telemetry = createTel(STATE, "my-anime-mine")
+                STATE.telemetry = Telemetry
+                Telemetry.start()
+            end
+        end
+    end
+
     local HUB_VERSION = ctx.version or "v1.4.0"
 
     -- Isolated state for My Anime Mine
@@ -838,6 +853,28 @@ function M.init(ctx)
             table.remove(mam.history, 1)
         end
         updateHistoryUI()
+
+        -- Forward completed/important trade events to QUANTUMBLOXHUB Dashboard (debounced & non-blocking)
+        if Telemetry and type(Telemetry.pushEvent) == "function" and (status == "Success" or status == "Sukses") then
+            local summaryItems = formatUnitSummary(units)
+            local partnerTag = "@" .. tostring(entry.targetName or "Unknown")
+            local totalQty = 0
+            for _, u in ipairs(entry.units) do
+                totalQty = totalQty + math.max(1, tonumber(u.count) or 1)
+            end
+            Telemetry.pushEvent(
+                "TRADE",
+                string.format("[%s] %s -> %s (%s)", tostring(entry.zoneLabel), summaryItems, partnerTag, tostring(entry.batchLabel ~= "" and entry.batchLabel or "Trade")),
+                {
+                    itemName = summaryItems,
+                    rarity = entry.zoneLabel == "Item Trade" and "ITEM" or "INDEX",
+                    action = entry.batchLabel == "Received" and "BUY" or "TRADE",
+                    price = 0,
+                    quantity = math.max(1, totalQty),
+                    counterparty = partnerTag,
+                }
+            )
+        end
         return entry
     end
 
@@ -2679,6 +2716,40 @@ function M.init(ctx)
         table.clear(eventUnsubscribes)
         table.clear(cachedModules)
     end)
+
+    -- Register isolated telemetry provider for My Anime Mine
+    if Telemetry and type(Telemetry.registerProvider) == "function" then
+        Telemetry.registerProvider("my-anime-mine", function()
+            local mg = getMineData()
+            local cfg = getModule("MineConfig")
+            local gems = (mg and cfg and type(cfg.GetGemCount) == "function" and select(2, pcall(cfg.GetGemCount, mg)))
+                or (mg and tonumber(mg.Gems))
+                or 0
+            local dice = (mg and tonumber(mg.EnchantDice)) or 0
+            local scrolls = (mg and tonumber(mg.SummonScrolls)) or 0
+            local foundCount = getIndexStats()
+            local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
+            local tradeableItems = collectTradeableItems()
+            local currentZone = (mg and tonumber(mg.CurrentZone)) or 1
+            local modeStr = mam.autoTradeItem and "Auto Trade Item"
+                or (mam.autoTradeIndex and "Auto Trade Index" or "Idle")
+            return {
+                currency = tonumber(gems) or 0,
+                specialCurrencies = {
+                    gems = tonumber(gems) or 0,
+                    enchantedDice = dice,
+                    summonScroll = scrolls,
+                    units = totalOwnedAll,
+                },
+                inventoryCounts = {
+                    Units = totalOwnedAll,
+                    Artifacts = #tradeableItems,
+                },
+                progress = string.format("Zone %d • %d Found", currentZone, foundCount),
+                activity = string.format("%s (%s)", modeStr, tostring(mam.selectedZoneLabel)),
+            }
+        end)
+    end
 
     TabDashboard:Select()
     print(string.format("[QBX] My Anime Mine %s initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
