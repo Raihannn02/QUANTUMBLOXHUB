@@ -1000,17 +1000,28 @@ local function findActiveSim()
     end
     for i = #matches, 1, -1 do
         local t = matches[i]
-        if type(t) == "table" and type(t.progress) == "number" and t.progress > 0 and t.progress < 1 then
+        if type(t) == "table"
+            and type(t.fish) == "number"
+            and type(t.x) == "number"
+            and type(t.width) == "number"
+            and t.width > 0
+            and type(t.progress) == "number"
+            and t.progress > 0
+            and t.progress < 1
+            and type(t.n) == "number"
+        then
             return t
         end
     end
-    return matches[#matches]
+    return nil
 end
 
 local function runAutoReel(payload)
     if not FishReel or not net then
         return
     end
+
+    print("[QBX] FISH: runAutoReel start")
 
     -- Prioritas 1: kendalikan UI reel asli FishingPanel agar bar hijau bergerak mengikuti ikan secara visual
     if type(filtergc) == "function" then
@@ -1027,32 +1038,47 @@ local function runAutoReel(payload)
             end
         end
 
+        print("[QBX] FISH: scan done panel=" .. tostring(panelCtrl ~= nil) .. " sim=" .. tostring(simState ~= nil))
+
         if panelCtrl and simState then
             -- Loop holding: jalan selama panel belum mengirim win/loss (atau timeout).
             -- Jangan keluar hanya dari phase; fase bisa berubah lebih cepat dari perkiraan.
             local startAt = os.clock()
+            local missingSimSince = nil
             while true do
                 panelCtrl = findActiveCtrl({ "holding", "acc", "sent", "blocker" })
                 if not panelCtrl or panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
+                    print("[QBX] FISH: holding loop exit (cond) panel=" .. tostring(panelCtrl ~= nil) .. " sent=" .. tostring(panelCtrl and panelCtrl.sent) .. " alive=" .. tostring(STATE.alive()) .. " phase=" .. tostring(STATE.fish.phase))
                     break
                 end
                 simState = findActiveSim()
                 if simState then
+                    missingSimSince = nil
                     local zoneCenter = simState.x + simState.width * 0.5 + (simState.v or 0) * 0.06
                     panelCtrl.holding = simState.fish > zoneCenter
                     if panelCtrl.sent then
+                        print("[QBX] FISH: holding loop exit (sent) sent=true phase=" .. tostring(STATE.fish.phase))
                         break
                     end
-                    if os.clock() - startAt > 30 then
+                else
+                    missingSimSince = missingSimSince or os.clock()
+                    if os.clock() - missingSimSince > 0.5 then
+                        print("[QBX] FISH: holding loop exit (sim missing)")
                         break
                     end
+                end
+                if os.clock() - startAt > 30 then
+                    print("[QBX] FISH: holding loop exit (timeout)")
+                    break
                 end
                 RunService.RenderStepped:Wait()
             end
             if panelCtrl then
                 panelCtrl.holding = false
             end
-            return
+            if panelCtrl and panelCtrl.sent then
+                return
+            end
         end
     end
 
@@ -1197,6 +1223,7 @@ if netOk and net then
             elseif phase == "wait" and cfg.autoFishing then
                 setFishStatus("Waiting for bite…")
             elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
+                print("[QBX] FISH: reel phase -> spawn runAutoReel")
                 setFishStatus("Reeling in…")
                 table.clear(STATE.fish.boltQueue)
                 task.spawn(function()
