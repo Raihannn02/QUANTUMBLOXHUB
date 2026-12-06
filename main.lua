@@ -127,7 +127,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.3"
+local HUB_VERSION = "v1.6.4"
 local QBX_DEBUG = true
 local QBX_TEST_NO_SEND = false
 
@@ -736,6 +736,14 @@ local TabChangelog = Window:Tab({
 })
 
 local CHANGELOGS = {
+    {
+        version = "v1.6.4",
+        date = "2026-12-06",
+        items = {
+            "Turning Auto Fishing off now cancels workers and clears fishing UI state",
+            "Late fishing events cannot relock the player while automation is off",
+        },
+    },
     {
         version = "v1.6.3",
         date = "2026-12-06",
