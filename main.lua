@@ -86,9 +86,9 @@ STATE.data = STATE.data or {
 local cfg = STATE.cfg or {}
 STATE.cfg = cfg
 cfg.autoFishing = cfg.autoFishing == true
-cfg.autoCast = cfg.autoCast == true
 cfg.perfectCast = cfg.perfectCast == true
-cfg.autoReel = cfg.autoReel == true
+cfg.autoCast = nil -- migrated to the Auto Fishing master toggle
+cfg.autoReel = nil -- migrated to the Auto Fishing master toggle
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
 cfg.webhookEnabled = cfg.webhookEnabled or false
@@ -96,6 +96,10 @@ cfg.webhookUrl = cfg.webhookUrl or ""
 cfg.hidePlayers = cfg.hidePlayers or false
 cfg.potato = cfg.potato or false
 cfg.boostFps = cfg.boostFps or false
+
+-- Generation tokens prevent an old phase worker from overlapping a new one.
+local chargeToken, reelinToken, reelToken = 0, 0, 0
+local autoFishResume
 
 -- notifikasi (didefinisikan awal karena bisa dipanggil callback saat load)
 STATE.notify = STATE.notify or function(title, content)
@@ -122,7 +126,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.2"
+local HUB_VERSION = "v1.6.3"
 local QBX_DEBUG = true
 local QBX_TEST_NO_SEND = false
 
@@ -243,22 +247,31 @@ TabFishing:Section({ Title = "Automation Controls", Icon = "sliders-horizontal" 
 
 TabFishing:Toggle({
     Title = "Auto Fishing",
-    Desc = "Master switch — automatically casts, times, and reels fish",
+    Desc = "One switch for casting, charging, waiting for bites, and reeling fish",
     Value = cfg.autoFishing,
     Flag = "auto_fishing",
     Callback = function(state)
         cfg.autoFishing = state
+        chargeToken = chargeToken + 1
+        reelinToken = reelinToken + 1
+        reelToken = reelToken + 1
+        if STATE.fish then
+            if not state and STATE.fish.chargeCtrl then
+                pcall(function() STATE.fish.chargeCtrl.held = false end)
+                STATE.fish.chargeCtrl = nil
+            end
+            STATE.fish.chargeTaskActive = false
+            STATE.fish.reelinTaskActive = false
+            STATE.fish.reelTaskActive = false
+        end
         STATE.notify("Auto Fishing", state and "Enabled" or "Disabled")
-    end,
-})
-
-TabFishing:Toggle({
-    Title = "Auto Cast",
-    Desc = "Automatically charges and releases the cast power meter",
-    Value = cfg.autoCast,
-    Flag = "auto_cast",
-    Callback = function(state)
-        cfg.autoCast = state
+        if state then
+            task.defer(function()
+                if autoFishResume then
+                    autoFishResume()
+                end
+            end)
+        end
     end,
 })
 
@@ -270,16 +283,6 @@ TabFishing:Toggle({
     Callback = function(state)
         cfg.perfectCast = state
         STATE.notify("Always Perfect Cast", state and "ON (Perfect)" or "OFF (Standard)")
-    end,
-})
-
-TabFishing:Toggle({
-    Title = "Auto Reel",
-    Desc = "Visually tracks the fish bar and keeps it inside the safe zone",
-    Value = cfg.autoReel,
-    Flag = "auto_reel",
-    Callback = function(state)
-        cfg.autoReel = state
     end,
 })
 
@@ -729,6 +732,16 @@ local TabChangelog = Window:Tab({
 
 local CHANGELOGS = {
     {
+        version = "v1.6.3",
+        date = "2026-12-06",
+        items = {
+            "Auto Fishing is now the only fishing automation switch",
+            "Auto Cast and Auto Reel run automatically with Auto Fishing",
+            "Prevent duplicate charge, bite, and reel workers",
+            "Use phase-aware timeouts and recover from stuck rounds",
+        },
+    },
+    {
         version = "v1.6.2",
         date = "2026-12-06",
         items = {
@@ -1004,6 +1017,9 @@ STATE.fish = STATE.fish or {
     lastTile = nil,
     boltQueue = {},
 }
+STATE.fish.boltQueue = STATE.fish.boltQueue or {}
+STATE.fish.phase = STATE.fish.phase or "done"
+STATE.fish.active = STATE.fish.active == true
 
 local function setFishStatus(text)
     pcall(function()
@@ -1114,9 +1130,14 @@ local function findActiveSim()
     return best
 end
 
-local function runAutoReel(payload)
+local function runAutoReel(payload, token)
     if not FishReel or not net then
         return
+    end
+    payload = type(payload) == "table" and payload or {}
+
+    local function isCurrentReel()
+        return token == nil or token == reelToken
     end
 
     -- Prioritas 1: kendalikan UI reel asli FishingPanel agar bar hijau bergerak mengikuti ikan secara visual
@@ -1127,7 +1148,7 @@ local function runAutoReel(payload)
         -- tersembunyi sehingga bar asli terlihat diam.
         local searchStart = os.clock()
         while os.clock() - searchStart < 4 do
-            if not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
+            if not STATE.alive() or not cfg.autoFishing or not isCurrentReel() then
                 return
             end
             panelCtrl = findActiveCtrl({ "holding", "acc", "sent", "blocker" })
@@ -1146,7 +1167,7 @@ local function runAutoReel(payload)
             local lastN, lastNAt = simState.n, os.clock()
             local tick = 0
             while true do
-                if panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not cfg.autoReel then
+                if panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not isCurrentReel() then
                     dbg("REEL: loop exit sent=" .. tostring(panelCtrl.sent) .. " phase=" .. tostring(STATE.fish.phase))
                     break
                 end
@@ -1194,6 +1215,15 @@ local function runAutoReel(payload)
             end
             panelCtrl.holding = false
             dbg("REEL: holding loop done sent=" .. tostring(panelCtrl.sent))
+            if not panelCtrl.sent and isCurrentReel() and STATE.fish.phase == "reel" then
+                task.wait(1.0)
+                if isCurrentReel() and STATE.fish.phase == "reel" then
+                    STATE.fish.active = false
+                    STATE.fish.phase = "done"
+                    STATE.fish.phaseChangedAt = os.clock()
+                    setFishStatus("Reel stopped. Restarting Auto Fishing…")
+                end
+            end
             return
         end
 
@@ -1201,6 +1231,7 @@ local function runAutoReel(payload)
             -- panel ada tapi sim tidak terdeteksi: jangan kirim hasil terpisah
             -- (akan bentrok dengan panel). Biarkan pemain/ronde berikutnya.
             dbg("REEL: panel found but sim not detected -> skip fallback")
+            setFishStatus("Reel panel found; waiting for its result…")
             return
         end
         dbg("REEL: panel not found in 4s -> fallback sim")
@@ -1215,7 +1246,7 @@ local function runAutoReel(payload)
     local acc = 0
     local stepDt = FishReel.STEP or (1 / 60)
 
-    while STATE.alive() and STATE.fish.phase == "reel" and cfg.autoFishing and cfg.autoReel do
+    while STATE.alive() and STATE.fish.phase == "reel" and cfg.autoFishing and isCurrentReel() do
         local dt = RunService.Heartbeat:Wait()
         acc = acc + math.min(dt, 0.05)
 
@@ -1265,37 +1296,149 @@ end
 -- Script ini sebelumnya tidak pernah mengirimnya, sehingga ikan selalu
 -- lepas karena bar reel tidak pernah dimulai.
 -- ============================================================
-local reelinToken = 0
+local startAutoReelin
 
-local function startAutoReelin()
-    if not netOk or not net then
+local function startAutoCharge(payload)
+    if not netOk or not net or not cfg.autoFishing or STATE.fish.chargeTaskActive then
         return
     end
-    if not (cfg.autoFishing and cfg.autoReel) then
+    chargeToken = chargeToken + 1
+    local token = chargeToken
+    STATE.fish.chargeTaskActive = true
+    payload = type(payload) == "table" and payload or {}
+
+    task.spawn(function()
+        local function isCurrentCharge()
+            return token == chargeToken and STATE.alive() and cfg.autoFishing and STATE.fish.phase == "charge"
+        end
+        task.wait(0.06)
+        if not isCurrentCharge() then
+            if token == chargeToken then STATE.fish.chargeTaskActive = false end
+            return
+        end
+
+        local ok = pcall(function()
+            net:FireServer("fishReel", "charge")
+        end)
+        if not ok then
+            STATE.fish.active = false
+            STATE.fish.phase = "done"
+            STATE.fish.phaseChangedAt = os.clock()
+            setFishStatus("Charge failed. Retrying…")
+            if token == chargeToken then STATE.fish.chargeTaskActive = false end
+            return
+        end
+
+        local chargeCtrl = findActiveCtrl({ "t", "held", "sent", "blocker" })
+        if chargeCtrl then
+            STATE.fish.chargeCtrl = chargeCtrl
+            chargeCtrl.t = 0
+            chargeCtrl.held = true
+        end
+
+        local sweet = type(payload.sweet) == "table" and payload.sweet or { 0.78, 0.92 }
+        local low = math.clamp(tonumber(sweet[1]) or 0.78, 0.05, 0.99)
+        local high = math.clamp(tonumber(sweet[2]) or 0.92, low, 0.99)
+        local ratio = cfg.perfectCast and ((low + high) * 0.5) or math.max(0.1, low * 0.35)
+        local period = math.clamp(tonumber(payload.period) or 1.2, 0.1, 10)
+        task.wait(period * ratio)
+
+        if chargeCtrl then
+            chargeCtrl.held = false
+            if token == chargeToken then
+                chargeCtrl.sent = true
+            end
+        end
+        if token == chargeToken then
+            STATE.fish.chargeCtrl = nil
+        end
+        if isCurrentCharge() then
+            local castOk = pcall(function()
+                net:FireServer("fishReel", "cast")
+            end)
+            if castOk then
+                dbg("CHARGE: cast sent")
+                task.wait(0.2)
+                if isCurrentCharge() then
+                    STATE.fish.phase = "wait"
+                    STATE.fish.phaseChangedAt = os.clock()
+                end
+            else
+                STATE.fish.active = false
+                STATE.fish.phase = "done"
+                STATE.fish.phaseChangedAt = os.clock()
+                setFishStatus("Cast release failed. Retrying…")
+            end
+        end
+        if token == chargeToken then STATE.fish.chargeTaskActive = false end
+    end)
+end
+
+startAutoReelin = function()
+    if not netOk or not net or not cfg.autoFishing or STATE.fish.reelinTaskActive then
         return
     end
     reelinToken = reelinToken + 1
     local token = reelinToken
+    STATE.fish.reelinTaskActive = true
     task.spawn(function()
-        for attempt = 1, 30 do
-            if token ~= reelinToken or not STATE.alive() then
-                return
+        for attempt = 1, 90 do
+            if token ~= reelinToken or not STATE.alive() or STATE.fish.phase ~= "wait" or not cfg.autoFishing then
+                break
             end
-            if STATE.fish.phase ~= "wait" then
-                return
-            end
-            if not (cfg.autoFishing and cfg.autoReel) then
-                return
-            end
-            pcall(function()
+            local ok = pcall(function()
                 if not QBX_TEST_NO_SEND then
                     net:FireServer("fishReel", "reelin")
                 end
             end)
-            dbg("REELIN: attempt " .. attempt .. " sent (phase=" .. tostring(STATE.fish.phase) .. ")")
-            task.wait(1.0)
+            if not ok then
+                dbg("REELIN: send failed")
+            elseif attempt == 1 or attempt % 10 == 0 then
+                dbg("REELIN: attempt " .. attempt)
+            end
+            task.wait(0.75)
         end
+        if token == reelinToken then STATE.fish.reelinTaskActive = false end
     end)
+end
+
+local function startAutoReel(payload)
+    if not cfg.autoFishing or STATE.fish.reelTaskActive then
+        return
+    end
+    if not FishReel or not net then
+        setFishStatus("Auto Reel unavailable. Check the game client and try again.")
+        return
+    end
+    reelToken = reelToken + 1
+    local token = reelToken
+    STATE.fish.reelTaskActive = true
+    task.spawn(function()
+        local ok, err = pcall(runAutoReel, payload, token)
+        if not ok then
+            dbg("REEL: error " .. tostring(err))
+            setFishStatus("Auto Reel error — waiting for next phase…")
+            if STATE.fish.phase == "reel" then
+                STATE.fish.active = false
+                STATE.fish.phase = "done"
+                STATE.fish.phaseChangedAt = os.clock()
+            end
+        end
+        if token == reelToken then STATE.fish.reelTaskActive = false end
+    end)
+end
+
+autoFishResume = function()
+    if not cfg.autoFishing then return end
+    local phase = STATE.fish.phase
+    local payload = STATE.fish.payload or {}
+    if phase == "charge" then
+        startAutoCharge(payload)
+    elseif phase == "wait" then
+        startAutoReelin()
+    elseif phase == "reel" then
+        startAutoReel(payload)
+    end
 end
 
 if netOk and net then
@@ -1337,14 +1480,27 @@ if netOk and net then
         elseif cmd == "fishBolt" then
             table.insert(STATE.fish.boltQueue, { seed = a1, idx = a2, val = a3 })
         elseif cmd == "fishResult" then
-            dbg("RESULT: " .. HttpService:JSONEncode(a1))
+            local encodedOk, encodedResult = pcall(function()
+                return HttpService:JSONEncode(a1)
+            end)
+            dbg("RESULT: " .. (encodedOk and encodedResult or tostring(a1)))
+            local resultAt = os.clock()
+            local isNewResult = not STATE.fish.lastResultAt or resultAt - STATE.fish.lastResultAt > 2
+            if isNewResult then
+                STATE.fish.lastResultAt = resultAt
+                STATE.fish.caughtCount = (STATE.fish.caughtCount or 0) + 1
+            end
             STATE.fish.active = false
             STATE.fish.phase = "done"
-            STATE.fish.caughtCount = (STATE.fish.caughtCount or 0) + 1
+            STATE.fish.phaseChangedAt = os.clock()
+            chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
+            STATE.fish.chargeTaskActive = false
+            STATE.fish.reelinTaskActive = false
+            STATE.fish.reelTaskActive = false
             if cfg.autoFishing then
                 setFishStatus("Caught! Waiting for next cast…")
             end
-            if cfg.webhookEnabled and tostring(cfg.webhookUrl or "") ~= "" then
+            if isNewResult and cfg.webhookEnabled and tostring(cfg.webhookUrl or "") ~= "" then
                 local info = type(a1) == "table" and a1 or {}
                 local fishName = tostring(info.name or info.fishName or info.fish or info.id or "Fish")
                 local weight = info.weight or info.kg
@@ -1365,59 +1521,33 @@ if netOk and net then
             end
         elseif cmd == "fishState" and type(a1) == "table" then
             local phase = a1.phase or "done"
+            local previousPhase = STATE.fish.phase
+            STATE.fish.payload = a1
             STATE.fish.phase = phase
             STATE.fish.active = (phase ~= "done")
             STATE.fish.phaseChangedAt = os.clock()
 
-            if phase == "charge" and cfg.autoFishing and cfg.autoCast then
-                local isPerfect = cfg.perfectCast ~= false
+            if phase == "charge" and cfg.autoFishing then
+                local isPerfect = cfg.perfectCast == true
                 dbg("CHARGE: start perfect=" .. tostring(isPerfect) .. " sweet=" .. tostring(a1.sweet) .. " period=" .. tostring(a1.period))
                 setFishStatus(isPerfect and "Charging (Perfect Cast)…" or "Charging (Standard Cast)…")
-                task.spawn(function()
-                    task.wait(0.06)
-                    if STATE.fish.phase ~= "charge" or not cfg.autoFishing or not cfg.autoCast or not STATE.alive() then
-                        return
-                    end
-                    net:FireServer("fishReel", "charge")
-                    local chargeCtrl = findActiveCtrl({ "t", "held", "sent", "blocker" })
-                    if chargeCtrl then
-                        chargeCtrl.t = 0
-                        chargeCtrl.held = true
-                    end
-                    local sweet = a1.sweet or { 0.78, 0.92 }
-                    local ratio = isPerfect
-                        and ((sweet[1] + sweet[2]) * 0.5)
-                        or math.max(0.1, (sweet[1] or 0.78) * 0.35)
-                    task.wait((a1.period or 1.2) * ratio)
-                    if chargeCtrl then
-                        chargeCtrl.held = false
-                        chargeCtrl.sent = true
-                    end
-                    if STATE.fish.phase == "charge" and cfg.autoFishing and cfg.autoCast and STATE.alive() then
-                        dbg("CHARGE: firing cast")
-                        net:FireServer("fishReel", "cast")
-                        task.wait(0.2)
-                        if STATE.fish.phase == "charge" then
-                            STATE.fish.phase = "wait"
-                        end
-                    end
-                end)
+                startAutoCharge(a1)
             elseif phase == "wait" and cfg.autoFishing then
-                if cfg.autoReel then
-                    setFishStatus("Bite! Sending Reel In…")
-                    dbg("WAIT: phase received -> startAutoReelin")
-                    startAutoReelin()
-                else
-                    setFishStatus("Waiting for bite… (press Reel In manually)")
-                end
-            elseif phase == "reel" and cfg.autoFishing and cfg.autoReel then
+                setFishStatus("Bite! Starting reel…")
+                dbg("WAIT: phase received -> startAutoReelin")
+                startAutoReelin()
+            elseif phase == "reel" and cfg.autoFishing then
                 setFishStatus("Reeling in…")
-                table.clear(STATE.fish.boltQueue)
-                task.spawn(function()
-                    pcall(runAutoReel, a1)
-                end)
+                if previousPhase ~= "reel" then
+                    table.clear(STATE.fish.boltQueue)
+                end
+                startAutoReel(a1)
             elseif phase == "done" then
                 STATE.fish.active = false
+                chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
+                STATE.fish.chargeTaskActive = false
+                STATE.fish.reelinTaskActive = false
+                STATE.fish.reelTaskActive = false
                 setFishStatus(cfg.autoFishing and "Ready for next cast…" or "Idle — enable Auto Fishing to begin.")
             end
         end
@@ -1428,14 +1558,23 @@ end
 task.spawn(function()
     local nextCastAt = 0
     local diagTick = 0
+    local phaseTimeouts = { charge = 20, wait = 90, reel = 70 }
     while STATE.alive() do
-        -- Anti-stuck: reset hanya jika phase benar-benar menggantung (> 30 detik tanpa perubahan state)
+        -- Wait dapat berlangsung selama umpan menunggu ikan; jangan memakai timeout 30s untuk semua fase.
         if STATE.fish.active and STATE.fish.phaseChangedAt then
             local elapsed = os.clock() - STATE.fish.phaseChangedAt
-            if elapsed > 30 then
+            local timeout = phaseTimeouts[STATE.fish.phase]
+            if timeout and elapsed > timeout then
                 dbg("STUCK: reset phase from " .. tostring(STATE.fish.phase) .. " elapsed=" .. string.format("%.1f", elapsed))
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
+                STATE.fish.phaseChangedAt = os.clock()
+                chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
+                STATE.fish.chargeTaskActive = false
+                STATE.fish.reelinTaskActive = false
+                STATE.fish.reelTaskActive = false
+                nextCastAt = os.clock() + 0.5
+                setFishStatus("Fishing timed out. Restarting…")
             end
         end
 
@@ -1478,7 +1617,15 @@ task.spawn(function()
                     dbg("CAST: fire use tile=(" .. tostring(targetTile.x) .. "," .. tostring(targetTile.y) .. ") bait=" .. tostring(baitId))
                     -- sinkronkan phase lokal segera setelah fire "use" agar loop tidak menembak "use" dobel
                     STATE.fish.phase = "charge"
-                    net:FireServer("use", targetTile.x, targetTile.y, baitId)
+                    STATE.fish.active = true
+                    local sent = pcall(function()
+                        net:FireServer("use", targetTile.x, targetTile.y, baitId)
+                    end)
+                    if not sent then
+                        STATE.fish.active = false
+                        STATE.fish.phase = "done"
+                        setFishStatus("Cast failed. Retrying…")
+                    end
                     nextCastAt = os.clock() + (cfg.castDelay or 1.5)
                 end
             else
@@ -1486,13 +1633,21 @@ task.spawn(function()
                 dbg("CAST: no targetTile targetTile=" .. tostring(targetTile) .. " netOk=" .. tostring(netOk) .. " castNearby=" .. type(castNearby))
                 if type(castNearby) == "function" then
                     setFishStatus("Searching for nearest water…")
-                    pcall(castNearby)
+                    local ok = pcall(castNearby)
+                    if ok then
+                        STATE.fish.phase = "charge"
+                        STATE.fish.active = true
+                        STATE.fish.phaseChangedAt = os.clock()
+                    end
                     nextCastAt = os.clock() + (cfg.castDelay or 1.5)
                 elseif type(isrbxactive) == "function" and isrbxactive() and type(keypress) == "function" and type(keyrelease) == "function" then
                     setFishStatus("Searching for water (tap F)…")
                     keypress(0x46)
                     task.wait(0.05)
                     keyrelease(0x46)
+                    STATE.fish.phase = "charge"
+                    STATE.fish.active = true
+                    STATE.fish.phaseChangedAt = os.clock()
                     nextCastAt = os.clock() + (cfg.castDelay or 1.5)
                 else
                     setFishStatus("Cast manually once (F) near water first.")
@@ -1585,6 +1740,10 @@ end)
 
 -- restore efek kalau script dimatikan
 STATE.onCleanup(function()
+    if STATE.fish and STATE.fish.chargeCtrl then
+        pcall(function() STATE.fish.chargeCtrl.held = false end)
+        STATE.fish.chargeCtrl = nil
+    end
     for _, conn in ipairs(hiddenConnections) do
         conn:Disconnect()
     end
@@ -1598,6 +1757,6 @@ end)
 TabDashboard:Select()
 
 -- QBX_DEBUG_TEMP: diagnostik sementara
-print(string.format("[QBX] DIAG autoFishing=%s autoCast=%s autoReel=%s phase=%s alive=%s",
-    tostring(cfg.autoFishing), tostring(cfg.autoCast), tostring(cfg.autoReel),
+print(string.format("[QBX] DIAG autoFishing=%s phase=%s alive=%s",
+    tostring(cfg.autoFishing),
     tostring(STATE.fish.phase), tostring(STATE.alive())))
