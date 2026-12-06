@@ -43,7 +43,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.1"
+    local HUB_VERSION = ctx.version or "v2.1.2"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -185,20 +185,39 @@ function M.init(ctx)
     -- ============================================================
     -- Game State Readers (Aman tanpa WaitForChild tak terbatas)
     -- ============================================================
-    local function getEquippedTroops()
-        local fw = getFramework()
-        local list = {}
-        if fw and fw.PlrDataHandler and type(fw.PlrDataHandler.GetLocalPlayerData) == "function" then
-            pcall(function()
-                local data = fw.PlrDataHandler.GetLocalPlayerData()
-                if type(data) == "table" and type(data.EquippedTroops) == "table" then
-                    for _, unitId in ipairs(data.EquippedTroops) do
-                        table.insert(list, tostring(unitId))
-                    end
-                end
-            end)
+    local cachedEquippedTroops = {}
+    local equippedFetchRunning = false
+
+    local function refreshEquippedTroopsAsync()
+        if equippedFetchRunning then
+            return
         end
-        return list
+        equippedFetchRunning = true
+        STATE.spawn(function()
+            local fw = getFramework()
+            local list = {}
+            if fw and fw.PlrDataHandler and type(fw.PlrDataHandler.GetLocalPlayerData) == "function" then
+                pcall(function()
+                    local data = fw.PlrDataHandler.GetLocalPlayerData()
+                    if type(data) == "table" and type(data.EquippedTroops) == "table" then
+                        for _, unitId in ipairs(data.EquippedTroops) do
+                            table.insert(list, tostring(unitId))
+                        end
+                    end
+                end)
+            end
+            if #list > 0 then
+                cachedEquippedTroops = list
+            end
+            equippedFetchRunning = false
+        end)
+    end
+
+    local function getEquippedTroops()
+        if #cachedEquippedTroops == 0 then
+            refreshEquippedTroopsAsync()
+        end
+        return cachedEquippedTroops
     end
 
     local function getAvailableMaps()
@@ -251,9 +270,13 @@ function M.init(ctx)
     end
 
     local function readMatchWave()
+        if isInLobby() then
+            return nil
+        end
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
-        if pg then
-            for _, d in ipairs(pg:GetDescendants()) do
+        local matchGui = pg and pg:FindFirstChild("Match")
+        if matchGui then
+            for _, d in ipairs(matchGui:GetDescendants()) do
                 if d:IsA("TextLabel") and d.Visible then
                     local w = string.match(d.Text, "^[Ww]ave%s*(%d+)")
                     if w then
@@ -1157,6 +1180,15 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.1.2",
+            date = "2026-12-06",
+            items = {
+                "Fix Live Telemetry freeze: moved PlrDataHandler.GetLocalPlayerData() to non-blocking async cache",
+                "All 8 Dashboard cards (FPS, Ping, Population, Account, Mode, Wave, Cash, Equipped Units) now update immediately",
+                "Current Wave now only scans Match GUI so Lobby no longer shows stale wave text",
+            },
+        },
+        {
             version = "v2.1.1",
             date = "2026-12-06",
             items = {
@@ -1309,23 +1341,6 @@ function M.init(ctx)
         end)
 
         pcall(function()
-            local eq = getEquippedTroops()
-            if #eq == 0 then
-                -- Fallback baca slot hotbar dari PlayerGui jika MultiboxFramework masih loading
-                local pg = LocalPlayer:FindFirstChild("PlayerGui")
-                local hotbar = pg and (pg:FindFirstChild("Hotbar", true) or pg:FindFirstChild("TroopsHotbar", true))
-                if hotbar then
-                    for _, c in ipairs(hotbar:GetChildren()) do
-                        if c:IsA("GuiObject") and c.Visible and c:GetAttribute("Troop") then
-                            table.insert(eq, tostring(c:GetAttribute("Troop")))
-                        end
-                    end
-                end
-            end
-            setStatDesc("equipped", #eq > 0 and (tostring(#eq) .. " equipped: " .. table.concat(eq, ", ")) or "None / Loading framework…")
-        end)
-
-        pcall(function()
             local fpsLabel = ttd.fps >= 50 and "Smooth" or (ttd.fps >= 30 and "Stable" or "Low")
             setStatDesc("fps", string.format("%d FPS  •  %s", ttd.fps, fpsLabel))
         end)
@@ -1349,6 +1364,12 @@ function M.init(ctx)
                 and string.format("%s (@%s)  •  ID %s", dn, un, tostring(LocalPlayer.UserId))
                 or string.format("@%s  •  ID %s", un, tostring(LocalPlayer.UserId))
             setStatDesc("identity", idStr)
+        end)
+
+        pcall(function()
+            refreshEquippedTroopsAsync()
+            local eq = cachedEquippedTroops
+            setStatDesc("equipped", #eq > 0 and (tostring(#eq) .. " equipped: " .. table.concat(eq, ", ")) or "Syncing loadout…")
         end)
     end
 
