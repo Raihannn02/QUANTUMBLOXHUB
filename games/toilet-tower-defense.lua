@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.8)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.9)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.8"
+    local HUB_VERSION = ctx.version or "v2.1.9"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -604,6 +604,42 @@ function M.init(ctx)
         return nil
     end
 
+    local function isScreenPointCoveredByUi(x, y)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local ok, objs = pcall(function() return pg:GetGuiObjectsAtPosition(x, y) end)
+            if ok and type(objs) == "table" then
+                for _, obj in ipairs(objs) do
+                    if obj.Visible and (obj:IsA("GuiButton") or obj.Active) then
+                        return true
+                    end
+                end
+            end
+        end
+        -- Cek apakah titik layar tertutup oleh jendela WindUI yang sedang terbuka
+        local okUi, covered = pcall(function()
+            local roots = { game:GetService("CoreGui") }
+            if type(gethui) == "function" then
+                table.insert(roots, 1, gethui())
+            end
+            for _, root in ipairs(roots) do
+                local wui = root and root:FindFirstChild("WindUI", true)
+                if wui then
+                    for _, ch in ipairs(wui:GetDescendants()) do
+                        if ch:IsA("GuiObject") and ch.Visible and ch.AbsoluteSize.X >= 320 and ch.AbsoluteSize.Y >= 240 then
+                            local p, s = ch.AbsolutePosition, ch.AbsoluteSize
+                            if x >= p.X and x <= (p.X + s.X) and y >= p.Y and y <= (p.Y + s.Y) then
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+            return false
+        end)
+        return okUi and covered == true
+    end
+
     local function isSpotInCameraView(worldPos)
         local cam = Workspace.CurrentCamera
         if not cam then
@@ -612,6 +648,9 @@ function M.init(ctx)
         local vp, onScreen = cam:WorldToViewportPoint(worldPos)
         local size = cam.ViewportSize
         if not onScreen or vp.X < 40 or vp.X > (size.X - 40) or vp.Y < 40 or vp.Y > (size.Y - 40) then
+            return false
+        end
+        if isScreenPointCoveredByUi(vp.X, vp.Y) then
             return false
         end
         -- Pastikan tidak terhalang atap/dinding antara kamera dan titik ground
@@ -1106,22 +1145,21 @@ function M.init(ctx)
 
         local center = Vector3.new((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
         local span = math.max(maxX - minX, maxZ - minZ, 80)
-        local height = math.clamp(span * 0.78, 75, 145)
-        local xOff = math.clamp(span * 0.25, 20, 50)
-        local zOff = math.clamp(span * 0.42, 35, 80)
+        local height = math.clamp(span * 0.72, 70, 140)
 
-        -- Cek apakah ada atap/ceiling di atas arena agar kamera overview tidak berada di atas atap
+        -- Raycast ke atas dari dalam arena untuk mendeteksi atap/ceiling (mis. ToiletHQ)
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
         local ignore = {}
         if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
         params.FilterDescendantsInstances = ignore
-        local roofHit = Workspace:Raycast(center + Vector3.new(0, height + 20, 0), Vector3.new(0, -(height + 10), 0), params)
-        if roofHit and roofHit.Position.Y > (center.Y + 25) and roofHit.Position.Y < (center.Y + height) then
-            height = math.max(24, (roofHit.Position.Y - center.Y) - 6)
+        local upHit = Workspace:Raycast(center + Vector3.new(0, 5, 0), Vector3.new(0, 180, 0), params)
+        if upHit and upHit.Position.Y > (center.Y + 18) and upHit.Position.Y < (center.Y + height + 10) then
+            height = math.max(16, (upHit.Position.Y - center.Y) - 4)
         end
 
-        return CFrame.lookAt(center + Vector3.new(xOff, height, zOff), center)
+        local camPos = center + Vector3.new(span * 0.45, height, span * 0.48)
+        return CFrame.lookAt(camPos, center)
     end
 
     local VIEW_BIND_NAME = "QBX_TTD_ViewFullArea"
@@ -1182,7 +1220,7 @@ function M.init(ctx)
             if c then
                 c.CameraType = Enum.CameraType.Scriptable
                 c.CFrame = overviewCF
-                c.FieldOfView = 78
+                c.FieldOfView = 82
             end
         end)
     end
@@ -1561,11 +1599,12 @@ function M.init(ctx)
             if onScreen then
                 return pcall(function()
                     VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-                    task.wait(0.05)
+                    RunService.RenderStepped:Wait()
+                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
                     VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
-                    task.wait(0.04)
+                    task.wait(0.03)
                     VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-                    task.wait(0.08)
+                    task.wait(0.06)
                 end)
             end
         end
@@ -1577,11 +1616,12 @@ function M.init(ctx)
             cam.CFrame = CFrame.lookAt(worldPos + Vector3.new(0, camHeight or 16, 0.1), worldPos)
             local vp = cam:WorldToViewportPoint(worldPos)
             VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-            task.wait(0.05)
+            RunService.RenderStepped:Wait()
+            VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
             VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
-            task.wait(0.04)
+            task.wait(0.03)
             VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-            task.wait(0.08)
+            task.wait(0.06)
         end)
         cam.CameraType = oldType
         cam.CFrame = oldCF
@@ -2008,6 +2048,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.9",
+            date = "2026-12-07",
+            items = {
+                "UI-aware & cursor-independent Auto Place: skips spots covered by WindUI/HUD and locks mouse move to RenderStepped right before click",
+                "Fixed indoor View Full Area camera using upward ceiling raycast + corner-to-corner FOV 82 overview",
+            },
+        },
         {
             version = "v2.1.8",
             date = "2026-12-07",
