@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.3)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.4)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.3.3"
+    local HUB_VERSION = ctx.version or "v2.3.4"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -408,45 +408,11 @@ function M.init(ctx)
         }
     end
 
-    local cachedSharedFunctions = nil
-    local function getSharedFunctions()
-        if cachedSharedFunctions then
-            return cachedSharedFunctions
-        end
-        pcall(function()
-            for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
-                if d.Name == "SharedFunctions" and d:IsA("ModuleScript") then
-                    cachedSharedFunctions = require(d)
-                    break
-                end
-            end
-        end)
-        return cachedSharedFunctions
-    end
-
-    local function isPlacementZoneValid(groundPos, unitId)
-        local sf = getSharedFunctions()
-        local td = getTroopData(unitId)
-        local model = td and td.Model
-        if not (sf and sf.Checkers and model) then
-            return true
-        end
-        local pos = groundPos
-        if type(sf.roundPos) == "function" then
-            local okR, rounded = pcall(sf.roundPos, groundPos)
-            if okR and typeof(rounded) == "Vector3" then
-                pos = rounded
-            end
-        end
-        local ok1, noCover = pcall(sf.Checkers.checkNoCover, LocalPlayer, pos, model, 1)
-        local ok2, noObs = pcall(sf.Checkers.checkNoObstruction, LocalPlayer, pos, model, 1)
-        if ok1 and noCover == false then
-            return false
-        end
-        if ok2 and noObs == false then
-            return false
-        end
-        return true
+    local function isPlacementZoneValid(groundPos, _unitId)
+        -- raycastGround sudah memverifikasi permukaan Workspace.Ground (Normal.Y > 0.65)
+        -- dan menolak Path / Decoration / Barriers. Tidak memanggil checkNoCover pada template model
+        -- karena template model belum memiliki Y-offset sehingga selalu mengembalikan false.
+        return groundPos ~= nil
     end
 
     local function getAllPlacedPositions()
@@ -2292,6 +2258,13 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.3.4",
+            date = "2026-12-07",
+            items = {
+                "Fix Auto Place & Auto Upgrade blocked by checkNoCover returning false on un-offset template models (restores immediate placement & upgrade flow)",
+            },
+        },
+        {
             version = "v2.3.3",
             date = "2026-12-07",
             items = {
@@ -2617,7 +2590,6 @@ function M.init(ctx)
         pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
         cachedTroopsFolder = nil
         cachedFramework = nil
-        cachedSharedFunctions = nil
         cachedPathPoints = nil
         cachedPathMapKey = nil
         cachedHubFrame = nil
