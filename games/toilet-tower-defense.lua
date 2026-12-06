@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.1)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.2)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.2.1"
+    local HUB_VERSION = ctx.version or "v2.2.2"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -1620,8 +1620,8 @@ function M.init(ctx)
         end
 
         if keepCamera then
-            local _, onScreen = cam:WorldToViewportPoint(worldPos)
-            if onScreen then
+            local vpCheck, onScreen = cam:WorldToViewportPoint(worldPos)
+            if onScreen and not isScreenPointCoveredByUi(vpCheck.X, vpCheck.Y) then
                 return performPinnedClick()
             end
         end
@@ -1696,8 +1696,9 @@ function M.init(ctx)
 
     local placeCycleIdx = 0
     local playAgainSent = false
+    local isMatchActionBusy = false
     local function stepPlaceOnce()
-        if isInLobby() or isCoolingDown("place") then
+        if isInLobby() or isCoolingDown("place") or isMatchActionBusy then
             if isInLobby() then
                 setTtdStatus("In Lobby — waiting for match.")
             end
@@ -1778,42 +1779,57 @@ function M.init(ctx)
                 if fw.Placement.SetRadiusCirclePartEnabled then fw.Placement.SetRadiusCirclePartEnabled(false) end
             end)
         end
-        if fireGuiButton(slotBtn) then
-            -- Pastikan mode placement benar-benar aktif sebelum mengirim klik agar tidak salah klik unit / Sell
-            local t0 = os.clock()
-            while fw and fw.Placement and not fw.Placement.CurrentlyPlacing and (os.clock() - t0 < 0.25) do
-                task.wait(0.02)
-            end
-            if fw and fw.Placement and fw.Placement.CurrentlyPlacing then
-                clickWorldPoint(pos, 18, isOnScreen)
-                if fw.Placement.Stop then
+        isMatchActionBusy = true
+        local okPlace = pcall(function()
+            if fireGuiButton(slotBtn) then
+                -- Pastikan mode placement benar-benar aktif sebelum mengirim klik agar tidak salah klik unit / Sell
+                local t0 = os.clock()
+                while fw and fw.Placement and not fw.Placement.CurrentlyPlacing and (os.clock() - t0 < 0.25) do
+                    task.wait(0.02)
+                end
+                local curCash = readMatchCash()
+                local curCount = #getOwnedUnits()
+                local maxAllowed = tonumber(ttd.maxUnits) or 15
+                if fw and fw.Placement and fw.Placement.CurrentlyPlacing
+                    and (curCash == nil or curCash >= chosenStats.price)
+                    and curCount < maxAllowed then
+                    clickWorldPoint(pos, 18, isOnScreen)
+                end
+                if fw and fw.Placement and fw.Placement.Stop then
                     pcall(fw.Placement.Stop)
                 end
-            end
-            pcall(function()
-                if im and im.Visible and fw and fw.Placement and fw.Placement.OpenInspectMenu then
-                    fw.Placement.OpenInspectMenu:Fire(nil)
+                pcall(function()
+                    if fw and fw.Placement then
+                        if fw.Placement.SetTroopRadiusCircleEnabled then fw.Placement.SetTroopRadiusCircleEnabled(false) end
+                        if fw.Placement.SetRadiusCircleUIEnabled then fw.Placement.SetRadiusCircleUIEnabled(false) end
+                        if fw.Placement.SetRadiusCirclePartEnabled then fw.Placement.SetRadiusCirclePartEnabled(false) end
+                        if im and im.Visible and fw.Placement.OpenInspectMenu then
+                            fw.Placement.OpenInspectMenu:Fire(nil)
+                        end
+                    end
+                end)
+                task.wait(0.20)
+                local afterCount = #getOwnedUnits()
+                if afterCount <= beforeCount then
+                    -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
+                    table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
+                    actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
+                    return
                 end
-            end)
-            task.wait(0.20)
-            local afterCount = #getOwnedUnits()
-            if ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
-                ras.Visible = prevRasVis
             end
-            if afterCount <= beforeCount then
-                -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
-                table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
-                actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
-                return
-            end
-        elseif ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
+            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.1 }
+        end)
+        if ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
             ras.Visible = prevRasVis
         end
-        actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.1 }
+        isMatchActionBusy = false
+        if not okPlace then
+            actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
+        end
     end
 
     local function stepUpgradeOnce()
-        if isInLobby() or isCoolingDown("upgrade") then
+        if isInLobby() or isCoolingDown("upgrade") or isMatchActionBusy then
             return
         end
         local wave = readMatchWave()
@@ -2074,6 +2090,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.2.2",
+            date = "2026-12-07",
+            items = {
+                "Added mutual-exclusion lock (isMatchActionBusy) between Auto Place and Auto Upgrade so OpenInspectMenu cannot collide with placement",
+                "Pre-click re-validation of cash, Max Placed Units, and UI obstruction + guaranteed Placement.Stop() and radius-circle cleanup",
+            },
+        },
         {
             version = "v2.2.1",
             date = "2026-12-07",
@@ -2356,6 +2380,7 @@ function M.init(ctx)
     STATE.onCleanup(function()
         stopAllAutomation()
         restoreArenaCamera()
+        isMatchActionBusy = false
         pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
         cachedTroopsFolder = nil
         cachedFramework = nil
