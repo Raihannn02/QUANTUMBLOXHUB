@@ -43,7 +43,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.2"
+    local HUB_VERSION = ctx.version or "v2.1.3"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -220,17 +220,64 @@ function M.init(ctx)
         return cachedEquippedTroops
     end
 
+    local function getLiftWalkPos(lift)
+        if not lift then
+            return nil
+        end
+        local base = lift:FindFirstChild("BasePart") or lift:FindFirstChild("Base")
+        if base and base:IsA("BasePart") then
+            return base.Position + Vector3.new(0, 3, 0)
+        end
+        local area = lift:FindFirstChild("Area")
+        if area and area:IsA("BasePart") then
+            return area.Position - Vector3.new(0, 5, 0)
+        end
+        local anyPart = lift:FindFirstChildWhichIsA("BasePart", true)
+        if anyPart then
+            return anyPart.Position + Vector3.new(0, 3, 0)
+        end
+        return nil
+    end
+
+    local function collectActiveLifts()
+        local list = {}
+        local seen = {}
+        local nw = Workspace:FindFirstChild("NewWorlds")
+        if nw then
+            for _, d in ipairs(nw:GetDescendants()) do
+                local mapId = d:GetAttribute("Map")
+                if type(mapId) == "string" and mapId ~= "" then
+                    local pos = getLiftWalkPos(d)
+                    if pos and pos.Y > -50 and not seen[d] then
+                        seen[d] = true
+                        table.insert(list, { instance = d, mapId = mapId, pos = pos })
+                    end
+                end
+            end
+        end
+        if #list == 0 then
+            local lifts = Workspace:FindFirstChild("Lifts")
+            if lifts then
+                for _, lift in ipairs(lifts:GetChildren()) do
+                    local mapId = lift:GetAttribute("Map") or lift.Name
+                    local pos = getLiftWalkPos(lift)
+                    if type(mapId) == "string" and mapId ~= "" and pos and pos.Y > -50 and not seen[lift] then
+                        seen[lift] = true
+                        table.insert(list, { instance = lift, mapId = mapId, pos = pos })
+                    end
+                end
+            end
+        end
+        return list
+    end
+
     local function getAvailableMaps()
         local maps = {}
         local seen = {}
-        local lifts = Workspace:FindFirstChild("Lifts")
-        if lifts then
-            for _, lift in ipairs(lifts:GetChildren()) do
-                local mapId = lift:GetAttribute("Map") or lift.Name
-                if type(mapId) == "string" and mapId ~= "" and not seen[mapId] then
-                    seen[mapId] = true
-                    table.insert(maps, mapId)
-                end
+        for _, entry in ipairs(collectActiveLifts()) do
+            if not seen[entry.mapId] then
+                seen[entry.mapId] = true
+                table.insert(maps, entry.mapId)
             end
         end
         table.sort(maps)
@@ -829,40 +876,90 @@ function M.init(ctx)
     end
 
     local function findLiftForMap(mapId)
-        local lifts = Workspace:FindFirstChild("Lifts")
-        if not lifts then
-            return nil
-        end
-        for _, lift in ipairs(lifts:GetChildren()) do
-            if lift:GetAttribute("Map") == mapId or lift.Name == mapId then
-                return lift
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local origin = hrp and hrp.Position or Vector3.zero
+        local bestEntry = nil
+        local bestDist = math.huge
+        for _, entry in ipairs(collectActiveLifts()) do
+            if entry.mapId == mapId or entry.instance.Name == mapId then
+                local d = (entry.pos - origin).Magnitude
+                if d < bestDist then
+                    bestDist = d
+                    bestEntry = entry
+                end
             end
         end
-        return nil
+        return bestEntry and bestEntry.instance or nil, bestEntry and bestEntry.pos or nil
+    end
+
+    local function normalizeMapKey(str)
+        return string.lower((tostring(str or "")):gsub("[%s_%-]", ""))
     end
 
     local function stepPlayOnce()
         if isInLobby() then
-            -- 1. Jika sudah masuk antrean Lift sebagai leader, atur difficulty & start saat player cukup
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local lobbyGui = pg and pg:FindFirstChild("Lobby")
+            local qf = lobbyGui and lobbyGui:FindFirstChild("QueueFrame")
+            local qfVisible = qf and qf:IsA("GuiObject") and qf.Visible == true
+
+            -- 1. Jika sudah masuk antrean Lift (baik via QueueLeaderChanged maupun QueueFrame sudah tampil)
+            local mapMatches = false
             if activeQueueId then
+                local qMap = activeQueueInfo and activeQueueInfo.mapId
+                mapMatches = (not qMap) or (qMap == ttd.selectedMap)
+            elseif qfVisible then
+                local mapLbl = qf:FindFirstChild("MapName")
+                local shownMap = (mapLbl and mapLbl:IsA("TextLabel")) and mapLbl.Text or ""
+                mapMatches = (shownMap == "") or (normalizeMapKey(shownMap) == normalizeMapKey(ttd.selectedMap))
+            end
+
+            if (activeQueueId or qfVisible) and mapMatches then
                 local info = activeQueueInfo or {}
-                local inArea = tonumber(info.playersInArea) or 1
+                local inArea = tonumber(info.playersInArea)
+                if not inArea and qf then
+                    local pa = qf:FindFirstChild("PlayerAmount")
+                    local paLbl = pa and pa:FindFirstChild("PlayerAmount")
+                    if paLbl and paLbl:IsA("TextLabel") then
+                        inArea = tonumber(string.match(paLbl.Text, "^(%d+)"))
+                    end
+                end
+                inArea = inArea or 1
                 local targetPlayers = math.clamp(tonumber(ttd.playerCount) or 1, 1, 5)
+                local liftDiff = (ttd.difficulty == "Easy") and "Easy" or "Hard"
 
                 -- Lift queue hanya mendukung "Easy" / "Hard"
-                if info.difficulty ~= nil and lastDiffSentForQueue ~= activeQueueId then
-                    local liftDiff = (ttd.difficulty == "Easy") and "Easy" or "Hard"
-                    if info.difficulty ~= liftDiff then
-                        fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, liftDiff)
+                if activeQueueId then
+                    if info.difficulty ~= nil and lastDiffSentForQueue ~= activeQueueId then
+                        if info.difficulty ~= liftDiff then
+                            fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, liftDiff)
+                        end
+                        lastDiffSentForQueue = activeQueueId
                     end
-                    lastDiffSentForQueue = activeQueueId
+                elseif qf then
+                    local diffFrame = qf:FindFirstChild("DifficultySelection")
+                    local sel = diffFrame and diffFrame.Visible and diffFrame:FindFirstChild("Selection")
+                    local opt = sel and sel:FindFirstChild(liftDiff)
+                    local stroke = opt and opt:FindFirstChildOfClass("UIStroke")
+                    local btn = opt and opt:FindFirstChild("Button")
+                    if btn and btn:IsA("GuiButton") and (not stroke or stroke.Enabled ~= true) then
+                        fireGuiButton(btn)
+                    end
                 end
 
                 if inArea >= targetPlayers then
-                    if os.clock() - lastStartSentAt >= 4.0 then
+                    if os.clock() - lastStartSentAt >= 3.5 then
                         lastStartSentAt = os.clock()
                         setTtdStatus(string.format("Starting Lift (%s, %d/%d players)…", tostring(info.mapId or ttd.selectedMap), inArea, targetPlayers))
-                        fwFire("liftStart", "StartTeleport", activeQueueId)
+                        if activeQueueId then
+                            fwFire("liftStart", "StartTeleport", activeQueueId)
+                        elseif qf then
+                            local readyBtn = qf:FindFirstChild("ReadyButton")
+                            if readyBtn and readyBtn:IsA("GuiButton") then
+                                fireGuiButton(readyBtn)
+                            end
+                        end
                     end
                 else
                     setTtdStatus(string.format("Waiting in Lift (%d/%d players)…", inArea, targetPlayers))
@@ -872,7 +969,6 @@ function M.init(ctx)
 
             -- 2. CustomMatch_Create HANYA aman jika CustomMatchUI memang terbuka/aktif untuk akun ini.
             -- Jika dipanggil saat CustomMatchUI nonaktif, server mendeteksinya sebagai exploit (Error 267).
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
             local cmUi = pg and pg:FindFirstChild("CustomMatchUI")
             if cmUi and cmUi.Enabled == true then
                 if not isCoolingDown("customMatch") then
@@ -883,17 +979,15 @@ function M.init(ctx)
                 return
             end
 
-            -- 3. Jalur resmi & aman di Lobby: berjalan ke Lift fisik map target di Workspace.Lifts
-            -- Menggunakan PathfindingService + Humanoid:MoveTo agar bisa melewati dinding Lift.
-            local lift = findLiftForMap(ttd.selectedMap)
+            -- 3. Jalur resmi & aman di Lobby: berjalan ke Lift fisik map target di Workspace.NewWorlds / Lifts
+            -- Menggunakan PathfindingService + Humanoid:MoveTo agar bisa melewati rintangan Lobby.
+            local lift, targetPos = findLiftForMap(ttd.selectedMap)
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if lift and hrp and hum then
-                local area = lift:FindFirstChild("Area") or lift:FindFirstChild("BasePart")
-                local targetPos = (area and area:IsA("BasePart") and area.Position) or lift:GetPivot().Position
+            if lift and targetPos and hrp and hum then
                 local dist = (hrp.Position - targetPos).Magnitude
-                if dist > 4.5 and (os.clock() - lastLiftMoveAt >= 2.0) then
+                if dist > 4.5 and (os.clock() - lastLiftMoveAt >= 1.5) then
                     lastLiftMoveAt = os.clock()
                     setTtdStatus(string.format("Walking to Lift: %s (%.0f studs)…", tostring(ttd.selectedMap), dist))
                     local movedViaPath = false
@@ -904,13 +998,19 @@ function M.init(ctx)
                             local wps = path:GetWaypoints()
                             if #wps >= 2 then
                                 movedViaPath = true
-                                for i = 2, math.min(#wps, 4) do
+                                for i = 2, math.min(#wps, 8) do
                                     if not (STATE.alive() and ttd.autoPlay and not activeQueueId) then break end
                                     if wps[i].Action == Enum.PathWaypointAction.Jump then
                                         hum.Jump = true
                                     end
                                     hum:MoveTo(wps[i].Position)
-                                    hum.MoveToFinished:Wait()
+                                    local t0 = os.clock()
+                                    while STATE.alive() and ttd.autoPlay and not activeQueueId and (os.clock() - t0 < 1.5) do
+                                        if (hrp.Position - wps[i].Position).Magnitude <= 3.5 then
+                                            break
+                                        end
+                                        task.wait(0.1)
+                                    end
                                 end
                             end
                         end
@@ -1179,6 +1279,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.3",
+            date = "2026-12-06",
+            items = {
+                "Fix Lobby Auto Play Lift detection: scan Workspace.NewWorlds active lifts (Y > -50) instead of hidden underground Workspace.Lifts",
+                "Target ground-level BasePart for PathfindingService so character walks directly onto the selected map's Lift pad",
+                "Added QueueFrame UI fallback when already standing on a Lift pad before hub execution (DifficultySelection + ReadyButton)",
+            },
+        },
         {
             version = "v2.1.2",
             date = "2026-12-06",
