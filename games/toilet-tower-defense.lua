@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.0)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.1)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.3.0"
+    local HUB_VERSION = ctx.version or "v2.3.1"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -776,10 +776,10 @@ function M.init(ctx)
             end
         end
 
-        -- Pass 2: Cek kamera/UI hanya pada 8 kandidat strategis teratas (cepat & bebas lag)
+        -- Pass 2: Cek kamera/UI pada hingga 48 kandidat strategis teratas agar hampir selalu menemukan spot on-screen tanpa snap kamera
         if #candidates > 0 then
             table.sort(candidates, function(a, b) return a.score > b.score end)
-            local limit = math.min(#candidates, 8)
+            local limit = math.min(#candidates, 48)
             for i = 1, limit do
                 if isSpotInCameraView(candidates[i].pos) then
                     return candidates[i].pos, true
@@ -1649,6 +1649,7 @@ function M.init(ctx)
                 VirtualInputManager:SendMouseMoveEvent(vp0.X, vp0.Y, game)
                 RunService.RenderStepped:Wait()
                 RunService.RenderStepped:Wait()
+                RunService.RenderStepped:Wait()
                 local vp1 = cam:WorldToViewportPoint(worldPos)
                 VirtualInputManager:SendMouseButtonEvent(vp1.X, vp1.Y, 0, true, game, 1)
                 RunService.RenderStepped:Wait()
@@ -1822,6 +1823,22 @@ function M.init(ctx)
             end)
         end
         isMatchActionBusy = true
+        -- Sembunyikan sementara model ghost/preview & Highlight placement agar tidak menimbulkan efek blink-blink di layar
+        local ghostHideConn = nil
+        ghostHideConn = Workspace.ChildAdded:Connect(function(child)
+            if child:IsA("Model") and child.Name == tostring(chosenUnit) then
+                pcall(function()
+                    for _, d in ipairs(child:GetDescendants()) do
+                        if d:IsA("BasePart") then
+                            d.LocalTransparencyModifier = 1
+                        elseif d:IsA("Highlight") then
+                            d.FillTransparency = 1
+                            d.OutlineTransparency = 1
+                        end
+                    end
+                end)
+            end
+        end)
         local okPlace = pcall(function()
             if fireGuiButton(slotBtn) then
                 -- Pastikan mode placement benar-benar aktif sebelum mengirim klik agar tidak salah klik unit / Sell
@@ -1850,17 +1867,24 @@ function M.init(ctx)
                         end
                     end
                 end)
-                task.wait(0.20)
+                local spawnWaitStart = os.clock()
                 local afterCount = #getOwnedUnits()
+                while afterCount <= beforeCount and (os.clock() - spawnWaitStart < 0.24) do
+                    task.wait(0.03)
+                    afterCount = #getOwnedUnits()
+                end
                 if afterCount <= beforeCount then
                     -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
                     table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
-                    actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
+                    actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.4 }
                     return
                 end
             end
-            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.1 }
+            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.0 }
         end)
+        if ghostHideConn then
+            pcall(function() ghostHideConn:Disconnect() end)
+        end
         if ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
             ras.Visible = prevRasVis
         end
@@ -2169,6 +2193,13 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.3.1",
+            date = "2026-12-07",
+            items = {
+                "Eliminated Auto Place blink-blink & stutter: hides 3D placement ghost/Highlight via temporary ChildAdded, scans up to 48 candidates for on-screen placement without camera snap, and uses 3-frame RenderStepped lock + early spawn poll",
+            },
+        },
         {
             version = "v2.3.0",
             date = "2026-12-07",
