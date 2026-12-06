@@ -74,7 +74,7 @@ function UI.applyTopbarLogo(STATE, titleText, logoAsset)
     end
     titleText = titleText or "QUANTUMBLOXHUB"
 
-    local function patchOnce()
+    local function patchAll()
         local roots = { game:GetService("CoreGui") }
         if type(gethui) == "function" then
             local ok, hui = pcall(gethui)
@@ -83,6 +83,7 @@ function UI.applyTopbarLogo(STATE, titleText, logoAsset)
             end
         end
 
+        local imgs = {}
         for _, root in ipairs(roots) do
             for _, v in ipairs(root:GetDescendants()) do
                 if v:IsA("TextLabel") and v.Text == titleText then
@@ -100,41 +101,42 @@ function UI.applyTopbarLogo(STATE, titleText, logoAsset)
                                         c.Parent.Parent.Size = UDim2.fromOffset(26, 26)
                                     end
                                 end
-                                return c
+                                table.insert(imgs, c)
                             end
                         end
                     end
                 end
             end
         end
-        return nil
+        return imgs
     end
 
     task.defer(function()
-        local img = nil
-        for _ = 1, 15 do
+        local imgs = {}
+        for _ = 1, 20 do
             if not STATE.alive() then
                 return
             end
-            img = patchOnce()
-            if img then
+            imgs = patchAll()
+            if #imgs > 0 then
                 break
             end
             task.wait(0.05)
         end
-        if img and STATE.alive() then
-            -- Jaga agar SetTheme() WindUI tidak menimpa ImageColor3 kembali ke tint biru
-            STATE.connect(img:GetPropertyChangedSignal("ImageColor3"), function()
-                if STATE.alive() and img.Image == logoAsset and img.ImageColor3 ~= Color3.new(1, 1, 1) then
-                    img.ImageColor3 = Color3.new(1, 1, 1)
-                end
-            end)
-            STATE.connect(img:GetPropertyChangedSignal("Image"), function()
-                if STATE.alive() and img.Image ~= logoAsset then
-                    img.Image = logoAsset
-                    img.ImageColor3 = Color3.new(1, 1, 1)
-                end
-            end)
+        if STATE.alive() then
+            for _, img in ipairs(imgs) do
+                STATE.connect(img:GetPropertyChangedSignal("ImageColor3"), function()
+                    if STATE.alive() and img.Image == logoAsset and img.ImageColor3 ~= Color3.new(1, 1, 1) then
+                        img.ImageColor3 = Color3.new(1, 1, 1)
+                    end
+                end)
+                STATE.connect(img:GetPropertyChangedSignal("Image"), function()
+                    if STATE.alive() and img.Image ~= logoAsset then
+                        img.Image = logoAsset
+                        img.ImageColor3 = Color3.new(1, 1, 1)
+                    end
+                end)
+            end
         end
     end)
 end
