@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.4)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.4.0)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.3.4"
+    local HUB_VERSION = ctx.version or "v2.4.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -70,6 +70,7 @@ function M.init(ctx)
     ttd.playerCount = tonumber(ttd.playerCount) or 1
     ttd.difficulty = ttd.difficulty or "Easy"
     ttd.unitSlot = ttd.unitSlot or "Auto (Equipped)"
+    ttd.unitStrategy = ttd.unitStrategy or "Balance (Best + Starter)"
     ttd.maxUnits = tonumber(ttd.maxUnits) or 15
     ttd.upgradePriority = ttd.upgradePriority or "Smart (Best Value)"
     ttd.maxUpgradeLevel = tonumber(ttd.maxUpgradeLevel) or 6
@@ -399,11 +400,28 @@ function M.init(ctx)
                 if ok and tonumber(np) then nextPrice = tonumber(np) end
             end
         end
+        local rarityWeights = {
+            Basic = 1.0,
+            Uncommon = 1.15,
+            Rare = 1.3,
+            Epic = 1.5,
+            Legendary = 1.8,
+            Mythic = 2.2,
+            Godly = 2.8,
+            Exclusive = 2.6,
+            Ultimate = 3.0,
+        }
+        local rarity = td and td.Rarity
+        local rMult = (type(rarity) == "string" and rarityWeights[rarity]) or 1.0
+        local dps = dmg / math.max(0.1, cd)
+        local powerScore = (dps * (1 + radius * 0.04) + price * 0.15) * rMult
         return {
             price = price,
             maxLevel = maxLvl,
             radius = radius,
-            dps = dmg / math.max(0.1, cd),
+            dps = dps,
+            powerScore = powerScore,
+            rarity = rarity or "Basic",
             nextPrice = nextPrice,
         }
     end
@@ -970,13 +988,25 @@ function M.init(ctx)
 
     TabMatch:Dropdown({
         Title = "Unit Selection",
-        Desc = "Auto cycles your equipped hotbar slots, or pick a specific slot (1-6)",
+        Desc = "Auto cycles/prioritizes your equipped hotbar slots, or pick a specific slot (1-6)",
         Values = { "Auto (Equipped)", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6" },
         Value = ttd.unitSlot,
         Flag = "ttd_unit_slot",
         Callback = function(selected)
             if type(selected) == "table" then selected = selected[1] end
             ttd.unitSlot = tostring(selected or "Auto (Equipped)")
+        end,
+    })
+
+    TabMatch:Dropdown({
+        Title = "Unit Strategy",
+        Desc = "Balance: starter early then best unit when cash allows | Best Affordable | Save for Best | Cycle Slots",
+        Values = { "Balance (Best + Starter)", "Best Affordable", "Save for Best", "Cycle Slots" },
+        Value = ttd.unitStrategy,
+        Flag = "ttd_unit_strategy",
+        Callback = function(selected)
+            if type(selected) == "table" then selected = selected[1] end
+            ttd.unitStrategy = tostring(selected or "Balance (Best + Starter)")
         end,
     })
 
@@ -1785,15 +1815,64 @@ function M.init(ctx)
         end
         local chosenSlot, chosenUnit, chosenStats = nil, nil, nil
         if ttd.unitSlot == "Auto (Equipped)" then
-            for offset = 1, #equipped do
-                local idx = ((placeCycleIdx + offset - 1) % #equipped) + 1
-                local uid = equipped[idx]
-                local st = getUnitCombatStats(uid, 1)
-                local btn = getHotbarSlotButton(idx)
-                if btn and cash >= st.price then
-                    chosenSlot, chosenUnit, chosenStats = idx, uid, st
-                    placeCycleIdx = idx
-                    break
+            local strat = ttd.unitStrategy or "Balance (Best + Starter)"
+            if strat == "Cycle Slots" then
+                for offset = 1, #equipped do
+                    local idx = ((placeCycleIdx + offset - 1) % #equipped) + 1
+                    local uid = equipped[idx]
+                    local st = getUnitCombatStats(uid, 1)
+                    local btn = getHotbarSlotButton(idx)
+                    if btn and cash >= st.price then
+                        chosenSlot, chosenUnit, chosenStats = idx, uid, st
+                        placeCycleIdx = idx
+                        break
+                    end
+                end
+            else
+                -- Kumpulkan seluruh slot ter-equip beserta powerScore & kelayakan cash
+                local strongest, bestAffordable = nil, nil
+                for idx, uid in ipairs(equipped) do
+                    local btn = getHotbarSlotButton(idx)
+                    if btn then
+                        local st = getUnitCombatStats(uid, 1)
+                        local entry = { idx = idx, uid = uid, st = st }
+                        if not strongest or st.powerScore > strongest.st.powerScore then
+                            strongest = entry
+                        end
+                        if cash >= st.price and (not bestAffordable or st.powerScore > bestAffordable.st.powerScore) then
+                            bestAffordable = entry
+                        end
+                    end
+                end
+
+                if strat == "Best Affordable" then
+                    if bestAffordable then
+                        chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
+                    end
+                elseif strat == "Save for Best" then
+                    if #owned == 0 and bestAffordable then
+                        chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
+                    elseif strongest and cash >= strongest.st.price then
+                        chosenSlot, chosenUnit, chosenStats = strongest.idx, strongest.uid, strongest.st
+                    elseif strongest then
+                        setTtdStatus(string.format("Saving for Best Unit: %s ($%d / $%d)…", tostring(strongest.uid), cash, strongest.st.price))
+                        return
+                    end
+                else -- "Balance (Best + Starter)"
+                    if #owned == 0 and bestAffordable then
+                        chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
+                    elseif strongest and bestAffordable then
+                        local curWave = readMatchWave() or 1
+                        if bestAffordable.idx == strongest.idx then
+                            chosenSlot, chosenUnit, chosenStats = strongest.idx, strongest.uid, strongest.st
+                        elseif (curWave >= 3 or #owned >= 2) and cash >= (strongest.st.price * 0.65) then
+                            -- Sudah mendekati harga unit terbaik (>= 65%): tahan cash sebentar agar unit terbaik terpasang
+                            setTtdStatus(string.format("Balancing for Best Unit: %s ($%d / $%d)…", tostring(strongest.uid), cash, strongest.st.price))
+                            return
+                        else
+                            chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
+                        end
+                    end
                 end
             end
         else
@@ -2257,6 +2336,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.4.0",
+            date = "2026-12-07",
+            items = {
+                "Added Unit Strategy ('Balance (Best + Starter)', 'Best Affordable', 'Save for Best', 'Cycle Slots') to Auto Place Best Spot",
+                "Scores equipped units by DPS, AttackRadius, Price, and Rarity so the strongest affordable unit is prioritized when Match Cash allows",
+                "Balance mode places starter defense immediately when 0 units exist, then saves for/places top-tier units as cash & waves scale",
+            },
+        },
         {
             version = "v2.3.4",
             date = "2026-12-07",
