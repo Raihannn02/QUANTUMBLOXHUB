@@ -29,6 +29,14 @@ Registry.GAMES = {
         gameIds = { 4778845442 },
         path = "games/toilet-tower-defense.lua",
     },
+    {
+        id = "my-anime-mine",
+        name = "My Anime Mine",
+        version = "v1.0.0",
+        placeIds = { 79389059854988 },
+        gameIds = { 10740316645 },
+        path = "games/my-anime-mine.lua",
+    },
     -- Contoh template untuk map baru:
     -- {
     --     id = "anime-mine",
