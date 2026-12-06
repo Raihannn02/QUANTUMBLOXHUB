@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.0)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.1)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.2.0"
+    local HUB_VERSION = ctx.version or "v2.2.1"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -1597,19 +1597,22 @@ function M.init(ctx)
             return false
         end
 
-        local function performPinnedClick(vp)
+        local function performPinnedClick()
             local oldMouse = UserInputService:GetMouseLocation()
             local okClick = pcall(function()
                 RunService:BindToRenderStep(CURSOR_PIN_BIND, Enum.RenderPriority.Input.Value + 1, function()
-                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+                    local vpNow = cam:WorldToViewportPoint(worldPos)
+                    VirtualInputManager:SendMouseMoveEvent(vpNow.X, vpNow.Y, game)
                 end)
-                VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+                local vp0 = cam:WorldToViewportPoint(worldPos)
+                VirtualInputManager:SendMouseMoveEvent(vp0.X, vp0.Y, game)
                 RunService.RenderStepped:Wait()
                 RunService.RenderStepped:Wait()
-                VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+                local vp1 = cam:WorldToViewportPoint(worldPos)
+                VirtualInputManager:SendMouseButtonEvent(vp1.X, vp1.Y, 0, true, game, 1)
                 RunService.RenderStepped:Wait()
-                VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-                task.wait(0.05)
+                VirtualInputManager:SendMouseButtonEvent(vp1.X, vp1.Y, 0, false, game, 1)
+                task.wait(0.04)
             end)
             pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
             pcall(function() VirtualInputManager:SendMouseMoveEvent(oldMouse.X, oldMouse.Y, game) end)
@@ -1617,9 +1620,9 @@ function M.init(ctx)
         end
 
         if keepCamera then
-            local vp, onScreen = cam:WorldToViewportPoint(worldPos)
+            local _, onScreen = cam:WorldToViewportPoint(worldPos)
             if onScreen then
-                return performPinnedClick(vp)
+                return performPinnedClick()
             end
         end
 
@@ -1629,8 +1632,7 @@ function M.init(ctx)
         local ok = pcall(function()
             cam.CameraType = Enum.CameraType.Scriptable
             cam.CFrame = CFrame.lookAt(worldPos + Vector3.new(0, camHeight or 16, 0.1), worldPos)
-            local vp = cam:WorldToViewportPoint(worldPos)
-            performPinnedClick(vp)
+            performPinnedClick()
         end)
         cam.CameraType = oldType
         cam.CFrame = oldCF
@@ -1760,6 +1762,7 @@ function M.init(ctx)
         local fw = getFramework()
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
         local matchGui = pg and pg:FindFirstChild("Match")
+        local im = matchGui and matchGui:FindFirstChild("InspectMenu")
         local ras = matchGui and matchGui:FindFirstChild("RotateAndStop")
         local prevRasVis = ras and ras:IsA("GuiObject") and ras.Visible or nil
         if ras and ras:IsA("GuiObject") then
@@ -1767,18 +1770,32 @@ function M.init(ctx)
         end
         if fw and fw.Placement then
             pcall(function()
+                if im and im.Visible and fw.Placement.OpenInspectMenu then
+                    fw.Placement.OpenInspectMenu:Fire(nil)
+                end
                 if fw.Placement.SetTroopRadiusCircleEnabled then fw.Placement.SetTroopRadiusCircleEnabled(false) end
                 if fw.Placement.SetRadiusCircleUIEnabled then fw.Placement.SetRadiusCircleUIEnabled(false) end
                 if fw.Placement.SetRadiusCirclePartEnabled then fw.Placement.SetRadiusCirclePartEnabled(false) end
             end)
         end
         if fireGuiButton(slotBtn) then
-            task.wait(0.08)
-            clickWorldPoint(pos, 18, isOnScreen)
-            if fw and fw.Placement and fw.Placement.Stop then
-                pcall(fw.Placement.Stop)
+            -- Pastikan mode placement benar-benar aktif sebelum mengirim klik agar tidak salah klik unit / Sell
+            local t0 = os.clock()
+            while fw and fw.Placement and not fw.Placement.CurrentlyPlacing and (os.clock() - t0 < 0.25) do
+                task.wait(0.02)
             end
-            task.wait(0.22)
+            if fw and fw.Placement and fw.Placement.CurrentlyPlacing then
+                clickWorldPoint(pos, 18, isOnScreen)
+                if fw.Placement.Stop then
+                    pcall(fw.Placement.Stop)
+                end
+            end
+            pcall(function()
+                if im and im.Visible and fw and fw.Placement and fw.Placement.OpenInspectMenu then
+                    fw.Placement.OpenInspectMenu:Fire(nil)
+                end
+            end)
+            task.wait(0.20)
             local afterCount = #getOwnedUnits()
             if ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
                 ras.Visible = prevRasVis
@@ -2057,6 +2074,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.2.1",
+            date = "2026-12-07",
+            items = {
+                "Placement state guard: waits for Placement.CurrentlyPlacing before clicking and closes InspectMenu before/after placement so accidental unit selection or Sell cannot occur",
+                "Dynamic viewport projection inside RenderPriority.Input + 1 cursor pin so moving both mouse and camera simultaneously never drifts placement",
+            },
+        },
         {
             version = "v2.2.0",
             date = "2026-12-07",
