@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.5)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.6)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.5"
+    local HUB_VERSION = ctx.version or "v2.1.6"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -601,7 +601,40 @@ function M.init(ctx)
         return nil
     end
 
-    -- Evaluasi & pilih titik penempatan terbaik berdasarkan path coverage, choke point, dan spacing unit
+    local function isSpotInCameraView(worldPos)
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return false
+        end
+        local vp, onScreen = cam:WorldToViewportPoint(worldPos)
+        local size = cam.ViewportSize
+        if not onScreen or vp.X < 40 or vp.X > (size.X - 40) or vp.Y < 40 or vp.Y > (size.Y - 40) then
+            return false
+        end
+        -- Pastikan tidak terhalang atap/dinding antara kamera dan titik ground
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+        if cachedTroopsFolder then table.insert(ignore, cachedTroopsFolder) end
+        for _, folderName in ipairs({ "Attackers", "Allies", "Effects", "Route", "Path", "Barrier", "Barriers" }) do
+            local f = Workspace:FindFirstChild(folderName)
+            if f then table.insert(ignore, f) end
+        end
+        params.FilterDescendantsInstances = ignore
+        local dir = worldPos - cam.CFrame.Position
+        local hit = Workspace:Raycast(cam.CFrame.Position, dir.Unit * math.max(1, dir.Magnitude - 0.5), params)
+        if hit then
+            local groundFolder = Workspace:FindFirstChild("Ground")
+            if not groundFolder or not hit.Instance:IsDescendantOf(groundFolder) then
+                return false
+            end
+        end
+        return true
+    end
+
+    -- Evaluasi & pilih titik penempatan terbaik berdasarkan path coverage, choke point, dan spacing unit.
+    -- Memprioritaskan spot yang terlihat di kamera user (on-screen) agar eksekusi berjalan di background tanpa menarik kamera.
     local function findBestPlacePos(ownedUnits, unitRadius)
         local radius = math.max(5, tonumber(unitRadius) or 10)
         local radiusSq = radius * radius
@@ -612,17 +645,22 @@ function M.init(ctx)
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
             local origin = hrp and hrp.Position or Vector3.new(0, 5, 0)
+            local fallbackSpot = nil
             for r = 4, 12, 4 do
                 for angleIdx = 0, 7 do
                     local angle = (angleIdx / 8) * math.pi * 2
                     local probe = origin + Vector3.new(math.cos(angle) * r, 0, math.sin(angle) * r)
                     local ground = raycastGround(probe)
                     if ground and isSpotFree(ground, allPlaced) then
-                        return ground
+                        if isSpotInCameraView(ground) then
+                            return ground, true
+                        end
+                        fallbackSpot = fallbackSpot or ground
                     end
                 end
             end
-            return raycastGround(origin) or origin
+            local res = fallbackSpot or raycastGround(origin) or origin
+            return res, isSpotInCameraView(res)
         end
 
         -- Pilih anchor dari awal-tengah jalur (prioritas choke point) hingga akhir jalur
@@ -632,8 +670,8 @@ function M.init(ctx)
             table.insert(anchors, { pos = pathPts[i], weight = 1.25 - (i / math.max(1, #pathPts)) * 0.4 })
         end
 
-        local bestPos = nil
-        local bestScore = -math.huge
+        local bestOnScreenPos, bestOnScreenScore = nil, -math.huge
+        local bestAnyPos, bestAnyScore = nil, -math.huge
         local offsets = { 4.5, 6.5, 9.0 }
 
         for _, anchor in ipairs(anchors) do
@@ -643,7 +681,6 @@ function M.init(ctx)
                     local probe = anchor.pos + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
                     local ground = raycastGround(probe)
                     if ground and isSpotFree(ground, allPlaced) then
-                        -- Hitung berapa banyak titik jalur yang masuk jangkauan unit
                         local coverage = 0
                         for pIdx = 1, #pathPts, 2 do
                             local pt = pathPts[pIdx]
@@ -654,7 +691,6 @@ function M.init(ctx)
                             end
                         end
 
-                        -- Penalti ringan jika berdekatan dengan unit sendiri agar coverage menyebar
                         local crowdPenalty = 0
                         for _, u in ipairs(ownedUnits) do
                             local d = (Vector3.new(ground.X, 0, ground.Z) - Vector3.new(u.pos.X, 0, u.pos.Z)).Magnitude
@@ -664,23 +700,31 @@ function M.init(ctx)
                         end
 
                         local score = (coverage * anchor.weight) - crowdPenalty - (dist * 0.05)
-                        if score > bestScore then
-                            bestScore = score
-                            bestPos = ground
+                        if score > bestAnyScore then
+                            bestAnyScore = score
+                            bestAnyPos = ground
+                        end
+                        if isSpotInCameraView(ground) and score > bestOnScreenScore then
+                            bestOnScreenScore = score
+                            bestOnScreenPos = ground
                         end
                     end
                 end
             end
         end
 
-        if bestPos then
-            return bestPos
+        if bestOnScreenPos then
+            return bestOnScreenPos, true
+        end
+        if bestAnyPos then
+            return bestAnyPos, false
         end
 
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local fallback = (hrp and hrp.Position or pathPts[1]) + Vector3.new(math.random(-8, 8), 0, math.random(-8, 8))
-        return raycastGround(fallback) or fallback
+        local res = raycastGround(fallback) or fallback
+        return res, isSpotInCameraView(res)
     end
 
     -- ============================================================
@@ -1367,10 +1411,23 @@ function M.init(ctx)
         end
     end
 
-    local function clickWorldPoint(worldPos, camHeight)
+    local function clickWorldPoint(worldPos, camHeight, keepCamera)
         local cam = Workspace.CurrentCamera
         if not cam then
             return false
+        end
+        if keepCamera then
+            local vp, onScreen = cam:WorldToViewportPoint(worldPos)
+            if onScreen then
+                return pcall(function()
+                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+                    task.wait(0.05)
+                    VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+                    task.wait(0.04)
+                    VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
+                    task.wait(0.08)
+                end)
+            end
         end
         local oldType = cam.CameraType
         local oldCF = cam.CFrame
@@ -1379,11 +1436,11 @@ function M.init(ctx)
             cam.CFrame = CFrame.lookAt(worldPos + Vector3.new(0, camHeight or 16, 0.1), worldPos)
             local vp = cam:WorldToViewportPoint(worldPos)
             VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-            task.wait(0.08)
-            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
             task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+            task.wait(0.04)
             VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-            task.wait(0.12)
+            task.wait(0.08)
         end)
         cam.CameraType = oldType
         cam.CFrame = oldCF
@@ -1506,13 +1563,20 @@ function M.init(ctx)
             return
         end
 
-        local pos = findBestPlacePos(owned, chosenStats.radius)
+        local pos, isOnScreen = findBestPlacePos(owned, chosenStats.radius)
         local beforeCount = #owned
         setTtdStatus(string.format("Smart Place: %s ($%d, R=%d)…", tostring(chosenUnit), chosenStats.price, chosenStats.radius))
+        local fw = getFramework()
+        if fw and fw.Placement then
+            pcall(function()
+                if fw.Placement.SetRadiusCircleUIEnabled then fw.Placement.SetRadiusCircleUIEnabled(false) end
+                if fw.Placement.SetRadiusCirclePartEnabled then fw.Placement.SetRadiusCirclePartEnabled(false) end
+            end)
+        end
         if fireGuiButton(slotBtn) then
-            task.wait(0.12)
-            clickWorldPoint(pos, 18)
-            task.wait(0.25)
+            task.wait(0.08)
+            clickWorldPoint(pos, 18, isOnScreen)
+            task.wait(0.22)
             local afterCount = #getOwnedUnits()
             if afterCount <= beforeCount then
                 -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
@@ -1604,15 +1668,19 @@ function M.init(ctx)
             local pg = LocalPlayer:FindFirstChild("PlayerGui")
             local matchGui = pg and pg:FindFirstChild("Match")
             local im = matchGui and matchGui:FindFirstChild("InspectMenu")
-            if im then
+            local fw = getFramework()
+            if im and fw and fw.Placement and fw.Placement.OpenInspectMenu then
                 setTtdStatus(string.format("Smart Upgrade: %s Lv %d -> %d ($%d)…", target.instance.Name, target.level, target.level + 1, pick.cost))
-                clickWorldPoint(target.pos, 12)
+                -- Buka InspectMenu di background tanpa memindahkan kamera user, lalu langsung tutup kembali
+                pcall(function() fw.Placement.OpenInspectMenu:Fire(target.instance) end)
+                task.wait(0.06)
                 if im.Visible then
                     local upg = im:FindFirstChild("Upgrade")
                     local upgBtn = upg and upg:FindFirstChild("UpgradeButton")
                     if upgBtn and upgBtn:IsA("GuiButton") then
                         fireGuiButton(upgBtn)
                     end
+                    im.Visible = false
                 end
             end
             actionBackoff["upgrade"] = { fails = 0, nextAt = os.clock() + 1.4 }
@@ -1768,6 +1836,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.6",
+            date = "2026-12-06",
+            items = {
+                "Background Full-View Auto Upgrade: uses Placement.OpenInspectMenu + auto-hides InspectMenu with zero camera movement",
+                "Background Full-View Auto Place: prioritizes on-screen best spots with zero camera snap and hides radius circle overlays",
+            },
+        },
         {
             version = "v2.1.5",
             date = "2026-12-06",
