@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.2)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.0)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.2.2"
+    local HUB_VERSION = ctx.version or "v2.3.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -61,6 +61,7 @@ function M.init(ctx)
     ttd.autoUpgrade = ttd.autoUpgrade == true
     ttd.autoSkip = ttd.autoSkip == true
     ttd.autoNext = ttd.autoNext == true
+    ttd.autoReplay = ttd.autoReplay == true
     ttd.autoClaim = ttd.autoClaim == true
     ttd.antiAfk = ttd.antiAfk == true
     ttd.viewFullArea = ttd.viewFullArea == true
@@ -484,7 +485,14 @@ function M.init(ctx)
         return n or 500000
     end
 
+    local cachedPathPoints = nil
+    local cachedPathMapKey = nil
     local function collectPathPoints()
+        local curKey = tostring(game.JobId) .. ":" .. tostring(Workspace:GetAttribute("CurrentMapId") or "")
+        if cachedPathPoints and #cachedPathPoints > 0 and cachedPathMapKey == curKey then
+            return cachedPathPoints
+        end
+
         local raw = {}
         local function addFromContainer(container)
             if not container then return end
@@ -524,7 +532,7 @@ function M.init(ctx)
 
         table.sort(raw, function(a, b) return a.order < b.order end)
 
-        -- Sampel polyline segmen jalur setiap ~4 studs untuk evaluasi coverage akurat
+        -- Sampel polyline segmen jalur setiap ~4.5 studs untuk evaluasi coverage akurat
         local points = {}
         for i = 1, #raw do
             local p1 = raw[i].pos
@@ -539,18 +547,22 @@ function M.init(ctx)
             end
         end
 
-        -- Tambahkan posisi Attackers aktif sebagai referensi jalur real-time bila route kosong
-        if #points == 0 then
-            local attackers = Workspace:FindFirstChild("Attackers")
-            if attackers then
-                for i, atk in ipairs(attackers:GetChildren()) do
-                    if i > 8 then break end
-                    local ok, pos = pcall(function()
-                        return atk:IsA("Model") and atk:GetPivot().Position or (atk:IsA("BasePart") and atk.Position)
-                    end)
-                    if ok and pos then
-                        table.insert(points, pos)
-                    end
+        if #points > 0 then
+            cachedPathPoints = points
+            cachedPathMapKey = curKey
+            return points
+        end
+
+        -- Fallback real-time dari Attackers aktif bila route statis belum ditemukan
+        local attackers = Workspace:FindFirstChild("Attackers")
+        if attackers then
+            for i, atk in ipairs(attackers:GetChildren()) do
+                if i > 8 then break end
+                local ok, pos = pcall(function()
+                    return atk:IsA("Model") and atk:GetPivot().Position or (atk:IsA("BasePart") and atk.Position)
+                end)
+                if ok and pos then
+                    table.insert(points, pos)
                 end
             end
         end
@@ -605,6 +617,31 @@ function M.init(ctx)
         return nil
     end
 
+    local cachedHubFrame = nil
+    local function getHubFrame()
+        if cachedHubFrame and cachedHubFrame.Parent then
+            return cachedHubFrame
+        end
+        pcall(function()
+            local roots = { game:GetService("CoreGui") }
+            if type(gethui) == "function" then
+                table.insert(roots, 1, gethui())
+            end
+            for _, root in ipairs(roots) do
+                local wui = root and root:FindFirstChild("WindUI", true)
+                if wui then
+                    for _, ch in ipairs(wui:GetDescendants()) do
+                        if ch:IsA("GuiObject") and ch.AbsoluteSize.X >= 320 and ch.AbsoluteSize.Y >= 240 then
+                            cachedHubFrame = ch
+                            return
+                        end
+                    end
+                end
+            end
+        end)
+        return cachedHubFrame
+    end
+
     local function isScreenPointCoveredByUi(x, y)
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
         if pg then
@@ -617,28 +654,14 @@ function M.init(ctx)
                 end
             end
         end
-        -- Cek apakah titik layar tertutup oleh jendela WindUI yang sedang terbuka
-        local okUi, covered = pcall(function()
-            local roots = { game:GetService("CoreGui") }
-            if type(gethui) == "function" then
-                table.insert(roots, 1, gethui())
+        local hf = getHubFrame()
+        if hf and hf.Visible then
+            local p, s = hf.AbsolutePosition, hf.AbsoluteSize
+            if s.X >= 320 and s.Y >= 240 and x >= p.X and x <= (p.X + s.X) and y >= p.Y and y <= (p.Y + s.Y) then
+                return true
             end
-            for _, root in ipairs(roots) do
-                local wui = root and root:FindFirstChild("WindUI", true)
-                if wui then
-                    for _, ch in ipairs(wui:GetDescendants()) do
-                        if ch:IsA("GuiObject") and ch.Visible and ch.AbsoluteSize.X >= 320 and ch.AbsoluteSize.Y >= 240 then
-                            local p, s = ch.AbsolutePosition, ch.AbsoluteSize
-                            if x >= p.X and x <= (p.X + s.X) and y >= p.Y and y <= (p.Y + s.Y) then
-                                return true
-                            end
-                        end
-                    end
-                end
-            end
-            return false
-        end)
-        return okUi and covered == true
+        end
+        return false
     end
 
     local function isSpotInCameraView(worldPos)
@@ -706,21 +729,25 @@ function M.init(ctx)
             return res, isSpotInCameraView(res)
         end
 
-        -- Pilih anchor dari awal-tengah jalur (prioritas choke point) hingga akhir jalur
+        -- Pass 1: Evaluasi geometri ringan (yield tiap 24 probe agar 0 lag/freeze), kumpulkan kandidat terbaik
         local anchors = {}
-        local step = math.max(1, math.floor(#pathPts / 12))
+        local step = math.max(1, math.floor(#pathPts / 8))
         for i = 1, #pathPts, step do
             table.insert(anchors, { pos = pathPts[i], weight = 1.25 - (i / math.max(1, #pathPts)) * 0.4 })
         end
 
-        local bestOnScreenPos, bestOnScreenScore = nil, -math.huge
-        local bestAnyPos, bestAnyScore = nil, -math.huge
-        local offsets = { 4.5, 6.5, 9.0 }
+        local candidates = {}
+        local offsets = { 5.0, 8.0 }
+        local probeCount = 0
 
         for _, anchor in ipairs(anchors) do
             for angleIdx = 0, 5 do
                 local angle = (angleIdx / 6) * math.pi * 2
                 for _, dist in ipairs(offsets) do
+                    probeCount = probeCount + 1
+                    if probeCount % 24 == 0 then
+                        task.wait()
+                    end
                     local probe = anchor.pos + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
                     local ground = raycastGround(probe)
                     if ground and isSpotFree(ground, allPlaced) then
@@ -743,24 +770,22 @@ function M.init(ctx)
                         end
 
                         local score = (coverage * anchor.weight) - crowdPenalty - (dist * 0.05)
-                        if score > bestAnyScore then
-                            bestAnyScore = score
-                            bestAnyPos = ground
-                        end
-                        if isSpotInCameraView(ground) and score > bestOnScreenScore then
-                            bestOnScreenScore = score
-                            bestOnScreenPos = ground
-                        end
+                        table.insert(candidates, { pos = ground, score = score })
                     end
                 end
             end
         end
 
-        if bestOnScreenPos then
-            return bestOnScreenPos, true
-        end
-        if bestAnyPos then
-            return bestAnyPos, false
+        -- Pass 2: Cek kamera/UI hanya pada 8 kandidat strategis teratas (cepat & bebas lag)
+        if #candidates > 0 then
+            table.sort(candidates, function(a, b) return a.score > b.score end)
+            local limit = math.min(#candidates, 8)
+            for i = 1, limit do
+                if isSpotInCameraView(candidates[i].pos) then
+                    return candidates[i].pos, true
+                end
+            end
+            return candidates[1].pos, false
         end
 
         local char = LocalPlayer.Character
@@ -835,6 +860,7 @@ function M.init(ctx)
         ttd.autoUpgrade = false
         ttd.autoSkip = false
         ttd.autoNext = false
+        ttd.autoReplay = false
         ttd.autoClaim = false
         setTtdStatus("Idle — all Match & Farm automation stopped cleanly.")
     end
@@ -1022,13 +1048,13 @@ function M.init(ctx)
 
     TabMatch:Toggle({
         Title = "Auto Skip Wave",
-        Desc = "Automatically skips waves during matches",
+        Desc = "Automatically skips waves during matches when Skip is available",
         Value = ttd.autoSkip,
         Flag = "ttd_auto_skip",
         Callback = function(state)
             ttd.autoSkip = state
             nextToken = nextToken + 1
-            if state or ttd.autoNext then
+            if state or ttd.autoNext or ttd.autoReplay then
                 startNextLoop(nextToken)
             end
             STATE.notify("Auto Skip Wave", state and "Enabled" or "Disabled")
@@ -1036,17 +1062,32 @@ function M.init(ctx)
     })
 
     TabMatch:Toggle({
-        Title = "Auto Next / Replay Match",
-        Desc = "Automatically votes Replay / Next Match when Results screen appears",
+        Title = "Auto Next",
+        Desc = "Returns to Lobby after match ends so Auto Play can start the next match",
         Value = ttd.autoNext,
         Flag = "ttd_auto_next",
         Callback = function(state)
             ttd.autoNext = state
             nextToken = nextToken + 1
-            if state or ttd.autoSkip then
+            if state or ttd.autoSkip or ttd.autoReplay then
                 startNextLoop(nextToken)
             end
             STATE.notify("Auto Next", state and "Enabled" or "Disabled")
+        end,
+    })
+
+    TabMatch:Toggle({
+        Title = "Replay Match",
+        Desc = "Automatically votes Play Again at match end to replay the same match",
+        Value = ttd.autoReplay,
+        Flag = "ttd_auto_replay",
+        Callback = function(state)
+            ttd.autoReplay = state
+            nextToken = nextToken + 1
+            if state or ttd.autoSkip or ttd.autoNext then
+                startNextLoop(nextToken)
+            end
+            STATE.notify("Replay Match", state and "Enabled" or "Disabled")
         end,
     })
 
@@ -1696,6 +1737,7 @@ function M.init(ctx)
 
     local placeCycleIdx = 0
     local playAgainSent = false
+    local returnLobbySent = false
     local isMatchActionBusy = false
     local function stepPlaceOnce()
         if isInLobby() or isCoolingDown("place") or isMatchActionBusy then
@@ -1941,9 +1983,31 @@ function M.init(ctx)
         end
     end
 
+    local function findSkipWaveButton(matchGui)
+        if not matchGui then
+            return nil
+        end
+        local mi = matchGui:FindFirstChild("MatchInfo")
+        local topText = mi and mi:FindFirstChild("TopText")
+        local skipWave = topText and topText:FindFirstChild("SkipWave")
+        local skipFrame = skipWave and skipWave:FindFirstChild("SkipButton")
+        local exactBtn = skipFrame and skipFrame:FindFirstChild("SkipWave")
+        if exactBtn and exactBtn:IsA("GuiButton") and exactBtn.Visible then
+            return exactBtn
+        end
+        if skipWave then
+            local btn = skipWave:FindFirstChildWhichIsA("GuiButton", true)
+            if btn and btn.Visible then
+                return btn
+            end
+        end
+        return nil
+    end
+
     local function stepNextOnce()
         if isInLobby() then
             playAgainSent = false
+            returnLobbySent = false
             return
         end
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
@@ -1953,30 +2017,45 @@ function M.init(ctx)
             local skipFolder = md and md:FindFirstChild("Skip")
             local canSkip = skipFolder and skipFolder:FindFirstChild("CanSkip")
             local votedPlayers = skipFolder and skipFolder:FindFirstChild("VotedPlayers")
-            local alreadyVoted = votedPlayers and votedPlayers:FindFirstChild(tostring(LocalPlayer.UserId)) ~= nil
+            local uidStr = tostring(LocalPlayer.UserId)
+            local alreadyVoted = votedPlayers and votedPlayers:FindFirstChild(uidStr) ~= nil
             if canSkip and canSkip:IsA("BoolValue") and canSkip.Value == true and not alreadyVoted then
                 local matchGui = pg and pg:FindFirstChild("Match")
-                local skipBtn = matchGui and matchGui:FindFirstChild("SkipButton", true)
-                if skipBtn and skipBtn:IsA("GuiButton") then
+                local skipBtn = findSkipWaveButton(matchGui)
+                if skipBtn then
                     fireGuiButton(skipBtn)
+                    actionBackoff["skip"] = { fails = 0, nextAt = os.clock() + 2.5 }
                 end
-                actionBackoff["skip"] = { fails = 0, nextAt = os.clock() + 3.0 }
             end
         end
 
-        if (ttd.autoNext or ttd.autoFarm) and not playAgainSent then
+        if ttd.autoReplay or ttd.autoNext or ttd.autoFarm then
             local finishUi = pg and pg:FindFirstChild("FinishUI")
             local matchFinish = finishUi and finishUi:FindFirstChild("MatchFinish")
             local mfFrame = matchFinish and matchFinish:FindFirstChild("MatchFinishFrame")
             if mfFrame and mfFrame:IsA("GuiObject") and mfFrame.Visible == true then
-                playAgainSent = true
-                setTtdStatus("Match finished — voting Play Again…")
                 local endOpts = mfFrame:FindFirstChild("EndOptions")
-                local pa = endOpts and endOpts:FindFirstChild("PlayAgain")
-                local bf = pa and pa:FindFirstChild("ButtonFrame")
-                local paBtn = bf and bf:FindFirstChild("PlayAgainButton")
-                if paBtn and paBtn:IsA("GuiButton") then
-                    fireGuiButton(paBtn)
+                if not endOpts then
+                    return
+                end
+                -- Replay Match (PlayAgainButton) terpisah dari Auto Next (ReturnToLobbyButton)
+                if (ttd.autoReplay or (ttd.autoFarm and not ttd.autoNext)) and not playAgainSent then
+                    local pa = endOpts:FindFirstChild("PlayAgain")
+                    local bf = pa and pa:FindFirstChild("ButtonFrame")
+                    local paBtn = (bf and bf:FindFirstChild("PlayAgainButton")) or (pa and pa:FindFirstChildWhichIsA("GuiButton", true))
+                    if paBtn and paBtn:IsA("GuiButton") then
+                        playAgainSent = true
+                        setTtdStatus("Match finished — voting Replay Match…")
+                        fireGuiButton(paBtn)
+                    end
+                elseif ttd.autoNext and not returnLobbySent then
+                    local rtl = endOpts:FindFirstChild("ReturnToLobby")
+                    local rtlBtn = (rtl and rtl:FindFirstChild("ReturnToLobbyButton")) or (rtl and rtl:FindFirstChildWhichIsA("GuiButton", true))
+                    if rtlBtn and rtlBtn:IsA("GuiButton") then
+                        returnLobbySent = true
+                        setTtdStatus("Match finished — Auto Next (returning to Lobby)…")
+                        fireGuiButton(rtlBtn)
+                    end
                 end
             end
         end
@@ -2041,7 +2120,7 @@ function M.init(ctx)
 
     startNextLoop = function(token)
         STATE.spawn(function()
-            while STATE.alive() and (ttd.autoSkip or ttd.autoNext) and token == nextToken do
+            while STATE.alive() and (ttd.autoSkip or ttd.autoNext or ttd.autoReplay) and token == nextToken do
                 if not ttd.autoFarm then
                     pcall(stepNextOnce)
                 end
@@ -2077,7 +2156,7 @@ function M.init(ctx)
         if ttd.autoFarm then farmToken = farmToken + 1; startFarmLoop(farmToken) end
         if ttd.autoPlace then placeToken = placeToken + 1; startPlaceLoop(placeToken) end
         if ttd.autoUpgrade then upgradeToken = upgradeToken + 1; startUpgradeLoop(upgradeToken) end
-        if ttd.autoSkip or ttd.autoNext then nextToken = nextToken + 1; startNextLoop(nextToken) end
+        if ttd.autoSkip or ttd.autoNext or ttd.autoReplay then nextToken = nextToken + 1; startNextLoop(nextToken) end
         if ttd.autoClaim then claimToken = claimToken + 1; startClaimLoop(claimToken) end
     end)
 
@@ -2090,6 +2169,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.3.0",
+            date = "2026-12-07",
+            items = {
+                "Optimized Auto Place Best Spot: cached Route polyline + WindUI window frame, two-pass scoring with per-24-probe yields to eliminate lag/freeze/stutter",
+                "Fixed Auto Skip Wave: targets MatchInfo.TopText.SkipWave.SkipButton.SkipWave TextButton (previously skipped Frame)",
+                "Separated Auto Next (ReturnToLobbyButton for next match) and Replay Match (PlayAgainButton) into distinct toggles and handlers",
+            },
+        },
         {
             version = "v2.2.2",
             date = "2026-12-07",
@@ -2384,6 +2472,9 @@ function M.init(ctx)
         pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
         cachedTroopsFolder = nil
         cachedFramework = nil
+        cachedPathPoints = nil
+        cachedPathMapKey = nil
+        cachedHubFrame = nil
         activeQueueId = nil
         activeQueueInfo = nil
         lastDiffSentForQueue = nil
