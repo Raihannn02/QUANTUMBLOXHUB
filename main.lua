@@ -100,6 +100,7 @@ cfg.boostFps = cfg.boostFps or false
 -- Generation tokens prevent an old phase worker from overlapping a new one.
 local chargeToken, reelinToken, reelToken = 0, 0, 0
 local autoFishResume
+local stopAutoFishing
 
 -- notifikasi (didefinisikan awal karena bisa dipanggil callback saat load)
 STATE.notify = STATE.notify or function(title, content)
@@ -252,17 +253,21 @@ TabFishing:Toggle({
     Flag = "auto_fishing",
     Callback = function(state)
         cfg.autoFishing = state
-        chargeToken = chargeToken + 1
-        reelinToken = reelinToken + 1
-        reelToken = reelToken + 1
-        if STATE.fish then
-            if not state and STATE.fish.chargeCtrl then
-                pcall(function() STATE.fish.chargeCtrl.held = false end)
-                STATE.fish.chargeCtrl = nil
+        if not state and stopAutoFishing then
+            stopAutoFishing()
+        else
+            chargeToken = chargeToken + 1
+            reelinToken = reelinToken + 1
+            reelToken = reelToken + 1
+            if STATE.fish then
+                if STATE.fish.chargeCtrl then
+                    pcall(function() STATE.fish.chargeCtrl.held = false end)
+                    STATE.fish.chargeCtrl = nil
+                end
+                STATE.fish.chargeTaskActive = false
+                STATE.fish.reelinTaskActive = false
+                STATE.fish.reelTaskActive = false
             end
-            STATE.fish.chargeTaskActive = false
-            STATE.fish.reelinTaskActive = false
-            STATE.fish.reelTaskActive = false
         end
         STATE.notify("Auto Fishing", state and "Enabled" or "Disabled")
         if state then
@@ -1029,6 +1034,54 @@ local function setFishStatus(text)
     end)
 end
 
+local function resetGameFishingUi()
+    if type(filtergc) == "function" then
+        local ok, handlers = pcall(filtergc, "table", { Keys = { "fishState", "fishResult", "fishEnd" } }, false)
+        if ok and type(handlers) == "table" then
+            for i = #handlers, 1, -1 do
+                local client = handlers[i]
+                if type(client) == "table" and type(client.fishState) == "function" then
+                    local reset = pcall(function()
+                        client.fishState({ phase = "done" })
+                    end)
+                    if reset then
+                        local state = getClientRefs().state
+                        if not state or not state.fishingLocked then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local state = getClientRefs().state
+    if state then
+        pcall(function() state.fishingLocked = false end)
+    end
+    return false
+end
+
+stopAutoFishing = function()
+    chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
+    if STATE.fish then
+        if STATE.fish.chargeCtrl then
+            pcall(function() STATE.fish.chargeCtrl.held = false end)
+            STATE.fish.chargeCtrl = nil
+        end
+        STATE.fish.active = false
+        STATE.fish.phase = "done"
+        STATE.fish.phaseChangedAt = os.clock()
+        STATE.fish.payload = nil
+        STATE.fish.chargeTaskActive = false
+        STATE.fish.reelinTaskActive = false
+        STATE.fish.reelTaskActive = false
+        table.clear(STATE.fish.boltQueue or {})
+    end
+    resetGameFishingUi()
+    setFishStatus("Auto Fishing is off. Fishing controls released.")
+end
+
 -- dengarkan Net sebagai pelengkap & event fishing
 local netOk, net = pcall(function()
     return ReplicatedStorage:WaitForChild("Sprout"):WaitForChild("Net"):WaitForChild("Net")
@@ -1521,6 +1574,20 @@ if netOk and net then
             end
         elseif cmd == "fishState" and type(a1) == "table" then
             local phase = a1.phase or "done"
+            if not cfg.autoFishing and phase ~= "done" then
+                chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
+                STATE.fish.active = false
+                STATE.fish.phase = "done"
+                STATE.fish.phaseChangedAt = os.clock()
+                STATE.fish.payload = nil
+                STATE.fish.chargeTaskActive = false
+                STATE.fish.reelinTaskActive = false
+                STATE.fish.reelTaskActive = false
+                table.clear(STATE.fish.boltQueue)
+                resetGameFishingUi()
+                setFishStatus("Auto Fishing is off. Fishing controls released.")
+                return
+            end
             local previousPhase = STATE.fish.phase
             STATE.fish.payload = a1
             STATE.fish.phase = phase
