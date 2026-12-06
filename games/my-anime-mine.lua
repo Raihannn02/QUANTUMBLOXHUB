@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine Module (v1.2.0)
+    QUANTUMBLOXHUB — My Anime Mine Module (v1.3.0)
     Fully isolated module for My Anime Mine (PlaceId: 79389059854988 / GameId: 10740316645).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -10,9 +10,10 @@
       - Separate 1s fast telemetry loop (FPS/Ping/Players) and 3s inventory/index/RecentTrades sync.
       - Fixed Auto Accept Trade using exact server events (MineTradeShowRequest / MineTradeCancelRequest / MineTradeRespond).
       - Dedicated Auto Ready toggle (safe Ready & Confirm handling for both sender and receiver accounts).
-      - Multi-Batch Auto-Continue (> 8 units): automatically chains batches of up to 8 unique units per trade
-        until all eligible units in the selected Zone are completed, waiting for server settle/busy flags between batches.
-      - Structured History tab with batch info, statistics, filters, clipboard export, and server RecentTrades sync.
+      - Multi-Batch Auto-Continue (> 8 units) for Auto Trade Index across official Zones (Z1-Z16 / All Zones).
+      - Auto Trade Item: dynamic inventory scanner (Gems, Enchanted Dice, Summon Scroll, Potions, Pickaxes, etc.)
+        with multi-item queue, custom amount per item (supports shorthand like 10k/max), stock validation,
+        and multi-batch chaining integrated with Auto Accept, Auto Ready, and History.
 ]]
 
 local Players = game:GetService("Players")
@@ -43,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.2.0"
+    local HUB_VERSION = ctx.version or "v1.3.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -52,8 +53,9 @@ function M.init(ctx)
     mam.ping = mam.ping or 0
     mam.players = mam.players or #Players:GetPlayers()
 
-    -- Auto Trade Index configuration (streamlined & safe defaults)
+    -- Auto Trade Index & Auto Trade Item configuration (streamlined & safe defaults)
     mam.autoTradeIndex = false
+    mam.autoTradeItem = false
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -62,6 +64,16 @@ function M.init(ctx)
     mam.selectedZoneLabel = mam.selectedZoneLabel or "All Zones"
     mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
+
+    -- Auto Trade Item queue & selection state
+    mam.itemQueue = mam.itemQueue or {} -- [itemKey] = { key, display, kind, remaining, requested, maxPerTrade }
+    mam.selectedItemKey = mam.selectedItemKey or nil
+    mam.itemAmountInput = mam.itemAmountInput or "1"
+    mam.itemStatusText = "Idle — Add items & amounts, then enable Start Auto Trade Item."
+
+    local function isSenderActive()
+        return mam.autoTradeIndex == true or mam.autoTradeItem == true
+    end
 
     -- Background anti-spam & rate-limit guards
     local DEFAULT_BATCH_SIZE = 8
@@ -75,11 +87,24 @@ function M.init(ctx)
     local pendingUI = {}
     local appliedUI = {}
     local uiTargets = {}
+    local pendingDropdowns = {}
+    local dropdownTargets = {}
+    local pendingNotifies = {}
 
     local function queueUI(key, text)
         if type(text) == "string" then
             pendingUI[key] = text
         end
+    end
+
+    local function queueDropdown(key, values)
+        if type(values) == "table" then
+            pendingDropdowns[key] = values
+        end
+    end
+
+    local function queueNotify(title, content, duration)
+        table.insert(pendingNotifies, { title = title, content = content, duration = duration or 2.5 })
     end
 
     local function flushPendingUI()
@@ -95,6 +120,22 @@ function M.init(ctx)
                     end
                 end
                 pendingUI[key] = nil
+            end
+        end
+        for key, values in pairs(pendingDropdowns) do
+            local dd = dropdownTargets[key]
+            if dd and dd.Refresh then
+                pcall(function()
+                    dd:Refresh(values)
+                end)
+                pendingDropdowns[key] = nil
+            end
+        end
+        if #pendingNotifies > 0 then
+            local batch = pendingNotifies
+            pendingNotifies = {}
+            for _, n in ipairs(batch) do
+                STATE.notify(n.title, n.content, n.duration)
             end
         end
     end
@@ -522,6 +563,128 @@ function M.init(ctx)
     end
 
     -- =========================================================================
+    -- Tradeable Items Collector (Gems, Enchanted Dice, Summon Scroll, Potions, etc.)
+    -- =========================================================================
+    local ITEM_KIND_ORDER = {
+        Gem = 1,
+        EnchantDice = 2,
+        SummonScroll = 3,
+        Potion = 4,
+        Enchant = 5,
+        MysteryBlock = 6,
+        Gear = 7,
+        Pickaxe = 8,
+        BaseSkin = 9,
+    }
+
+    local function formatNumber(n)
+        local num = math.floor(tonumber(n) or 0)
+        local s = tostring(num)
+        local k
+        while true do
+            s, k = s:gsub("^(-?%d+)(%d%d%d)", "%1,%2")
+            if k == 0 then
+                break
+            end
+        end
+        return s
+    end
+
+    local function parseAmountInput(raw, maxStock)
+        local s = tostring(raw or ""):gsub("%s+", ""):gsub(",", ""):lower()
+        if s == "" then
+            return nil, "Please enter an amount."
+        end
+        if s == "max" or s == "all" or s == "full" then
+            return math.max(0, math.floor(tonumber(maxStock) or 0)), nil
+        end
+        local mult = 1
+        local lastChar = s:sub(-1)
+        if lastChar == "k" then
+            mult = 1e3
+            s = s:sub(1, -2)
+        elseif lastChar == "m" then
+            mult = 1e6
+            s = s:sub(1, -2)
+        elseif lastChar == "b" then
+            mult = 1e9
+            s = s:sub(1, -2)
+        end
+        local num = tonumber(s)
+        if not num or num <= 0 then
+            return nil, "Enter a valid positive number (e.g. 10, 5000, 10k, or max)."
+        end
+        return math.floor(num * mult), nil
+    end
+
+    local function collectTradeableItems()
+        local mg = getMineData()
+        local inv = getModule("MineInventory")
+        local cfg = getModule("MineConfig")
+        if not mg or not inv or type(inv.Collect) ~= "function" then
+            return {}, {}
+        end
+
+        local list = {}
+        local byKey = {}
+
+        local function ingestEntries(entries)
+            if type(entries) ~= "table" then
+                return
+            end
+            for _, e in ipairs(entries) do
+                if type(e) == "table" and e.Kind ~= "Character" and type(e.Key) == "string" and not byKey[e.Key] then
+                    local stack = cfg and type(cfg.TradeStack) == "function" and select(2, pcall(cfg.TradeStack, e.Key)) or nil
+                    if stack ~= nil and stack ~= false then
+                        local tradeable
+                        if e.Kind == "Pickaxe" or e.Kind == "BaseSkin" then
+                            tradeable = tonumber(e.Spare) or 0
+                        else
+                            tradeable = math.max(0, (tonumber(e.Count) or 0) - (tonumber(e.Untradeable) or 0))
+                        end
+                        if tradeable > 0 then
+                            local maxPer = (cfg and type(cfg.TradeMaxCountFor) == "function" and select(2, pcall(cfg.TradeMaxCountFor, stack)))
+                                or (cfg and tonumber(cfg.TradeMaxCount))
+                                or 999
+                            maxPer = math.max(1, math.floor(tonumber(maxPer) or 999))
+                            local item = {
+                                key = e.Key,
+                                display = tostring(e.Display or e.Name or e.Key),
+                                kind = tostring(e.Kind or "Item"),
+                                kindOrder = ITEM_KIND_ORDER[tostring(e.Kind or "")] or 10,
+                                stock = math.floor(tradeable),
+                                maxPerTrade = maxPer,
+                            }
+                            byKey[e.Key] = item
+                            table.insert(list, item)
+                        end
+                    end
+                end
+            end
+        end
+
+        local okAll, entriesAll = pcall(inv.Collect, mg, "All")
+        if okAll then
+            ingestEntries(entriesAll)
+        end
+        if type(inv.TradeSkinEntries) == "function" then
+            local okSkin, entriesSkin = pcall(inv.TradeSkinEntries, mg)
+            if okSkin then
+                ingestEntries(entriesSkin)
+            end
+        end
+
+        table.sort(list, function(a, b)
+            if a.kindOrder ~= b.kindOrder then
+                return a.kindOrder < b.kindOrder
+            end
+            return a.display < b.display
+        end)
+
+        return list, byKey
+    end
+
+    -- =========================================================================
     -- History System (Structured Session Log + Server RecentTrades Sync)
     -- =========================================================================
     local MAX_HISTORY_ENTRIES = 100
@@ -538,7 +701,7 @@ function M.init(ctx)
             if i <= 5 then
                 local label = tostring(u.display or u.name or u.key or "Unit")
                 if (tonumber(u.count) or 1) > 1 then
-                    label = label .. " x" .. tostring(u.count)
+                    label = label .. " x" .. formatNumber(u.count)
                 end
                 table.insert(names, label)
             end
@@ -743,7 +906,7 @@ function M.init(ctx)
         local ok = sendGameEvent("MineTradeRespond", true, req.requestId)
         if ok then
             hideTradeRequestFrame()
-            if not mam.autoTradeIndex and setTradeStatus then
+            if not isSenderActive() and setTradeStatus then
                 setTradeStatus(string.format("Accepted trade request from %s.", tostring(req.senderName or "Player")))
             end
         end
@@ -792,7 +955,7 @@ function M.init(ctx)
         end
 
         -- Save lightweight snapshot for passive receiver history logging
-        if not mam.autoTradeIndex then
+        if not isSenderActive() then
             local gotUnits = {}
             if type(session.Get) == "table" then
                 for k, cnt in pairs(session.Get) do
@@ -823,7 +986,7 @@ function M.init(ctx)
         end
 
         -- If passive receiver mode completed a trade, record it in History
-        if not mam.autoTradeIndex and lastSessionSnapshot and lastSessionSnapshot.sessionId == sessionId then
+        if not isSenderActive() and lastSessionSnapshot and lastSessionSnapshot.sessionId == sessionId then
             local snap = lastSessionSnapshot
             lastSessionSnapshot = nil
             if wasSaving and #snap.gotUnits > 0 then
@@ -923,12 +1086,12 @@ function M.init(ctx)
             if now < (sessionReadyAfterAt + 0.2) then
                 return
             end
-            -- If Auto Trade Index is active, ensure server acknowledged our last added item
-            if mam.autoTradeIndex and (tonumber(s.LastEditId) or 0) < lastBatchSentEditId then
+            -- If a sender mode is active, ensure server acknowledged our last added item
+            if isSenderActive() and (tonumber(s.LastEditId) or 0) < lastBatchSentEditId then
                 return
             end
             -- In passive/receiver mode, wait until partner is Ready or at least 1 stack is offered
-            if not mam.autoTradeIndex then
+            if not isSenderActive() then
                 local hasOffers = (countOfferStacks(s.Get) > 0) or (countOfferStacks(s.Give) > 0)
                 if not s.ThemReady and not hasOffers then
                     return
@@ -943,7 +1106,7 @@ function M.init(ctx)
                 lastReadySentKey = revKey
                 lastReadyActionAt = now
                 sendGameEvent("MineTradeReady", true, s.SessionId, s.Revision)
-                if not mam.autoTradeIndex and setTradeStatus then
+                if not isSenderActive() and setTradeStatus then
                     setTradeStatus("Auto Ready — Ready sent, waiting for Confirm stage...")
                 end
             end
@@ -958,7 +1121,7 @@ function M.init(ctx)
                 lastConfirmSentKey = revKey
                 lastReadyActionAt = now
                 sendGameEvent("MineTradeConfirm", s.SessionId, s.Revision)
-                if not mam.autoTradeIndex and setTradeStatus then
+                if not isSenderActive() and setTradeStatus then
                     setTradeStatus("Auto Ready — Trade confirmed, waiting for partner...")
                 end
             end
@@ -1038,11 +1201,11 @@ function M.init(ctx)
         end
     end
 
-    local function waitForSettleBetweenBatches(targetPlayer, token, maxWaitSec)
+    local function waitForSettleBetweenBatches(targetPlayer, isActiveFn, maxWaitSec)
         local cfg = getModule("MineConfig")
         local attrBusy = (cfg and cfg.TradeBusyAttribute) or "MineTradeBusy"
         local deadline = os.clock() + (maxWaitSec or 10)
-        while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
+        while STATE.alive() and isActiveFn() do
             if not targetPlayer or not targetPlayer.Parent then
                 return false
             end
@@ -1298,7 +1461,9 @@ function M.init(ctx)
                                 "Batch %d done (%d units left in %s) — Preparing next batch...",
                                 completedBatches, #remaining, tostring(activeZoneLabel)
                             ))
-                            waitForSettleBetweenBatches(targetPlayer, token, 10)
+                            waitForSettleBetweenBatches(targetPlayer, function()
+                                return mam.autoTradeIndex and autoTradeRunToken == token
+                            end, 10)
                             task.wait(DEFAULT_TRADE_DELAY)
                         end
                     elseif outcome == "stopped" then
@@ -1318,6 +1483,380 @@ function M.init(ctx)
                         end
                         local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
                         setTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
+                        task.wait(backoff)
+                    end
+                end
+            end
+        end)
+    end
+
+    -- =========================================================================
+    -- Auto Trade Item Engine (Multi-Item, Custom Amounts, Multi-Batch Chaining)
+    -- =========================================================================
+    local autoTradeItemRunToken = 0
+    local autoTradeItemToggle = nil
+    local itemStatusQueuePara = nil
+
+    local function getOrderedItemQueue()
+        local list = {}
+        for _, q in pairs(mam.itemQueue) do
+            if type(q) == "table" and (tonumber(q.remaining) or 0) > 0 then
+                table.insert(list, q)
+            end
+        end
+        table.sort(list, function(a, b)
+            local oa = ITEM_KIND_ORDER[tostring(a.kind or "")] or 10
+            local ob = ITEM_KIND_ORDER[tostring(b.kind or "")] or 10
+            if oa ~= ob then
+                return oa < ob
+            end
+            return tostring(a.display or a.key) < tostring(b.display or b.key)
+        end)
+        return list
+    end
+
+    local function updateItemQueueCard()
+        local _, liveByKey = collectTradeableItems()
+        local ordered = getOrderedItemQueue()
+        local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
+
+        -- Estimate batches needed (accounting for both 8-stack limit and per-item maxPerTrade)
+        local estBatches = 0
+        if #ordered > 0 then
+            local maxItemBatches = 1
+            for _, q in ipairs(ordered) do
+                local live = liveByKey[q.key]
+                local liveStock = live and live.stock or 0
+                local maxPer = (live and live.maxPerTrade) or q.maxPerTrade or 999
+                local effRem = math.min(q.remaining, liveStock)
+                if effRem > 0 then
+                    maxItemBatches = math.max(maxItemBatches, math.ceil(effRem / maxPer))
+                end
+            end
+            estBatches = math.max(maxItemBatches, math.ceil(#ordered / maxStacks))
+        end
+
+        local targetLine = mam.targetUserId and tostring(mam.targetLabel) or "Not selected (select in Auto Trade Index)"
+        local lines = {}
+        for i, q in ipairs(ordered) do
+            if i <= 8 then
+                local live = liveByKey[q.key]
+                local stockVal = live and live.stock or 0
+                local warnStr = stockVal < q.remaining and " (low stock)" or ""
+                table.insert(lines, string.format(
+                    "• %s: %s / %s stock%s",
+                    tostring(q.display or q.key),
+                    formatNumber(q.remaining),
+                    formatNumber(stockVal),
+                    warnStr
+                ))
+            end
+        end
+        if #ordered > 8 then
+            table.insert(lines, string.format("• ... +%d more items", #ordered - 8))
+        end
+
+        local queueBody = #lines > 0 and table.concat(lines, "\n") or "• Queue is empty — select an item, enter amount, and click Add / Update."
+
+        queueUI("itemStatusQueue", string.format(
+            "Status: %s\nTarget: %s\nQueued Items: %d (%d batch%s)\n%s",
+            tostring(mam.itemStatusText),
+            targetLine,
+            #ordered,
+            estBatches,
+            estBatches == 1 and "" or "es",
+            queueBody
+        ))
+    end
+
+    local function setItemTradeStatus(msg)
+        mam.itemStatusText = tostring(msg or "Idle")
+        updateItemQueueCard()
+    end
+
+    local function stopAutoTradeItem(reason)
+        autoTradeItemRunToken = autoTradeItemRunToken + 1
+        mam.autoTradeItem = false
+        isAddingBatchItems = false
+        if reason then
+            setItemTradeStatus("Stopped — " .. tostring(reason))
+        end
+    end
+
+    local function buildNextItemBatch()
+        local _, liveByKey = collectTradeableItems()
+        local ordered = getOrderedItemQueue()
+        local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
+        local batch = {}
+
+        for _, q in ipairs(ordered) do
+            if #batch >= maxStacks then
+                break
+            end
+            local live = liveByKey[q.key]
+            local liveStock = live and live.stock or 0
+            local maxPer = (live and live.maxPerTrade) or q.maxPerTrade or 999
+            local sendAmt = math.min(math.floor(q.remaining), liveStock, maxPer)
+            if sendAmt > 0 then
+                table.insert(batch, {
+                    key = q.key,
+                    name = q.display,
+                    display = q.display,
+                    kind = q.kind,
+                    count = sendAmt,
+                })
+            end
+        end
+
+        return batch
+    end
+
+    local function executeOneItemBatch(targetPlayer, batch, batchNum, token)
+        local targetInfo = {
+            userId = targetPlayer.UserId,
+            name = targetPlayer.Name,
+            displayName = targetPlayer.DisplayName,
+        }
+        local batchLabel = string.format("Item Batch #%d", batchNum)
+
+        local function isStillValid()
+            return STATE.alive() and mam.autoTradeItem and autoTradeItemRunToken == token and targetPlayer.Parent ~= nil
+        end
+
+        -- 1. Send MineTradeRequest if not already in a trade session with target
+        if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
+            local okPlayer, playerReason = getPlayerTradeStatus(targetPlayer)
+            if not okPlayer then
+                setItemTradeStatus(string.format("[%s] Waiting for target: %s", batchLabel, tostring(playerReason)))
+                return "wait", playerReason
+            end
+
+            setItemTradeStatus(string.format("[%s] Sending trade request to %s (%d item stacks)...", batchLabel, formatPlayerTag(targetPlayer), #batch))
+            local sentOk, sendErr = sendGameEvent("MineTradeRequest", targetPlayer.UserId)
+            if not sentOk then
+                recordTradeHistory(targetInfo, "Item Trade", batch, "Failed", tostring(sendErr), batchLabel)
+                return "failed", tostring(sendErr)
+            end
+
+            local deadline = os.clock() + DEFAULT_REQUEST_TIMEOUT
+            while isStillValid() and os.clock() < deadline do
+                if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
+                    break
+                end
+                task.wait(0.25)
+            end
+
+            if not isStillValid() then
+                return "stopped", "Stopped by user / target left"
+            end
+
+            if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
+                recordTradeHistory(targetInfo, "Item Trade", batch, "Timeout", "Target did not respond (" .. DEFAULT_REQUEST_TIMEOUT .. "s)", batchLabel)
+                setItemTradeStatus(string.format("[%s] Timeout — target did not accept the request.", batchLabel))
+                return "timeout", "Request timeout"
+            end
+        end
+
+        local activeSessionId = currentSession.SessionId
+        sessionReachedSaving = false
+        lastClosedReason = nil
+        lastReadySentKey = nil
+        lastConfirmSentKey = nil
+
+        -- 2. Negotiate stage: add each item with its exact requested amount
+        isAddingBatchItems = true
+        setItemTradeStatus(string.format("[%s] Adding %d item stacks to trade window...", batchLabel, #batch))
+        local lastSentEditId = editSeq
+
+        for idx, item in ipairs(batch) do
+            if not isStillValid() or not currentSession or currentSession.SessionId ~= activeSessionId then
+                isAddingBatchItems = false
+                recordTradeHistory(targetInfo, "Item Trade", batch, "Cancelled", "Session closed while adding items", batchLabel)
+                return "cancelled", "Session closed"
+            end
+            if currentSession.Stage ~= "negotiate" then
+                break
+            end
+            editSeq = editSeq + 1
+            lastSentEditId = editSeq
+            lastBatchSentEditId = editSeq
+            sendGameEvent("MineTradeSetItem", item.key, item.count, activeSessionId, editSeq)
+            setItemTradeStatus(string.format("[%s] Adding %d/%d: %s x%s", batchLabel, idx, #batch, item.display, formatNumber(item.count)))
+            task.wait(0.22)
+        end
+
+        -- Wait for server LastEditId acknowledgment & ReadyAfter timer
+        local ackDeadline = os.clock() + 10
+        while isStillValid() and currentSession and currentSession.SessionId == activeSessionId and currentSession.Stage == "negotiate" do
+            local acked = (tonumber(currentSession.LastEditId) or 0) >= lastSentEditId
+            local reviewDone = os.clock() >= (sessionReadyAfterAt + 0.15)
+            if acked and reviewDone then
+                break
+            end
+            if os.clock() > ackDeadline then
+                break
+            end
+            task.wait(0.15)
+        end
+
+        isAddingBatchItems = false
+
+        if not isStillValid() then
+            return "stopped", "Stopped by user"
+        end
+        if not currentSession or currentSession.SessionId ~= activeSessionId then
+            recordTradeHistory(targetInfo, "Item Trade", batch, "Cancelled", "Cancelled before Ready", batchLabel)
+            return "cancelled", "Cancelled before Ready"
+        end
+
+        -- 3. Ready & Confirm stages (respects Auto Ready toggle)
+        local sessionDeadline = os.clock() + 90
+        while isStillValid() and currentSession and currentSession.SessionId == activeSessionId do
+            local stage = currentSession.Stage
+            if stage == "negotiate" then
+                if mam.autoReady then
+                    tryAutoReadyStep()
+                    setItemTradeStatus(string.format("[%s] Negotiate — Ready sent, waiting for partner...", batchLabel))
+                else
+                    setItemTradeStatus(string.format("[%s] Items loaded — Click Ready (or enable Auto Ready)...", batchLabel))
+                end
+            elseif stage == "confirm" then
+                if mam.autoReady then
+                    tryAutoReadyStep()
+                    setItemTradeStatus(currentSession.MeConfirmed
+                        and string.format("[%s] Confirmed — waiting for partner...", batchLabel)
+                        or string.format("[%s] Confirm — waiting for review timer...", batchLabel))
+                else
+                    setItemTradeStatus(string.format("[%s] Confirm stage — Click Confirm (or enable Auto Ready)...", batchLabel))
+                end
+            elseif stage == "countdown" then
+                sessionReachedSaving = true
+                setItemTradeStatus(string.format("[%s] Countdown — finalizing item trade...", batchLabel))
+            elseif stage == "saving" then
+                sessionReachedSaving = true
+                setItemTradeStatus(string.format("[%s] Saving — server is saving the trade...", batchLabel))
+            end
+
+            if os.clock() > sessionDeadline then
+                sendGameEvent("MineTradeCancel", activeSessionId)
+                recordTradeHistory(targetInfo, "Item Trade", batch, "Timeout", "Partner took too long in trade window", batchLabel)
+                return "timeout", "Trade session timeout"
+            end
+            task.wait(0.25)
+        end
+
+        -- 4. Evaluate session outcome & deduct remaining amounts on success
+        task.wait(0.5)
+        local succeeded = sessionReachedSaving
+        if not succeeded and type(lastClosedReason) == "string" then
+            local low = string.lower(lastClosedReason)
+            if low:find("complete", 1, true) or low:find("success", 1, true) or low:find("done", 1, true) then
+                succeeded = true
+            end
+        end
+
+        if succeeded then
+            for _, item in ipairs(batch) do
+                local q = mam.itemQueue[item.key]
+                if q then
+                    q.remaining = math.max(0, (tonumber(q.remaining) or 0) - item.count)
+                    if q.remaining <= 0 then
+                        mam.itemQueue[item.key] = nil
+                    end
+                end
+            end
+            recordTradeHistory(targetInfo, "Item Trade", batch, "Success", "", batchLabel)
+            setItemTradeStatus(string.format("[%s] Sent %d item stacks to %s!", batchLabel, #batch, formatPlayerTag(targetPlayer)))
+            return "success", nil
+        else
+            local reasonText = (type(lastClosedReason) == "string" and lastClosedReason ~= "") and lastClosedReason or "Cancelled"
+            recordTradeHistory(targetInfo, "Item Trade", batch, "Cancelled", reasonText, batchLabel)
+            setItemTradeStatus(string.format("[%s] Trade cancelled: %s", batchLabel, reasonText))
+            return "cancelled", reasonText
+        end
+    end
+
+    local function startAutoTradeItemLoop()
+        autoTradeItemRunToken = autoTradeItemRunToken + 1
+        local token = autoTradeItemRunToken
+
+        STATE.spawn(function()
+            local consecutiveFails = 0
+            local completedBatches = 0
+
+            while STATE.alive() and mam.autoTradeItem and autoTradeItemRunToken == token do
+                local ready, readyErr = isTradingReady()
+                if not ready then
+                    setItemTradeStatus("Paused — " .. tostring(readyErr))
+                    task.wait(2.0)
+                elseif not mam.targetUserId then
+                    setItemTradeStatus("Waiting — Select a Target Player first.")
+                    task.wait(1.5)
+                else
+                    local targetPlayer = findPlayerByUserId(mam.targetUserId)
+                    if not targetPlayer then
+                        setItemTradeStatus("Target left the server. Auto Trade Item stopped.")
+                        STATE.notify("Auto Trade Item", "Target player left the server.", 3)
+                        stopAutoTradeItem("Target left server")
+                        if autoTradeItemToggle and autoTradeItemToggle.Set then
+                            pcall(function() autoTradeItemToggle:Set(false) end)
+                        end
+                        break
+                    end
+
+                    local batch = buildNextItemBatch()
+                    updateItemQueueCard()
+
+                    if #batch == 0 then
+                        local orderedLeft = getOrderedItemQueue()
+                        local doneMsg
+                        if #orderedLeft == 0 then
+                            doneMsg = completedBatches > 0
+                                and string.format("Completed! All queued items sent across %d batch%s.", completedBatches, completedBatches == 1 and "" or "es")
+                                or "Completed! Item queue is empty."
+                        else
+                            doneMsg = "Stopped — Remaining queued items have 0 available stock in inventory."
+                        end
+                        setItemTradeStatus(doneMsg)
+                        STATE.notify("Auto Trade Item", doneMsg, 4)
+                        stopAutoTradeItem("Item queue finished")
+                        if autoTradeItemToggle and autoTradeItemToggle.Set then
+                            pcall(function() autoTradeItemToggle:Set(false) end)
+                        end
+                        break
+                    end
+
+                    local outcome = executeOneItemBatch(targetPlayer, batch, completedBatches + 1, token)
+                    updateItemQueueCard()
+
+                    if outcome == "success" then
+                        consecutiveFails = 0
+                        completedBatches = completedBatches + 1
+                        local nextBatch = buildNextItemBatch()
+                        if #nextBatch > 0 and STATE.alive() and mam.autoTradeItem and autoTradeItemRunToken == token then
+                            setItemTradeStatus(string.format("Item Batch #%d done — Preparing next batch...", completedBatches))
+                            waitForSettleBetweenBatches(targetPlayer, function()
+                                return mam.autoTradeItem and autoTradeItemRunToken == token
+                            end, 10)
+                            task.wait(DEFAULT_TRADE_DELAY)
+                        end
+                    elseif outcome == "stopped" then
+                        break
+                    elseif outcome == "wait" then
+                        task.wait(2.0)
+                    else
+                        consecutiveFails = consecutiveFails + 1
+                        if consecutiveFails >= MAX_CONSECUTIVE_FAILS then
+                            local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
+                            STATE.notify("Auto Trade Item", stopMsg, 4)
+                            stopAutoTradeItem(stopMsg)
+                            if autoTradeItemToggle and autoTradeItemToggle.Set then
+                                pcall(function() autoTradeItemToggle:Set(false) end)
+                            end
+                            break
+                        end
+                        local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
+                        setItemTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
                         task.wait(backoff)
                     end
                 end
@@ -1391,11 +1930,13 @@ function M.init(ctx)
                 syncSentFromRecentTrades()
                 mam.statusText = "Target ready: " .. selected
                 updateStatusQueueCard()
+                updateItemQueueCard()
                 updateHistoryUI()
             else
                 mam.targetUserId = nil
                 mam.targetLabel = "Not selected"
                 updateStatusQueueCard()
+                updateItemQueueCard()
             end
         end,
     })
@@ -1441,6 +1982,12 @@ function M.init(ctx)
                         pcall(function() autoTradeToggle:Set(false) end)
                     end
                     return
+                end
+                if mam.autoTradeItem then
+                    stopAutoTradeItem("Switched to Auto Trade Index")
+                    if autoTradeItemToggle and autoTradeItemToggle.Set then
+                        pcall(function() autoTradeItemToggle:Set(false) end)
+                    end
                 end
                 setTradeStatus("Starting Auto Trade Index (" .. tostring(mam.selectedZoneLabel) .. ")...")
                 startAutoTradeLoop()
@@ -1540,7 +2087,192 @@ function M.init(ctx)
         end,
     })
 
-    -- TAB 3: HISTORY
+    -- TAB 3: AUTO TRADE ITEM (Dynamic Inventory Multi-Item & Custom Amounts)
+    local TabTradeItem = Window:Tab({ Title = "Auto Trade Item", Icon = "package" })
+    TabTradeItem:Section({ Title = "Select Items & Amounts", Icon = "boxes" })
+
+    local itemOptionMap = {}
+    local function buildItemDropdownValues()
+        itemOptionMap = {}
+        local items = collectTradeableItems()
+        local values = {}
+        for _, item in ipairs(items) do
+            local label = string.format("%s (Stock: %s)", item.display, formatNumber(item.stock))
+            itemOptionMap[label] = item.key
+            table.insert(values, label)
+        end
+        if #values == 0 then
+            table.insert(values, "No tradeable items in inventory")
+        end
+        return values
+    end
+
+    local itemDropdown = TabTradeItem:Dropdown({
+        Title = "Select Item",
+        Desc = "Choose any tradeable item currently in your inventory (Gems, Enchanted Dice, Summon Scroll, Potions, etc.).",
+        Values = { "Loading inventory items..." },
+        Value = nil,
+        Callback = function(selected)
+            local key = itemOptionMap[selected]
+            mam.selectedItemKey = key
+            task.spawn(updateItemQueueCard)
+        end,
+    })
+    dropdownTargets.itemDropdown = itemDropdown
+
+    TabTradeItem:Input({
+        Title = "Amount to Send",
+        Desc = "Enter amount for the selected item (supports numbers like 10, 5000, 10k, or 'max' for full stock).",
+        Value = mam.itemAmountInput,
+        Placeholder = "e.g. 10, 5000, 10k, or max",
+        Callback = function(val)
+            mam.itemAmountInput = tostring(val or "")
+        end,
+    })
+
+    TabTradeItem:Button({
+        Title = "Add / Update Item in Queue",
+        Desc = "Add the selected item & amount to the multi-item trade queue (clamped to current stock).",
+        Icon = "plus-circle",
+        Callback = function()
+            local key = mam.selectedItemKey
+            if not key then
+                queueNotify("Auto Trade Item", "Please select an item from the dropdown first.", 3)
+                return
+            end
+            task.spawn(function()
+                local _, liveByKey = collectTradeableItems()
+                local liveItem = liveByKey[key]
+                if not liveItem or liveItem.stock <= 0 then
+                    queueNotify("Auto Trade Item", "Selected item is no longer available in your inventory.", 3)
+                    return
+                end
+                local parsedAmt, parseErr = parseAmountInput(mam.itemAmountInput, liveItem.stock)
+                if not parsedAmt or parsedAmt <= 0 then
+                    queueNotify("Auto Trade Item", tostring(parseErr or "Invalid amount."), 3)
+                    return
+                end
+                local clamped = false
+                if parsedAmt > liveItem.stock then
+                    parsedAmt = liveItem.stock
+                    clamped = true
+                end
+                mam.itemQueue[key] = {
+                    key = liveItem.key,
+                    display = liveItem.display,
+                    kind = liveItem.kind,
+                    requested = parsedAmt,
+                    remaining = parsedAmt,
+                    maxPerTrade = liveItem.maxPerTrade,
+                }
+                setItemTradeStatus(string.format("Queued %s x%s.", liveItem.display, formatNumber(parsedAmt)))
+                queueNotify(
+                    "Auto Trade Item",
+                    clamped
+                        and string.format("Clamped to available stock: %s x%s.", liveItem.display, formatNumber(parsedAmt))
+                        or string.format("Added %s x%s to queue.", liveItem.display, formatNumber(parsedAmt)),
+                    2.5
+                )
+            end)
+        end,
+    })
+
+    TabTradeItem:Button({
+        Title = "Remove Selected Item",
+        Desc = "Remove the currently selected item from the trade queue.",
+        Icon = "minus-circle",
+        Callback = function()
+            local key = mam.selectedItemKey
+            if key and mam.itemQueue[key] then
+                local name = mam.itemQueue[key].display or key
+                mam.itemQueue[key] = nil
+                task.spawn(function()
+                    setItemTradeStatus("Removed " .. tostring(name) .. " from queue.")
+                end)
+                queueNotify("Auto Trade Item", "Removed " .. tostring(name) .. " from queue.", 2)
+            else
+                queueNotify("Auto Trade Item", "Selected item is not in the queue.", 2)
+            end
+        end,
+    })
+
+    TabTradeItem:Button({
+        Title = "Clear Item Queue",
+        Desc = "Remove all items from the trade queue.",
+        Icon = "trash-2",
+        Callback = function()
+            table.clear(mam.itemQueue)
+            task.spawn(function()
+                setItemTradeStatus("Item queue cleared.")
+            end)
+            queueNotify("Auto Trade Item", "Item queue cleared.", 2)
+        end,
+    })
+
+    TabTradeItem:Section({ Title = "Execution & Live Queue", Icon = "send" })
+
+    autoTradeItemToggle = TabTradeItem:Toggle({
+        Title = "Start Auto Trade Item",
+        Desc = "Send all queued items & amounts to the selected Target Player (auto-continues multi-batch if needed).",
+        Value = false,
+        Callback = function(enabled)
+            mam.autoTradeItem = enabled == true
+            if mam.autoTradeItem then
+                if not mam.targetUserId then
+                    mam.autoTradeItem = false
+                    STATE.notify("Auto Trade Item", "Please select a Target Player in Auto Trade Index first!", 3)
+                    setItemTradeStatus("Cannot start — no Target Player selected.")
+                    if autoTradeItemToggle and autoTradeItemToggle.Set then
+                        pcall(function() autoTradeItemToggle:Set(false) end)
+                    end
+                    return
+                end
+                local batch = buildNextItemBatch()
+                if #batch == 0 then
+                    mam.autoTradeItem = false
+                    STATE.notify("Auto Trade Item", "Add at least one available item to the queue first!", 3)
+                    setItemTradeStatus("Cannot start — item queue is empty or out of stock.")
+                    if autoTradeItemToggle and autoTradeItemToggle.Set then
+                        pcall(function() autoTradeItemToggle:Set(false) end)
+                    end
+                    return
+                end
+                if mam.autoTradeIndex then
+                    stopAutoTrade("Switched to Auto Trade Item")
+                    if autoTradeToggle and autoTradeToggle.Set then
+                        pcall(function() autoTradeToggle:Set(false) end)
+                    end
+                end
+                setItemTradeStatus("Starting Auto Trade Item to " .. tostring(mam.targetLabel) .. "...")
+                startAutoTradeItemLoop()
+            else
+                stopAutoTradeItem("Disabled by user")
+            end
+        end,
+    })
+
+    itemStatusQueuePara = TabTradeItem:Paragraph({
+        Title = "Item Queue & Live Status",
+        Desc = "Preparing inventory items...",
+        Image = "list-checks",
+        ImageSize = 18,
+    })
+    uiTargets.itemStatusQueue = itemStatusQueuePara
+
+    TabTradeItem:Button({
+        Title = "Refresh Inventory Items",
+        Desc = "Rescan your inventory for updated item stocks.",
+        Icon = "refresh-cw",
+        Callback = function()
+            task.spawn(function()
+                queueDropdown("itemDropdown", buildItemDropdownValues())
+                updateItemQueueCard()
+                queueNotify("Auto Trade Item", "Inventory item list refreshed.", 2)
+            end)
+        end,
+    })
+
+    -- TAB 4: HISTORY
     local TabHistory = Window:Tab({ Title = "History", Icon = "history" })
     TabHistory:Section({ Title = "Summary & Filter", Icon = "bar-chart-2" })
 
@@ -1640,6 +2372,16 @@ function M.init(ctx)
     local TabChangelogs = Window:Tab({ Title = "Changelogs", Icon = "file-clock" })
     TabChangelogs:Section({ Title = "Release Notes", Icon = "sparkles" })
     TabChangelogs:Paragraph({
+        Title = "v1.3.0 — Auto Trade Item (Multi-Item & Custom Amounts)",
+        Desc = table.concat({
+            "• Added Auto Trade Item tab with dynamic inventory detection (Gems, Enchanted Dice, Summon Scroll, Potions, Pickaxes, etc.).",
+            "• Supports multi-item queuing with per-item custom amounts (including shorthand like 10k or 'max') and live stock clamping.",
+            "• Integrated with Auto Accept Trade, Auto Ready, multi-batch chaining, mutual-exclusion safety with Auto Trade Index, and History logging.",
+        }, "\n"),
+        Image = "package",
+        ImageSize = 18,
+    })
+    TabChangelogs:Paragraph({
         Title = "v1.2.0 — Auto Accept Fix, Auto Ready & Multi-Batch Chaining",
         Desc = table.concat({
             "• Fixed Auto Accept Trade using exact server events (MineTradeShowRequest / MineTradeCancelRequest / MineTradeRespond) with anti-spam & settle guards.",
@@ -1696,10 +2438,18 @@ function M.init(ctx)
     end)
 
     STATE.connect(Players.PlayerRemoving, function(leaving)
-        if leaving and mam.targetUserId == leaving.UserId and mam.autoTradeIndex then
-            stopAutoTrade("Target left the server")
-            if autoTradeToggle and autoTradeToggle.Set then
-                pcall(function() autoTradeToggle:Set(false) end)
+        if leaving and mam.targetUserId == leaving.UserId then
+            if mam.autoTradeIndex then
+                stopAutoTrade("Target left the server")
+                if autoTradeToggle and autoTradeToggle.Set then
+                    pcall(function() autoTradeToggle:Set(false) end)
+                end
+            end
+            if mam.autoTradeItem then
+                stopAutoTradeItem("Target left the server")
+                if autoTradeItemToggle and autoTradeItemToggle.Set then
+                    pcall(function() autoTradeItemToggle:Set(false) end)
+                end
             end
         end
         task.delay(0.25, function()
@@ -1737,8 +2487,18 @@ function M.init(ctx)
         end)
 
         pcall(function()
-            local modeStr = mam.autoTradeIndex and "RUNNING" or "IDLE"
-            setCardDesc("tradeState", string.format("[%s] %s", modeStr, tostring(mam.statusText)))
+            local modeStr, activeStatus
+            if mam.autoTradeItem then
+                modeStr = "ITEM TRADE"
+                activeStatus = mam.itemStatusText
+            elseif mam.autoTradeIndex then
+                modeStr = "INDEX TRADE"
+                activeStatus = mam.statusText
+            else
+                modeStr = "IDLE"
+                activeStatus = mam.statusText
+            end
+            setCardDesc("tradeState", string.format("[%s] %s", modeStr, tostring(activeStatus)))
         end)
 
         pcall(function()
@@ -1778,6 +2538,7 @@ function M.init(ctx)
             ))
         end)
         pcall(updateStatusQueueCard)
+        pcall(updateItemQueueCard)
         pcall(updateHistoryUI)
     end
 
@@ -1803,6 +2564,9 @@ function M.init(ctx)
     -- Loop 2 (Game Data Thread): Inventory, Index, RecentTrades & pending Auto Accept check (3s)
     STATE.spawn(function()
         syncSentFromRecentTrades()
+        pcall(function()
+            queueDropdown("itemDropdown", buildItemDropdownValues())
+        end)
         while STATE.alive() do
             updateInventoryAndHistory()
             if mam.autoAcceptTrade and pendingRequest then
@@ -1814,6 +2578,7 @@ function M.init(ctx)
 
     STATE.onCleanup(function()
         stopAutoTrade("Module cleanup")
+        stopAutoTradeItem("Module cleanup")
         stopAutoReadyLoop()
         currentSession = nil
         pendingRequest = nil
