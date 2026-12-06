@@ -149,7 +149,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.6"
+local HUB_VERSION = "v1.6.7"
 local QBX_DEBUG = true
 local QBX_TEST_NO_SEND = false
 
@@ -780,6 +780,13 @@ local TabChangelog = Window:Tab({
 
 local CHANGELOGS = {
     {
+        version = "v1.6.7",
+        date = "2026-12-06",
+        items = {
+            "Fix 'The fish got away!' after Perfect Catch: added velocity deadband & toggle cooldown so FishReel.decode() never rejects rapid toggle spam",
+        },
+    },
+    {
         version = "v1.6.6",
         date = "2026-12-06",
         items = {
@@ -1361,6 +1368,8 @@ local function runAutoReel(payload, token)
             dbg("REEL: panelCtrl + simState found, entering holding loop")
             local startAt = os.clock()
             local lastN, lastNAt = simState.n, os.clock()
+            local holdingNow = false
+            local lastFlipAt = 0
             local tick = 0
             while true do
                 if panelCtrl.sent or not STATE.alive() or not cfg.autoFishing or not isCurrentReel() then
@@ -1375,9 +1384,8 @@ local function runAutoReel(payload, token)
                     break
                 end
 
-                -- Kontrol berbasis kecepatan: bar punya inersia (push 2.4 / pull ~2.1),
-                -- jadi hold ditentukan dari kecepatan bar vs kecepatan yang dibutuhkan
-                -- untuk menempatkan tengah zona di posisi ikan.
+                -- Kontrol berbasis kecepatan + histeresis:
+                -- Server membatasi jumlah toggle di FishReel.decode(); jangan flip tiap frame.
                 local width = simState.width
                 local center = simState.x + width * 0.5
                 local fishPos = simState.fish
@@ -1387,12 +1395,19 @@ local function runAutoReel(payload, token)
                 end
                 local err = fishPos - center
                 local desiredV = math.clamp(err * 9, -1.6, 1.6)
-                local holdingNow = (simState.v or 0) < desiredV
-                -- di tepi track jangan melawan dinding
+                local v = simState.v or 0
+                local now = os.clock()
+
                 if simState.x <= 0.001 and err < 0 then
                     holdingNow = false
                 elseif simState.x >= 1 - width - 0.001 and err > 0 then
                     holdingNow = true
+                elseif now - lastFlipAt >= 0.12 then
+                    if not holdingNow and v < desiredV - 0.12 then
+                        holdingNow, lastFlipAt = true, now
+                    elseif holdingNow and v > desiredV + 0.12 then
+                        holdingNow, lastFlipAt = false, now
+                    end
                 end
                 panelCtrl.holding = holdingNow
 
