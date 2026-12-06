@@ -286,11 +286,10 @@ local function createTelemetry(STATE, defaultGameId)
         if started then
             return
         end
-        if genv.__QBH_TELEMETRY_RUNNING__ then
-            return
-        end
         started = true
         telemetry.active = true
+        local runToken = (tonumber(genv.__QBH_TELEMETRY_TOKEN__) or 0) + 1
+        genv.__QBH_TELEMETRY_TOKEN__ = runToken
         genv.__QBH_TELEMETRY_RUNNING__ = true
         genv.QBH_PushTelemetry = telemetry.pushNow
 
@@ -310,7 +309,7 @@ local function createTelemetry(STATE, defaultGameId)
         -- Adaptive heartbeat loop (30s active, 60s idle keepalive when unchanged)
         STATE.spawn(function()
             task.wait(2)
-            while STATE.alive() do
+            while STATE.alive() and genv.__QBH_TELEMETRY_TOKEN__ == runToken do
                 local cfg = readConfig()
                 if cfg and requestFn then
                     local metrics = collectMetrics()
@@ -343,7 +342,7 @@ local function createTelemetry(STATE, defaultGameId)
             telemetry.active = false
             started = false
             table.clear(pendingEvents)
-            if genv.__QBH_TELEMETRY_RUNNING__ then
+            if genv.__QBH_TELEMETRY_TOKEN__ == runToken then
                 genv.__QBH_TELEMETRY_RUNNING__ = nil
             end
             if genv.QBH_PushTelemetry == telemetry.pushNow then
