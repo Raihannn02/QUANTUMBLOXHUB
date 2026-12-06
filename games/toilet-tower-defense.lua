@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.7)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.8)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.7"
+    local HUB_VERSION = ctx.version or "v2.1.8"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -586,7 +586,9 @@ function M.init(ctx)
         local ignore = {}
         if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
         if cachedTroopsFolder then table.insert(ignore, cachedTroopsFolder) end
-        for _, folderName in ipairs({ "Attackers", "Allies", "Effects", "Route", "Path", "Barrier", "Barriers" }) do
+        -- JANGAN kecualikan Path / Decoration / Barriers: jika ray menyentuh jalan/dekorasi terlebih dahulu,
+        -- berarti titik itu berada di atas jalan/penghalang (bukan Ground valid) dan harus ditolak!
+        for _, folderName in ipairs({ "Attackers", "Allies", "Effects", "Route", "ClientProjectilesContainer" }) do
             local f = Workspace:FindFirstChild(folderName)
             if f then table.insert(ignore, f) end
         end
@@ -1104,12 +1106,27 @@ function M.init(ctx)
 
         local center = Vector3.new((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
         local span = math.max(maxX - minX, maxZ - minZ, 80)
-        local height = math.clamp(span * 0.85, 80, 175)
-        local zOff = math.clamp(span * 0.34, 30, 75)
-        return CFrame.lookAt(center + Vector3.new(0, height, zOff), center)
+        local height = math.clamp(span * 0.78, 75, 145)
+        local xOff = math.clamp(span * 0.25, 20, 50)
+        local zOff = math.clamp(span * 0.42, 35, 80)
+
+        -- Cek apakah ada atap/ceiling di atas arena agar kamera overview tidak berada di atas atap
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+        params.FilterDescendantsInstances = ignore
+        local roofHit = Workspace:Raycast(center + Vector3.new(0, height + 20, 0), Vector3.new(0, -(height + 10), 0), params)
+        if roofHit and roofHit.Position.Y > (center.Y + 25) and roofHit.Position.Y < (center.Y + height) then
+            height = math.max(24, (roofHit.Position.Y - center.Y) - 6)
+        end
+
+        return CFrame.lookAt(center + Vector3.new(xOff, height, zOff), center)
     end
 
+    local VIEW_BIND_NAME = "QBX_TTD_ViewFullArea"
     local function restoreArenaCamera()
+        pcall(function() RunService:UnbindFromRenderStep(VIEW_BIND_NAME) end)
         if viewFullConn then
             pcall(function() viewFullConn:Disconnect() end)
             viewFullConn = nil
@@ -1147,7 +1164,13 @@ function M.init(ctx)
             }
         end
         local overviewCF = computeArenaOverviewCFrame()
-        viewFullConn = STATE.connect(RunService.RenderStepped, function()
+        -- BindToRenderStep pada prioritas > Camera.Value agar tidak ditimpa PlayerModule CameraModule
+        viewFullConn = {
+            Disconnect = function()
+                pcall(function() RunService:UnbindFromRenderStep(VIEW_BIND_NAME) end)
+            end,
+        }
+        RunService:BindToRenderStep(VIEW_BIND_NAME, Enum.RenderPriority.Camera.Value + 5, function()
             if not (STATE.alive() and ttd.viewFullArea) then
                 restoreArenaCamera()
                 return
@@ -1159,6 +1182,7 @@ function M.init(ctx)
             if c then
                 c.CameraType = Enum.CameraType.Scriptable
                 c.CFrame = overviewCF
+                c.FieldOfView = 78
             end
         end)
     end
@@ -1805,10 +1829,15 @@ function M.init(ctx)
             local fw = getFramework()
             if im and fw and fw.Placement and fw.Placement.OpenInspectMenu then
                 setTtdStatus(string.format("Smart Upgrade: %s Lv %d -> %d ($%d)…", target.instance.Name, target.level, target.level + 1, pick.cost))
-                -- Sembunyikan posisi InspectMenu selama proses upgrade background lalu tutup bersih via OpenInspectMenu:Fire(nil)
+                -- Sembunyikan posisi InspectMenu & matikan radius ring sebelum membuka lalu tutup bersih via OpenInspectMenu:Fire(nil)
                 local prevImPos = im.Position
                 im.Position = UDim2.new(5, 0, 5, 0)
-                pcall(function() fw.Placement.OpenInspectMenu:Fire(target.instance) end)
+                pcall(function()
+                    if fw.Placement.SetTroopRadiusCircleEnabled then
+                        fw.Placement.SetTroopRadiusCircleEnabled(false)
+                    end
+                    fw.Placement.OpenInspectMenu:Fire(target.instance)
+                end)
                 task.wait(0.06)
                 if im.Visible then
                     local upg = im:FindFirstChild("Upgrade")
@@ -1979,6 +2008,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.8",
+            date = "2026-12-07",
+            items = {
+                "Fix Auto Place stuck on path: raycastGround no longer ignores Path/Decoration/Barriers so spots on roads are rejected before clicking",
+                "Fix View Full Area camera: binds at Enum.RenderPriority.Camera.Value + 5 (after CameraModule) with ceiling/roof check and FOV 78 overview",
+                "Disable troop radius ring before & after OpenInspectMenu in Auto Upgrade",
+            },
+        },
         {
             version = "v2.1.7",
             date = "2026-12-06",
