@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.1)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.2)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.3.1"
+    local HUB_VERSION = ctx.version or "v2.3.2"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -408,6 +408,47 @@ function M.init(ctx)
         }
     end
 
+    local cachedSharedFunctions = nil
+    local function getSharedFunctions()
+        if cachedSharedFunctions then
+            return cachedSharedFunctions
+        end
+        pcall(function()
+            for _, d in ipairs(ReplicatedStorage:GetDescendants()) do
+                if d.Name == "SharedFunctions" and d:IsA("ModuleScript") then
+                    cachedSharedFunctions = require(d)
+                    break
+                end
+            end
+        end)
+        return cachedSharedFunctions
+    end
+
+    local function isPlacementZoneValid(groundPos, unitId)
+        local sf = getSharedFunctions()
+        local td = getTroopData(unitId)
+        local model = td and td.Model
+        if not (sf and sf.Checkers and model) then
+            return true
+        end
+        local pos = groundPos
+        if type(sf.roundPos) == "function" then
+            local okR, rounded = pcall(sf.roundPos, groundPos)
+            if okR and typeof(rounded) == "Vector3" then
+                pos = rounded
+            end
+        end
+        local ok1, noCover = pcall(sf.Checkers.checkNoCover, LocalPlayer, pos, model, 1)
+        local ok2, noObs = pcall(sf.Checkers.checkNoObstruction, LocalPlayer, pos, model, 1)
+        if ok1 and noCover == false then
+            return false
+        end
+        if ok2 and noObs == false then
+            return false
+        end
+        return true
+    end
+
     local function getAllPlacedPositions()
         local positions = {}
         if not cachedTroopsFolder or not cachedTroopsFolder.Parent then
@@ -701,7 +742,7 @@ function M.init(ctx)
 
     -- Evaluasi & pilih titik penempatan terbaik berdasarkan path coverage, choke point, dan spacing unit.
     -- Memprioritaskan spot yang terlihat di kamera user (on-screen) agar eksekusi berjalan di background tanpa menarik kamera.
-    local function findBestPlacePos(ownedUnits, unitRadius)
+    local function findBestPlacePos(ownedUnits, unitRadius, unitId)
         local radius = math.max(5, tonumber(unitRadius) or 10)
         local radiusSq = radius * radius
         local pathPts = collectPathPoints()
@@ -776,14 +817,22 @@ function M.init(ctx)
             end
         end
 
-        -- Pass 2: Cek kamera/UI pada hingga 48 kandidat strategis teratas agar hampir selalu menemukan spot on-screen tanpa snap kamera
+        -- Pass 2: Validasi zona resmi (SharedFunctions) & cek kamera/UI pada hingga 48 kandidat strategis teratas
         if #candidates > 0 then
             table.sort(candidates, function(a, b) return a.score > b.score end)
             local limit = math.min(#candidates, 48)
+            local firstValidAny = nil
             for i = 1, limit do
-                if isSpotInCameraView(candidates[i].pos) then
-                    return candidates[i].pos, true
+                local posCand = candidates[i].pos
+                if isPlacementZoneValid(posCand, unitId) then
+                    firstValidAny = firstValidAny or posCand
+                    if isSpotInCameraView(posCand) then
+                        return posCand, true
+                    end
                 end
+            end
+            if firstValidAny then
+                return firstValidAny, false
             end
             return candidates[1].pos, false
         end
@@ -1759,6 +1808,9 @@ function M.init(ctx)
         end
 
         local cash = readMatchCash()
+        if cash == nil then
+            return
+        end
         local chosenSlot, chosenUnit, chosenStats = nil, nil, nil
         if ttd.unitSlot == "Auto (Equipped)" then
             for offset = 1, #equipped do
@@ -1766,7 +1818,7 @@ function M.init(ctx)
                 local uid = equipped[idx]
                 local st = getUnitCombatStats(uid, 1)
                 local btn = getHotbarSlotButton(idx)
-                if btn and (cash == nil or cash >= st.price) then
+                if btn and cash >= st.price then
                     chosenSlot, chosenUnit, chosenStats = idx, uid, st
                     placeCycleIdx = idx
                     break
@@ -1777,7 +1829,7 @@ function M.init(ctx)
             local uid = equipped[idx] or equipped[1]
             local st = getUnitCombatStats(uid, 1)
             local btn = getHotbarSlotButton(idx) or getHotbarSlotButton(1)
-            if btn and (cash == nil or cash >= st.price) then
+            if btn and cash >= st.price then
                 chosenSlot, chosenUnit, chosenStats = idx, uid, st
             end
         end
@@ -1787,7 +1839,7 @@ function M.init(ctx)
             for _, uid in ipairs(equipped) do
                 minCost = math.min(minCost, getUnitCombatStats(uid, 1).price)
             end
-            if cash ~= nil and cash < minCost then
+            if cash < minCost then
                 setTtdStatus(string.format("Saving Cash ($%d / $%d)…", cash, minCost))
             else
                 setTtdStatus("Hotbar unit slot not ready.")
@@ -1795,12 +1847,45 @@ function M.init(ctx)
             return
         end
 
+        -- Keseimbangan (Balance) Auto Place vs Auto Upgrade:
+        -- * Jika #owned == 0: prioritaskan Auto Place penuh agar pertahanan segera terbentuk.
+        -- * Jika #owned >= 3 dan Auto Upgrade aktif + ada upgrade terjangkau: dahulukan upgrade kecuali cash cukup surplus.
+        if #owned >= 3 and (ttd.autoUpgrade or ttd.autoFarm) then
+            local wave = readMatchWave()
+            if not wave or wave >= (tonumber(ttd.upgradeFromWave) or 1) then
+                local userMaxLvl = tonumber(ttd.maxUpgradeLevel) or 6
+                local minAffordableUpgCost = nil
+                for _, u in ipairs(owned) do
+                    local st = getUnitCombatStats(u.instance.Name, u.level)
+                    local trueMax = math.min(userMaxLvl, st.maxLevel)
+                    if u.level < trueMax then
+                        local nextSt = getUnitCombatStats(u.instance.Name, u.level + 1)
+                        local cost = st.nextPrice or nextSt.price
+                        if cash >= cost and (not minAffordableUpgCost or cost < minAffordableUpgCost) then
+                            minAffordableUpgCost = cost
+                        end
+                    end
+                end
+                if minAffordableUpgCost and cash < (chosenStats.price + minAffordableUpgCost) then
+                    setTtdStatus(string.format("Balanced Economy — prioritizing Upgrade ($%d)…", minAffordableUpgCost))
+                    actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.5 }
+                    return
+                end
+            end
+        end
+
         local slotBtn = getHotbarSlotButton(chosenSlot) or getHotbarSlotButton(1)
         if not slotBtn then
             return
         end
 
-        local pos, isOnScreen = findBestPlacePos(owned, chosenStats.radius)
+        local pos, isOnScreen = findBestPlacePos(owned, chosenStats.radius, chosenUnit)
+        -- Hindari snap kamera (blink-blink): jika tidak ada spot on-screen, tunggu tanpa memaksa kamera berkedip
+        if not isOnScreen then
+            setTtdStatus("Waiting for visible valid spot (enable View Full Area)…")
+            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 2.5 }
+            return
+        end
         local beforeCount = #owned
         setTtdStatus(string.format("Smart Place: %s ($%d, R=%d)…", tostring(chosenUnit), chosenStats.price, chosenStats.radius))
         local fw = getFramework()
@@ -1876,11 +1961,11 @@ function M.init(ctx)
                 if afterCount <= beforeCount then
                     -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
                     table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
-                    actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.4 }
+                    actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 3.0 }
                     return
                 end
             end
-            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.0 }
+            actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.8 }
         end)
         if ghostHideConn then
             pcall(function() ghostHideConn:Disconnect() end)
@@ -2109,9 +2194,16 @@ function M.init(ctx)
                     end
                     task.wait(2.0)
                 else
-                    pcall(stepPlaceOnce)
-                    if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
-                    pcall(stepUpgradeOnce)
+                    -- Jika unit masih < 3, prioritaskan Auto Place dulu; jika >= 3, dahulukan Auto Upgrade
+                    if #getOwnedUnits() < 3 then
+                        pcall(stepPlaceOnce)
+                        if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
+                        pcall(stepUpgradeOnce)
+                    else
+                        pcall(stepUpgradeOnce)
+                        if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
+                        pcall(stepPlaceOnce)
+                    end
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
                     pcall(stepNextOnce)
                     task.wait(math.max(0.3, tonumber(ttd.loopDelay) or 0.8))
@@ -2193,6 +2285,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.3.2",
+            date = "2026-12-07",
+            items = {
+                "Eliminated camera blink & spam place: skips placement when no uncovered on-screen spot exists (no camera snap) and enforces 1.8s–3.0s debounce",
+                "Strict Match Cash & SharedFunctions zone validation (checkNoCover + checkNoObstruction) before every placement",
+                "Balanced economy between Auto Place and Auto Upgrade: prioritizes Auto Place when 0 units are placed, then prioritizes affordable Upgrades once >= 3 units are active",
+            },
+        },
         {
             version = "v2.3.1",
             date = "2026-12-07",
@@ -2503,6 +2604,7 @@ function M.init(ctx)
         pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
         cachedTroopsFolder = nil
         cachedFramework = nil
+        cachedSharedFunctions = nil
         cachedPathPoints = nil
         cachedPathMapKey = nil
         cachedHubFrame = nil
