@@ -101,6 +101,9 @@ cfg.boostFps = cfg.boostFps or false
 local chargeToken, reelinToken, reelToken = 0, 0, 0
 local autoFishResume
 local stopAutoFishing
+local setFishStatus
+local netOk, net, sendFishStopAction
+local requestServerFishCancel
 
 -- notifikasi (didefinisikan awal karena bisa dipanggil callback saat load)
 STATE.notify = STATE.notify or function(title, content)
@@ -127,7 +130,7 @@ if STATE.window and STATE.window.Destroy then
     STATE.window = nil
 end
 
-local HUB_VERSION = "v1.6.4"
+local HUB_VERSION = "v1.6.5"
 local QBX_DEBUG = true
 local QBX_TEST_NO_SEND = false
 
@@ -272,7 +275,9 @@ TabFishing:Toggle({
         STATE.notify("Auto Fishing", state and "Enabled" or "Disabled")
         if state then
             task.defer(function()
-                if autoFishResume then
+                if STATE.fish and STATE.fish.stopPending then
+                    setFishStatus("Releasing the previous fishing round…")
+                elseif autoFishResume then
                     autoFishResume()
                 end
             end)
@@ -409,6 +414,27 @@ local function getClientRefs()
         end
     end
     return clientRefs
+end
+
+local function getGameFishingContext()
+    if type(filtergc) ~= "function" then
+        return nil
+    end
+    local ok, contexts = pcall(filtergc, "table", { Keys = { "fishing", "state", "send", "castNearby" } }, false)
+    if not ok or type(contexts) ~= "table" then
+        return nil
+    end
+    for i = #contexts, 1, -1 do
+        local context = contexts[i]
+        if type(context) == "table"
+            and type(context.fishing) == "boolean"
+            and type(context.state) == "table"
+            and type(context.send) == "function"
+        then
+            return context
+        end
+    end
+    return nil
 end
 
 local activeSpotGui = nil
@@ -737,6 +763,15 @@ local TabChangelog = Window:Tab({
 
 local CHANGELOGS = {
     {
+        version = "v1.6.5",
+        date = "2026-12-06",
+        items = {
+            "Cancel the active server fishing phase when Auto Fishing is turned off",
+            "Retry bite and stop requests a bounded number of times",
+            "Do not start a new cast until the previous server round ends",
+        },
+    },
+    {
         version = "v1.6.4",
         date = "2026-12-06",
         items = {
@@ -1034,7 +1069,7 @@ STATE.fish.boltQueue = STATE.fish.boltQueue or {}
 STATE.fish.phase = STATE.fish.phase or "done"
 STATE.fish.active = STATE.fish.active == true
 
-local function setFishStatus(text)
+setFishStatus = function(text)
     pcall(function()
         if FishStatus then
             FishStatus:SetDesc(text)
@@ -1073,6 +1108,10 @@ end
 stopAutoFishing = function()
     chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
     if STATE.fish then
+        if requestServerFishCancel then
+            requestServerFishCancel(STATE.fish.phase, STATE.fish.payload)
+        end
+
         if STATE.fish.chargeCtrl then
             pcall(function() STATE.fish.chargeCtrl.held = false end)
             STATE.fish.chargeCtrl = nil
@@ -1091,9 +1130,102 @@ stopAutoFishing = function()
 end
 
 -- dengarkan Net sebagai pelengkap & event fishing
-local netOk, net = pcall(function()
+netOk, net = pcall(function()
     return ReplicatedStorage:WaitForChild("Sprout"):WaitForChild("Net"):WaitForChild("Net")
 end)
+
+sendFishStopAction = function(action)
+    if not netOk or not net then
+        return false
+    end
+    local ok = pcall(function()
+        if not QBX_TEST_NO_SEND then
+            net:FireServer("fishReel", action)
+        end
+    end)
+    if not ok then
+        dbg("STOP: server cancel failed for " .. tostring(action))
+    else
+        dbg("STOP: sent " .. tostring(action))
+    end
+    return ok
+end
+
+requestServerFishCancel = function(phase, payload)
+    if STATE.fish.stopPending then
+        return true
+    end
+    phase = phase or "done"
+    if phase == "done" then
+        local context = getGameFishingContext()
+        if not (context and context.fishing) then
+            return false
+        end
+        phase = context.state and context.state.fishingLocked and "reel" or "wait"
+    end
+
+    STATE.fish.stopPending = true
+    STATE.fish.stopStage = "pending"
+    STATE.fish.stopRetries = 0
+    payload = type(payload) == "table" and payload or {}
+    if phase == "charge" then
+        sendFishStopAction("charge")
+        sendFishStopAction("cast")
+        STATE.fish.stopStage = "castSent"
+        STATE.fish.stopAction = "cast"
+    elseif phase == "wait" then
+        sendFishStopAction("reelin")
+        STATE.fish.stopStage = "reelinSent"
+        STATE.fish.stopAction = "reelin"
+    elseif phase == "reel" then
+        STATE.fish.stopAction = payload.heavy and "snap" or "lose"
+        sendFishStopAction(STATE.fish.stopAction)
+        STATE.fish.stopStage = "loseSent"
+    else
+        STATE.fish.stopPending = false
+        STATE.fish.stopStage = "done"
+        return false
+    end
+    STATE.fish.stopLastAt = os.clock()
+    return true
+end
+
+local function advanceServerFishStop(phase, payload)
+    if not STATE.fish.stopPending then
+        return
+    end
+    if phase == "done" then
+        STATE.fish.stopPending = false
+        STATE.fish.stopStage = "done"
+        STATE.fish.stopAction = nil
+        return
+    end
+
+    local stage = STATE.fish.stopStage
+    local advanced = false
+    if phase == "charge" and stage == "pending" then
+        sendFishStopAction("charge")
+        sendFishStopAction("cast")
+        STATE.fish.stopStage = "castSent"
+        STATE.fish.stopAction = "cast"
+        advanced = true
+    elseif phase == "wait" and (stage == "pending" or stage == "castSent") then
+        sendFishStopAction("reelin")
+        STATE.fish.stopStage = "reelinSent"
+        STATE.fish.stopAction = "reelin"
+        advanced = true
+    elseif phase == "reel" and (stage == "pending" or stage == "castSent" or stage == "reelinSent") then
+        payload = type(payload) == "table" and payload or STATE.fish.payload or {}
+        STATE.fish.stopAction = payload.heavy and "snap" or "lose"
+        sendFishStopAction(STATE.fish.stopAction)
+        STATE.fish.stopStage = "loseSent"
+        advanced = true
+    end
+    if advanced then
+        STATE.fish.stopLastAt = os.clock()
+        STATE.fish.stopRetries = 0
+    end
+end
 
 local FishReel = nil
 pcall(function()
@@ -1443,7 +1575,7 @@ startAutoReelin = function()
     local token = reelinToken
     STATE.fish.reelinTaskActive = true
     task.spawn(function()
-        for attempt = 1, 90 do
+        for attempt = 1, 6 do
             if token ~= reelinToken or not STATE.alive() or STATE.fish.phase ~= "wait" or not cfg.autoFishing then
                 break
             end
@@ -1459,7 +1591,12 @@ startAutoReelin = function()
             end
             task.wait(0.75)
         end
-        if token == reelinToken then STATE.fish.reelinTaskActive = false end
+        if token == reelinToken then
+            STATE.fish.reelinTaskActive = false
+            if STATE.fish.phase == "wait" and cfg.autoFishing then
+                setFishStatus("Bite detected; waiting for the reel panel…")
+            end
+        end
     end)
 end
 
@@ -1551,6 +1688,9 @@ if netOk and net then
                 STATE.fish.lastResultAt = resultAt
                 STATE.fish.caughtCount = (STATE.fish.caughtCount or 0) + 1
             end
+            STATE.fish.stopPending = false
+            STATE.fish.stopStage = "done"
+            STATE.fish.stopAction = nil
             STATE.fish.active = false
             STATE.fish.phase = "done"
             STATE.fish.phaseChangedAt = os.clock()
@@ -1582,7 +1722,8 @@ if netOk and net then
             end
         elseif cmd == "fishState" and type(a1) == "table" then
             local phase = a1.phase or "done"
-            if not cfg.autoFishing and phase ~= "done" then
+            if (STATE.fish.stopPending or not cfg.autoFishing) and phase ~= "done" then
+                advanceServerFishStop(phase, a1)
                 chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
@@ -1619,6 +1760,9 @@ if netOk and net then
                 startAutoReel(a1)
             elseif phase == "done" then
                 STATE.fish.active = false
+                STATE.fish.stopPending = false
+                STATE.fish.stopStage = "done"
+                STATE.fish.stopAction = nil
                 chargeToken, reelinToken, reelToken = chargeToken + 1, reelinToken + 1, reelToken + 1
                 STATE.fish.chargeTaskActive = false
                 STATE.fish.reelinTaskActive = false
@@ -1629,18 +1773,43 @@ if netOk and net then
     end)
 end
 
+if LocalPlayer.CharacterAdded then
+    STATE.connect(LocalPlayer.CharacterAdded, function()
+        task.defer(function()
+            if STATE.alive() and STATE.fish and (STATE.fish.active or STATE.fish.stopPending) and stopAutoFishing then
+                stopAutoFishing()
+            end
+        end)
+    end)
+end
+
 -- Loop Auto Cast
 task.spawn(function()
     local nextCastAt = 0
     local diagTick = 0
     local phaseTimeouts = { charge = 20, wait = 90, reel = 70 }
     while STATE.alive() do
+        if STATE.fish.stopPending and STATE.fish.stopAction
+            and (STATE.fish.stopRetries or 0) < 3
+            and os.clock() - (STATE.fish.stopLastAt or 0) >= 1.5
+        then
+            sendFishStopAction(STATE.fish.stopAction)
+            STATE.fish.stopRetries = (STATE.fish.stopRetries or 0) + 1
+            STATE.fish.stopLastAt = os.clock()
+            if STATE.fish.stopRetries == 3 then
+                setFishStatus("Server did not confirm fishing stop. Rejoin if controls remain blocked.")
+            end
+        end
+
         -- Wait dapat berlangsung selama umpan menunggu ikan; jangan memakai timeout 30s untuk semua fase.
         if STATE.fish.active and STATE.fish.phaseChangedAt then
             local elapsed = os.clock() - STATE.fish.phaseChangedAt
             local timeout = phaseTimeouts[STATE.fish.phase]
             if timeout and elapsed > timeout then
                 dbg("STUCK: reset phase from " .. tostring(STATE.fish.phase) .. " elapsed=" .. string.format("%.1f", elapsed))
+                if requestServerFishCancel then
+                    requestServerFishCancel(STATE.fish.phase, STATE.fish.payload)
+                end
                 STATE.fish.active = false
                 STATE.fish.phase = "done"
                 STATE.fish.phaseChangedAt = os.clock()
@@ -1649,7 +1818,7 @@ task.spawn(function()
                 STATE.fish.reelinTaskActive = false
                 STATE.fish.reelTaskActive = false
                 nextCastAt = os.clock() + 0.5
-                setFishStatus("Fishing timed out. Restarting…")
+                setFishStatus(STATE.fish.stopPending and "Ending the stuck fishing round…" or "Fishing timed out. Retrying…")
             end
         end
 
@@ -1660,7 +1829,7 @@ task.spawn(function()
                 tostring(STATE.fish.phaseChangedAt), nextCastAt, os.clock()))
         end
 
-        if cfg.autoFishing and not STATE.fish.active and STATE.fish.phase == "done" and os.clock() >= nextCastAt then
+        if cfg.autoFishing and not STATE.fish.stopPending and not STATE.fish.active and STATE.fish.phase == "done" and os.clock() >= nextCastAt then
             local targetTile = STATE.fish.spotTile or findNearestWaterTile() or STATE.fish.lastTile
             if targetTile and netOk and net then
                 if STATE.fish.spotTile and STATE.fish.spotPos then
@@ -1815,6 +1984,9 @@ end)
 
 -- restore efek kalau script dimatikan
 STATE.onCleanup(function()
+    if stopAutoFishing then
+        stopAutoFishing()
+    end
     if STATE.fish and STATE.fish.chargeCtrl then
         pcall(function() STATE.fish.chargeCtrl.held = false end)
         STATE.fish.chargeCtrl = nil
