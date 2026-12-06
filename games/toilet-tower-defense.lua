@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.2)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.3.3)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.3.2"
+    local HUB_VERSION = ctx.version or "v2.3.3"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -1689,8 +1689,12 @@ function M.init(ctx)
 
         local function performPinnedClick()
             local oldMouse = UserInputService:GetMouseLocation()
+            local oldSensitivity = UserInputService.MouseDeltaSensitivity
             local okClick = pcall(function()
-                RunService:BindToRenderStep(CURSOR_PIN_BIND, Enum.RenderPriority.Input.Value + 1, function()
+                UserInputService.MouseDeltaSensitivity = 0
+                -- Bind di RenderPriority.First - 1 agar berjalan SEBELUM Placement.calculatePlacement (priority 0)
+                -- sehingga gerakan cursor fisik user tidak pernah sempat menggeser target ray placement.
+                RunService:BindToRenderStep(CURSOR_PIN_BIND, Enum.RenderPriority.First.Value - 1, function()
                     local vpNow = cam:WorldToViewportPoint(worldPos)
                     VirtualInputManager:SendMouseMoveEvent(vpNow.X, vpNow.Y, game)
                 end)
@@ -1700,12 +1704,14 @@ function M.init(ctx)
                 RunService.RenderStepped:Wait()
                 RunService.RenderStepped:Wait()
                 local vp1 = cam:WorldToViewportPoint(worldPos)
+                VirtualInputManager:SendMouseMoveEvent(vp1.X, vp1.Y, game)
                 VirtualInputManager:SendMouseButtonEvent(vp1.X, vp1.Y, 0, true, game, 1)
                 RunService.RenderStepped:Wait()
                 VirtualInputManager:SendMouseButtonEvent(vp1.X, vp1.Y, 0, false, game, 1)
                 task.wait(0.04)
             end)
             pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
+            pcall(function() UserInputService.MouseDeltaSensitivity = oldSensitivity end)
             pcall(function() VirtualInputManager:SendMouseMoveEvent(oldMouse.X, oldMouse.Y, game) end)
             return okClick
         end
@@ -2285,6 +2291,13 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.3.3",
+            date = "2026-12-07",
+            items = {
+                "Fixed cursor priority race in Auto Place Best Spot: moved CURSOR_PIN_BIND from Input + 1 (1001) to First - 1 (-1) with MouseDeltaSensitivity = 0 guard so Placement always reads the pinned target before user mouse drift",
+            },
+        },
         {
             version = "v2.3.2",
             date = "2026-12-07",
