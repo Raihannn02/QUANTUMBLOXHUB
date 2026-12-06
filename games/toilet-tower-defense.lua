@@ -17,6 +17,7 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
+local PathfindingService = game:GetService("PathfindingService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
@@ -42,7 +43,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.0"
+    local HUB_VERSION = ctx.version or "v2.1.1"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -860,7 +861,7 @@ function M.init(ctx)
             end
 
             -- 3. Jalur resmi & aman di Lobby: berjalan ke Lift fisik map target di Workspace.Lifts
-            -- Menggunakan Humanoid:MoveTo (bukan instant CFrame teleport) agar tidak memicu anti-TP / Error 267.
+            -- Menggunakan PathfindingService + Humanoid:MoveTo agar bisa melewati dinding Lift.
             local lift = findLiftForMap(ttd.selectedMap)
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
@@ -869,10 +870,31 @@ function M.init(ctx)
                 local area = lift:FindFirstChild("Area") or lift:FindFirstChild("BasePart")
                 local targetPos = (area and area:IsA("BasePart") and area.Position) or lift:GetPivot().Position
                 local dist = (hrp.Position - targetPos).Magnitude
-                if dist > 5 and (os.clock() - lastLiftMoveAt >= 2.5) then
+                if dist > 4.5 and (os.clock() - lastLiftMoveAt >= 2.0) then
                     lastLiftMoveAt = os.clock()
-                    setTtdStatus("Walking to Lift: " .. tostring(ttd.selectedMap) .. "…")
-                    pcall(function() hum:MoveTo(targetPos) end)
+                    setTtdStatus(string.format("Walking to Lift: %s (%.0f studs)…", tostring(ttd.selectedMap), dist))
+                    local movedViaPath = false
+                    pcall(function()
+                        local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
+                        path:ComputeAsync(hrp.Position, targetPos)
+                        if path.Status == Enum.PathStatus.Success then
+                            local wps = path:GetWaypoints()
+                            if #wps >= 2 then
+                                movedViaPath = true
+                                for i = 2, math.min(#wps, 4) do
+                                    if not (STATE.alive() and ttd.autoPlay and not activeQueueId) then break end
+                                    if wps[i].Action == Enum.PathWaypointAction.Jump then
+                                        hum.Jump = true
+                                    end
+                                    hum:MoveTo(wps[i].Position)
+                                    hum.MoveToFinished:Wait()
+                                end
+                            end
+                        end
+                    end)
+                    if not movedViaPath then
+                        pcall(function() hum:MoveTo(targetPos) end)
+                    end
                 else
                     setTtdStatus("Waiting for Lift queue (" .. tostring(ttd.selectedMap) .. ")…")
                 end
@@ -1135,6 +1157,15 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.1.1",
+            date = "2026-12-06",
+            items = {
+                "Fix Live Telemetry stuck on 'Loading...' with per-metric pcall isolation & immediate initial refresh",
+                "Added Player:GetNetworkPing() fallback, MaxPlayers capacity, and hotbar unit fallback",
+                "Improved Auto Play Lift walking using PathfindingService around Lift walls",
+            },
+        },
+        {
             version = "v2.1.0",
             date = "2026-12-06",
             items = {
@@ -1231,48 +1262,101 @@ function M.init(ctx)
         if ok and value then
             local num = string.match(tostring(value), "([%d%.]+)")
             local n = num and tonumber(num)
-            if n then
+            if n and n > 0 then
                 return math.floor(n + 0.5)
             end
+        end
+        local ok2, netPing = pcall(function()
+            return LocalPlayer:GetNetworkPing() * 1000
+        end)
+        if ok2 and type(netPing) == "number" then
+            return math.max(0, math.floor(netPing + 0.5))
         end
         return 0
     end
 
-    local function updateStats()
-        ttd.players = #Players:GetPlayers()
-        ttd.ping = readPing()
-
-        local lobby = isInLobby()
-        local modeText = lobby
-            and ("Lobby (PlaceId " .. tostring(game.PlaceId) .. ")")
-            or ("Match (PlaceId " .. tostring(game.PlaceId) .. ")")
-
-        local wave = readMatchWave()
-        local cash = readMatchCash()
-        local eq = getEquippedTroops()
-
-        local identity = LocalPlayer.Name
-        if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= LocalPlayer.Name then
-            identity = string.format("%s (%s)", LocalPlayer.DisplayName, LocalPlayer.Name)
-        end
-
-        if Stat.mode then
-            local fpsLabel = ttd.fps >= 50 and "Smooth" or (ttd.fps >= 30 and "Stable" or "Low")
-            local pingLabel = ttd.ping <= 90 and "Optimal" or (ttd.ping <= 160 and "Moderate" or "High")
-            Stat.mode:SetDesc(modeText)
-            Stat.wave:SetDesc(wave and ("Wave " .. tostring(wave)) or (lobby and "N/A (Lobby)" or "Waiting…"))
-            Stat.cash:SetDesc(cash and ("$" .. tostring(cash)) or (lobby and "N/A (Lobby)" or "—"))
-            Stat.equipped:SetDesc(#eq > 0 and table.concat(eq, ", ") or "None detected")
-            Stat.fps:SetDesc(string.format("%d FPS  •  %s", ttd.fps, fpsLabel))
-            Stat.ping:SetDesc(string.format("%d ms  •  %s", ttd.ping, pingLabel))
-            Stat.players:SetDesc(string.format("%d %s in server", ttd.players, ttd.players == 1 and "player" or "players"))
-            Stat.identity:SetDesc(identity)
-        end
+    local function setStatDesc(key, text)
+        local card = Stat[key]
+        if not card then return end
+        pcall(function()
+            if type(card.SetDesc) == "function" then
+                card:SetDesc(text)
+            elseif type(card.SetDescription) == "function" then
+                card:SetDescription(text)
+            end
+        end)
     end
 
+    local function updateStats()
+        local lobby = true
+        pcall(function() lobby = isInLobby() end)
+
+        pcall(function()
+            local modeText = lobby
+                and string.format("Lobby  •  PlaceId %s", tostring(game.PlaceId))
+                or string.format("In-Match (%s)  •  PlaceId %s", tostring(ttd.difficulty), tostring(game.PlaceId))
+            setStatDesc("mode", modeText)
+        end)
+
+        pcall(function()
+            local wave = readMatchWave()
+            setStatDesc("wave", wave and ("Wave " .. tostring(wave)) or (lobby and "Not in Match (Lobby)" or "Wave 0 / Voting…"))
+        end)
+
+        pcall(function()
+            local cash = readMatchCash()
+            setStatDesc("cash", cash and ("$" .. tostring(cash)) or (lobby and "Not in Match (Lobby)" or "$0"))
+        end)
+
+        pcall(function()
+            local eq = getEquippedTroops()
+            if #eq == 0 then
+                -- Fallback baca slot hotbar dari PlayerGui jika MultiboxFramework masih loading
+                local pg = LocalPlayer:FindFirstChild("PlayerGui")
+                local hotbar = pg and (pg:FindFirstChild("Hotbar", true) or pg:FindFirstChild("TroopsHotbar", true))
+                if hotbar then
+                    for _, c in ipairs(hotbar:GetChildren()) do
+                        if c:IsA("GuiObject") and c.Visible and c:GetAttribute("Troop") then
+                            table.insert(eq, tostring(c:GetAttribute("Troop")))
+                        end
+                    end
+                end
+            end
+            setStatDesc("equipped", #eq > 0 and (tostring(#eq) .. " equipped: " .. table.concat(eq, ", ")) or "None / Loading framework…")
+        end)
+
+        pcall(function()
+            local fpsLabel = ttd.fps >= 50 and "Smooth" or (ttd.fps >= 30 and "Stable" or "Low")
+            setStatDesc("fps", string.format("%d FPS  •  %s", ttd.fps, fpsLabel))
+        end)
+
+        pcall(function()
+            ttd.ping = readPing()
+            local pingLabel = ttd.ping <= 90 and "Optimal" or (ttd.ping <= 160 and "Moderate" or "High")
+            setStatDesc("ping", string.format("%d ms  •  %s", ttd.ping, pingLabel))
+        end)
+
+        pcall(function()
+            ttd.players = #Players:GetPlayers()
+            local maxP = Players.MaxPlayers or 0
+            setStatDesc("players", maxP > 0 and string.format("%d / %d players", ttd.players, maxP) or string.format("%d players", ttd.players))
+        end)
+
+        pcall(function()
+            local dn = LocalPlayer.DisplayName
+            local un = LocalPlayer.Name
+            local idStr = (dn and dn ~= un)
+                and string.format("%s (@%s)  •  ID %s", dn, un, tostring(LocalPlayer.UserId))
+                or string.format("@%s  •  ID %s", un, tostring(LocalPlayer.UserId))
+            setStatDesc("identity", idStr)
+        end)
+    end
+
+    -- Panggil segera sekali agar Dashboard tidak stuck di "Loading…" pada detik pertama
+    task.defer(updateStats)
     STATE.spawn(function()
         while STATE.alive() do
-            pcall(updateStats)
+            updateStats()
             task.wait(1)
         end
     end)
