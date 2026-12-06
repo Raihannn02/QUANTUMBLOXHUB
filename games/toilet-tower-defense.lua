@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.0.0)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.5)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.4"
+    local HUB_VERSION = ctx.version or "v2.1.5"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -68,7 +68,7 @@ function M.init(ctx)
     ttd.difficulty = ttd.difficulty or "Easy"
     ttd.unitSlot = ttd.unitSlot or "Auto (Equipped)"
     ttd.maxUnits = tonumber(ttd.maxUnits) or 15
-    ttd.upgradePriority = ttd.upgradePriority or "Lowest Level"
+    ttd.upgradePriority = ttd.upgradePriority or "Smart (Best Value)"
     ttd.maxUpgradeLevel = tonumber(ttd.maxUpgradeLevel) or 6
     ttd.upgradeFromWave = tonumber(ttd.upgradeFromWave) or 1
     ttd.loopDelay = tonumber(ttd.loopDelay) or 0.8
@@ -351,9 +351,82 @@ function M.init(ctx)
     end
 
     -- ============================================================
-    -- Unit & Best Spot Placement Engine (Tanpa Setting Manual)
+    -- Smart Troop Data & Best Spot Placement Engine
     -- ============================================================
     local cachedTroopsFolder = nil
+    local failedPlaceSpots = {} -- { { pos = Vector3, expiresAt = number } }
+
+    local function getTroopData(unitId)
+        if type(unitId) ~= "string" or unitId == "" then
+            return nil
+        end
+        local fw = getFramework()
+        local tds = fw and fw.SharedSettings and fw.SharedSettings.TroopDatas
+        return tds and tds[unitId] or nil
+    end
+
+    local function getUnitCombatStats(unitId, level)
+        local td = getTroopData(unitId)
+        local lvl = tonumber(level) or 1
+        local price = td and tonumber(td.Price) or 80
+        local maxLvl = 6
+        local radius = 10
+        local dmg = 20
+        local cd = 2
+        local nextPrice = nil
+        if td then
+            if type(td.GetMaxLevel) == "function" then
+                local ok, m = pcall(td.GetMaxLevel)
+                if ok and tonumber(m) then maxLvl = tonumber(m) end
+            end
+            if type(td.GetAttackRadius) == "function" then
+                local ok, r = pcall(td.GetAttackRadius, lvl)
+                if ok and tonumber(r) then radius = tonumber(r) end
+            end
+            if type(td.GetDamage) == "function" then
+                local ok, d = pcall(td.GetDamage, lvl)
+                if ok and tonumber(d) then dmg = tonumber(d) end
+            end
+            if type(td.GetAttackCooldown) == "function" then
+                local ok, c = pcall(td.GetAttackCooldown, lvl)
+                if ok and tonumber(c) and tonumber(c) > 0 then cd = tonumber(c) end
+            end
+            if lvl < maxLvl and type(td.GetNextLevelPrice) == "function" then
+                local ok, np = pcall(td.GetNextLevelPrice, lvl)
+                if ok and tonumber(np) then nextPrice = tonumber(np) end
+            end
+        end
+        return {
+            price = price,
+            maxLevel = maxLvl,
+            radius = radius,
+            dps = dmg / math.max(0.1, cd),
+            nextPrice = nextPrice,
+        }
+    end
+
+    local function getAllPlacedPositions()
+        local positions = {}
+        if not cachedTroopsFolder or not cachedTroopsFolder.Parent then
+            cachedTroopsFolder = Workspace:FindFirstChild("Troops")
+                or Workspace:FindFirstChild("Units")
+                or Workspace:FindFirstChild("PlacedUnits")
+        end
+        if not cachedTroopsFolder then
+            return positions
+        end
+        for _, unit in ipairs(cachedTroopsFolder:GetChildren()) do
+            local ok, p = pcall(function()
+                return (unit:IsA("Model") and unit:GetPivot().Position)
+                    or (unit:IsA("BasePart") and unit.Position)
+            end)
+            if ok and p then
+                table.insert(positions, p)
+            end
+        end
+        return positions
+    end
+
     local function getOwnedUnits()
         local units = {}
         local uid = LocalPlayer.UserId
@@ -398,43 +471,84 @@ function M.init(ctx)
         return units
     end
 
+    local function routeOrderScore(name)
+        local lname = string.lower(name or "")
+        if lname == "start" or lname:find("spawn") then
+            return 0
+        elseif lname == "end" or lname:find("goal") then
+            return 999999
+        end
+        local n = tonumber(string.match(lname, "(%d+)"))
+        return n or 500000
+    end
+
     local function collectPathPoints()
-        local points = {}
+        local raw = {}
         local function addFromContainer(container)
             if not container then return end
             for _, d in ipairs(container:GetDescendants()) do
-                if d:IsA("BasePart") and (d.Name:match("^%d+$") or d.Name:lower():find("way") or d.Name:lower():find("node") or d.Name:lower():find("path")) then
-                    table.insert(points, d.Position)
-                end
-            end
-        end
-
-        -- 1. Cari folder Route / Waypoints / Path di Workspace atau Map aktif
-        addFromContainer(Workspace:FindFirstChild("Route"))
-        addFromContainer(Workspace:FindFirstChild("Waypoints"))
-        addFromContainer(Workspace:FindFirstChild("Path"))
-        if #points == 0 then
-            for _, child in ipairs(Workspace:GetChildren()) do
-                if child:IsA("Model") or child:IsA("Folder") then
-                    local wp = child:FindFirstChild("Waypoints") or child:FindFirstChild("Path") or child:FindFirstChild("Nodes")
-                    if wp then
-                        addFromContainer(wp)
-                        if #points > 0 then break end
+                if d:IsA("BasePart") then
+                    local lname = d.Name:lower()
+                    if lname:match("^point%d+$")
+                        or lname:match("^%d+$")
+                        or lname:find("way")
+                        or lname:find("node")
+                        or lname:find("path")
+                        or lname == "start"
+                        or lname == "end" then
+                        table.insert(raw, { pos = d.Position, order = routeOrderScore(d.Name) })
                     end
                 end
             end
         end
 
-        -- 2. Tambahkan posisi Attackers aktif sebagai referensi jalur real-time
-        local attackers = Workspace:FindFirstChild("Attackers")
-        if attackers then
-            for i, atk in ipairs(attackers:GetChildren()) do
-                if i > 8 then break end
-                local ok, pos = pcall(function()
-                    return atk:IsA("Model") and atk:GetPivot().Position or (atk:IsA("BasePart") and atk.Position)
-                end)
-                if ok and pos then
-                    table.insert(points, pos)
+        addFromContainer(Workspace:FindFirstChild("Route"))
+        addFromContainer(Workspace:FindFirstChild("Waypoints"))
+        addFromContainer(Workspace:FindFirstChild("Path"))
+        if #raw == 0 then
+            for _, child in ipairs(Workspace:GetChildren()) do
+                if child:IsA("Model") or child:IsA("Folder") then
+                    local wp = child:FindFirstChild("Route")
+                        or child:FindFirstChild("Waypoints")
+                        or child:FindFirstChild("Path")
+                        or child:FindFirstChild("Nodes")
+                    if wp then
+                        addFromContainer(wp)
+                        if #raw > 0 then break end
+                    end
+                end
+            end
+        end
+
+        table.sort(raw, function(a, b) return a.order < b.order end)
+
+        -- Sampel polyline segmen jalur setiap ~4 studs untuk evaluasi coverage akurat
+        local points = {}
+        for i = 1, #raw do
+            local p1 = raw[i].pos
+            table.insert(points, p1)
+            if i < #raw then
+                local p2 = raw[i + 1].pos
+                local segLen = (p2 - p1).Magnitude
+                local steps = math.clamp(math.floor(segLen / 4.5), 0, 12)
+                for s = 1, steps do
+                    table.insert(points, p1:Lerp(p2, s / (steps + 1)))
+                end
+            end
+        end
+
+        -- Tambahkan posisi Attackers aktif sebagai referensi jalur real-time bila route kosong
+        if #points == 0 then
+            local attackers = Workspace:FindFirstChild("Attackers")
+            if attackers then
+                for i, atk in ipairs(attackers:GetChildren()) do
+                    if i > 8 then break end
+                    local ok, pos = pcall(function()
+                        return atk:IsA("Model") and atk:GetPivot().Position or (atk:IsA("BasePart") and atk.Position)
+                    end)
+                    if ok and pos then
+                        table.insert(points, pos)
+                    end
                 end
             end
         end
@@ -442,11 +556,23 @@ function M.init(ctx)
         return points
     end
 
-    local function isSpotFree(candidatePos, ownedUnits)
-        for _, u in ipairs(ownedUnits) do
-            local dx = candidatePos.X - u.pos.X
-            local dz = candidatePos.Z - u.pos.Z
-            if (dx * dx + dz * dz) < (3.4 * 3.4) then
+    local function isSpotFree(candidatePos, allPlacedPositions)
+        local now = os.clock()
+        for i = #failedPlaceSpots, 1, -1 do
+            if now >= failedPlaceSpots[i].expiresAt then
+                table.remove(failedPlaceSpots, i)
+            else
+                local dx = candidatePos.X - failedPlaceSpots[i].pos.X
+                local dz = candidatePos.Z - failedPlaceSpots[i].pos.Z
+                if (dx * dx + dz * dz) < (3.4 * 3.4) then
+                    return false
+                end
+            end
+        end
+        for _, p in ipairs(allPlacedPositions) do
+            local dx = candidatePos.X - p.X
+            local dz = candidatePos.Z - p.Z
+            if (dx * dx + dz * dz) < (3.6 * 3.6) then
                 return false
             end
         end
@@ -475,42 +601,85 @@ function M.init(ctx)
         return nil
     end
 
-    -- Memilih titik penempatan terbaik otomatis di sepanjang jalur musuh tanpa input manual
-    local function findBestPlacePos(ownedUnits)
+    -- Evaluasi & pilih titik penempatan terbaik berdasarkan path coverage, choke point, dan spacing unit
+    local function findBestPlacePos(ownedUnits, unitRadius)
+        local radius = math.max(5, tonumber(unitRadius) or 10)
+        local radiusSq = radius * radius
         local pathPts = collectPathPoints()
-        local anchors = {}
+        local allPlaced = getAllPlacedPositions()
 
-        if #pathPts > 0 then
-            -- Prioritaskan titik tengah jalur & tikungan (sebaran merata sepanjang rute)
-            local step = math.max(1, math.floor(#pathPts / 6))
-            for i = 1, #pathPts, step do
-                table.insert(anchors, pathPts[i])
-            end
-        else
+        if #pathPts == 0 then
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            table.insert(anchors, hrp and hrp.Position or Vector3.new(0, 5, 0))
+            local origin = hrp and hrp.Position or Vector3.new(0, 5, 0)
+            for r = 4, 12, 4 do
+                for angleIdx = 0, 7 do
+                    local angle = (angleIdx / 8) * math.pi * 2
+                    local probe = origin + Vector3.new(math.cos(angle) * r, 0, math.sin(angle) * r)
+                    local ground = raycastGround(probe)
+                    if ground and isSpotFree(ground, allPlaced) then
+                        return ground
+                    end
+                end
+            end
+            return raycastGround(origin) or origin
         end
 
-        -- Evaluasi kandidat offset di sisi kiri/kanan jalur (jarak 5 - 10 studs dari pusat jalur)
-        local offsets = { 5, -5, 7.5, -7.5, 10, -10 }
+        -- Pilih anchor dari awal-tengah jalur (prioritas choke point) hingga akhir jalur
+        local anchors = {}
+        local step = math.max(1, math.floor(#pathPts / 12))
+        for i = 1, #pathPts, step do
+            table.insert(anchors, { pos = pathPts[i], weight = 1.25 - (i / math.max(1, #pathPts)) * 0.4 })
+        end
+
+        local bestPos = nil
+        local bestScore = -math.huge
+        local offsets = { 4.5, 6.5, 9.0 }
+
         for _, anchor in ipairs(anchors) do
             for angleIdx = 0, 5 do
                 local angle = (angleIdx / 6) * math.pi * 2
                 for _, dist in ipairs(offsets) do
-                    local probe = anchor + Vector3.new(math.cos(angle) * math.abs(dist), 0, math.sin(angle) * math.abs(dist))
+                    local probe = anchor.pos + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
                     local ground = raycastGround(probe)
-                    if ground and isSpotFree(ground, ownedUnits) then
-                        return ground
+                    if ground and isSpotFree(ground, allPlaced) then
+                        -- Hitung berapa banyak titik jalur yang masuk jangkauan unit
+                        local coverage = 0
+                        for pIdx = 1, #pathPts, 2 do
+                            local pt = pathPts[pIdx]
+                            local dx = ground.X - pt.X
+                            local dz = ground.Z - pt.Z
+                            if (dx * dx + dz * dz) <= radiusSq then
+                                coverage = coverage + 1
+                            end
+                        end
+
+                        -- Penalti ringan jika berdekatan dengan unit sendiri agar coverage menyebar
+                        local crowdPenalty = 0
+                        for _, u in ipairs(ownedUnits) do
+                            local d = (Vector3.new(ground.X, 0, ground.Z) - Vector3.new(u.pos.X, 0, u.pos.Z)).Magnitude
+                            if d < radius * 0.65 then
+                                crowdPenalty = crowdPenalty + 0.5
+                            end
+                        end
+
+                        local score = (coverage * anchor.weight) - crowdPenalty - (dist * 0.05)
+                        if score > bestScore then
+                            bestScore = score
+                            bestPos = ground
+                        end
                     end
                 end
             end
         end
 
-        -- Fallback aman di sekitar karakter
+        if bestPos then
+            return bestPos
+        end
+
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
-        local fallback = (hrp and hrp.Position or Vector3.new(0, 5, 0)) + Vector3.new(math.random(-8, 8), 0, math.random(-8, 8))
+        local fallback = (hrp and hrp.Position or pathPts[1]) + Vector3.new(math.random(-8, 8), 0, math.random(-8, 8))
         return raycastGround(fallback) or fallback
     end
 
@@ -715,12 +884,12 @@ function M.init(ctx)
     TabMatch:Dropdown({
         Title = "Upgrade Priority",
         Desc = "Order to upgrade your placed units",
-        Values = { "Lowest Level", "Highest Level", "Nearest Path" },
+        Values = { "Smart (Best Value)", "Lowest Level", "Highest Level", "Nearest Path" },
         Value = ttd.upgradePriority,
         Flag = "ttd_upgrade_priority",
         Callback = function(selected)
             if type(selected) == "table" then selected = selected[1] end
-            ttd.upgradePriority = tostring(selected or "Lowest Level")
+            ttd.upgradePriority = tostring(selected or "Smart (Best Value)")
         end,
     })
 
@@ -1284,11 +1453,6 @@ function M.init(ctx)
             end
             return
         end
-        local cash = readMatchCash()
-        if cash ~= nil and cash < 50 then
-            setTtdStatus("Waiting for Cash ($" .. tostring(cash) .. ")…")
-            return
-        end
         local owned = getOwnedUnits()
         if #owned >= (tonumber(ttd.maxUnits) or 15) then
             return
@@ -1300,38 +1464,68 @@ function M.init(ctx)
             return
         end
 
-        local slotIdx = 1
-        local unitArg = nil
+        local cash = readMatchCash()
+        local chosenSlot, chosenUnit, chosenStats = nil, nil, nil
         if ttd.unitSlot == "Auto (Equipped)" then
-            placeCycleIdx = (placeCycleIdx % #equipped) + 1
-            slotIdx = placeCycleIdx
-            unitArg = equipped[placeCycleIdx]
+            for offset = 1, #equipped do
+                local idx = ((placeCycleIdx + offset - 1) % #equipped) + 1
+                local uid = equipped[idx]
+                local st = getUnitCombatStats(uid, 1)
+                local btn = getHotbarSlotButton(idx)
+                if btn and (cash == nil or cash >= st.price) then
+                    chosenSlot, chosenUnit, chosenStats = idx, uid, st
+                    placeCycleIdx = idx
+                    break
+                end
+            end
         else
-            slotIdx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
-            unitArg = equipped[slotIdx] or equipped[1]
+            local idx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
+            local uid = equipped[idx] or equipped[1]
+            local st = getUnitCombatStats(uid, 1)
+            local btn = getHotbarSlotButton(idx) or getHotbarSlotButton(1)
+            if btn and (cash == nil or cash >= st.price) then
+                chosenSlot, chosenUnit, chosenStats = idx, uid, st
+            end
         end
 
-        local slotBtn = getHotbarSlotButton(slotIdx) or getHotbarSlotButton(1)
-        if not slotBtn then
-            setTtdStatus("Hotbar unit slot not ready.")
+        if not chosenUnit then
+            local minCost = math.huge
+            for _, uid in ipairs(equipped) do
+                minCost = math.min(minCost, getUnitCombatStats(uid, 1).price)
+            end
+            if cash ~= nil and cash < minCost then
+                setTtdStatus(string.format("Saving Cash ($%d / $%d)…", cash, minCost))
+            else
+                setTtdStatus("Hotbar unit slot not ready.")
+            end
             return
         end
 
-        local pos = findBestPlacePos(owned)
-        setTtdStatus("Best Spot Place: " .. tostring(unitArg))
+        local slotBtn = getHotbarSlotButton(chosenSlot) or getHotbarSlotButton(1)
+        if not slotBtn then
+            return
+        end
+
+        local pos = findBestPlacePos(owned, chosenStats.radius)
+        local beforeCount = #owned
+        setTtdStatus(string.format("Smart Place: %s ($%d, R=%d)…", tostring(chosenUnit), chosenStats.price, chosenStats.radius))
         if fireGuiButton(slotBtn) then
             task.wait(0.12)
             clickWorldPoint(pos, 18)
+            task.wait(0.25)
+            local afterCount = #getOwnedUnits()
+            if afterCount <= beforeCount then
+                -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
+                table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
+                actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
+                return
+            end
         end
-        actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.4 }
+        actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.1 }
     end
 
     local function stepUpgradeOnce()
         if isInLobby() or isCoolingDown("upgrade") then
-            return
-        end
-        local cash = readMatchCash()
-        if cash ~= nil and cash < 50 then
             return
         end
         local wave = readMatchWave()
@@ -1344,34 +1538,74 @@ function M.init(ctx)
             return
         end
 
-        local maxLvl = tonumber(ttd.maxUpgradeLevel) or 6
-        local eligible = {}
-        for _, u in ipairs(owned) do
-            if u.level < maxLvl then
-                table.insert(eligible, u)
+        -- Keseimbangan ekonomi: jika Auto Place aktif dan unit masih < 3, utamakan pasang pertahanan awal dulu
+        local cash = readMatchCash()
+        if (ttd.autoPlace or ttd.autoFarm) and #owned < math.min(3, tonumber(ttd.maxUnits) or 15) then
+            local eq = getEquippedTroops()
+            if #eq > 0 then
+                local firstPrice = getUnitCombatStats(eq[1], 1).price
+                if cash ~= nil and cash >= firstPrice and cash < firstPrice + 120 then
+                    return
+                end
             end
         end
+
+        local userMaxLvl = tonumber(ttd.maxUpgradeLevel) or 6
+        local pts = collectPathPoints()
+        local refPt = pts[1] or Vector3.zero
+        local eligible = {}
+        local minMissingCost = math.huge
+
+        for _, u in ipairs(owned) do
+            local curStats = getUnitCombatStats(u.instance.Name, u.level)
+            local trueMax = math.min(userMaxLvl, curStats.maxLevel)
+            if u.level < trueMax then
+                local nextStats = getUnitCombatStats(u.instance.Name, u.level + 1)
+                local cost = curStats.nextPrice or nextStats.price
+                if cash == nil or cash >= cost then
+                    local deltaDps = math.max(0.1, nextStats.dps - curStats.dps)
+                    local pathDist = (u.pos - refPt).Magnitude
+                    local valueScore = (deltaDps / math.max(1, cost)) * 100 + (1 / math.max(10, pathDist)) * 15
+                    table.insert(eligible, {
+                        unit = u,
+                        cost = cost,
+                        valueScore = valueScore,
+                        pathDist = pathDist,
+                    })
+                elseif cost < minMissingCost then
+                    minMissingCost = cost
+                end
+            end
+        end
+
         if #eligible == 0 then
             return
         end
 
         if ttd.upgradePriority == "Highest Level" then
-            table.sort(eligible, function(a, b) return a.level > b.level end)
+            table.sort(eligible, function(a, b)
+                if a.unit.level ~= b.unit.level then return a.unit.level > b.unit.level end
+                return a.valueScore > b.valueScore
+            end)
         elseif ttd.upgradePriority == "Nearest Path" then
-            local pts = collectPathPoints()
-            local ref = pts[1] or Vector3.zero
-            table.sort(eligible, function(a, b) return (a.pos - ref).Magnitude < (b.pos - ref).Magnitude end)
-        else
-            table.sort(eligible, function(a, b) return a.level < b.level end)
+            table.sort(eligible, function(a, b) return a.pathDist < b.pathDist end)
+        elseif ttd.upgradePriority == "Lowest Level" then
+            table.sort(eligible, function(a, b)
+                if a.unit.level ~= b.unit.level then return a.unit.level < b.unit.level end
+                return a.valueScore > b.valueScore
+            end)
+        else -- "Smart (Best Value)"
+            table.sort(eligible, function(a, b) return a.valueScore > b.valueScore end)
         end
 
-        local target = eligible[1]
+        local pick = eligible[1]
+        local target = pick and pick.unit
         if target and target.instance and target.instance.Parent then
             local pg = LocalPlayer:FindFirstChild("PlayerGui")
             local matchGui = pg and pg:FindFirstChild("Match")
             local im = matchGui and matchGui:FindFirstChild("InspectMenu")
             if im then
-                setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
+                setTtdStatus(string.format("Smart Upgrade: %s Lv %d -> %d ($%d)…", target.instance.Name, target.level, target.level + 1, pick.cost))
                 clickWorldPoint(target.pos, 12)
                 if im.Visible then
                     local upg = im:FindFirstChild("Upgrade")
@@ -1381,7 +1615,7 @@ function M.init(ctx)
                     end
                 end
             end
-            actionBackoff["upgrade"] = { fails = 0, nextAt = os.clock() + 1.5 }
+            actionBackoff["upgrade"] = { fails = 0, nextAt = os.clock() + 1.4 }
         end
     end
 
@@ -1534,6 +1768,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.5",
+            date = "2026-12-06",
+            items = {
+                "Smart Auto Place Best Spot: ordered Route polyline sampling, unit AttackRadius coverage scoring, choke-point weighting, anti-overlap with teammates, and failed-spot cooldown cache",
+                "Smart Auto Upgrade: added 'Smart (Best Value)' DPS-per-dollar scoring, exact TroopDatas GetNextLevelPrice/GetMaxLevel cash checks, and early-game placement balance",
+                "Clean release version display (v2.1.5) across UI header, registry, and changelogs",
+            },
+        },
         {
             version = "v2.1.4",
             date = "2026-12-06",
@@ -1763,6 +2006,7 @@ function M.init(ctx)
         activeQueueId = nil
         activeQueueInfo = nil
         lastDiffSentForQueue = nil
+        table.clear(failedPlaceSpots)
         table.clear(actionBackoff)
         if afkConn then
             pcall(function() afkConn:Disconnect() end)
