@@ -42,7 +42,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.0.2"
+    local HUB_VERSION = ctx.version or "v2.1.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -123,6 +123,15 @@ function M.init(ctx)
         actionBackoff[key] = b
     end
 
+    local function hasVerifiedRemote(name)
+        local fw = getFramework()
+        if not (fw and fw.Network and type(fw.Network.GetIdentifierByName) == "function") then
+            return false
+        end
+        local ok, id = pcall(fw.Network.GetIdentifierByName, name)
+        return ok and type(id) == "string" and id ~= "" and not id:find("NilIdentifier", 1, true)
+    end
+
     local function fwFire(key, eventName, ...)
         if isCoolingDown(key) then
             return false, "cooldown"
@@ -138,6 +147,13 @@ function M.init(ctx)
         end)
         recordResult(key, ok)
         return ok, err
+    end
+
+    local function fwFireSafe(key, eventName, ...)
+        if not hasVerifiedRemote(eventName) then
+            return false, "unverified remote"
+        end
+        return fwFire(key, eventName, ...)
     end
 
     local function fwInvoke(key, funcName, ...)
@@ -843,18 +859,20 @@ function M.init(ctx)
                 return
             end
 
-            -- 3. Jalur resmi & aman di Lobby: masuk ke Lift fisik map target di Workspace.Lifts
+            -- 3. Jalur resmi & aman di Lobby: berjalan ke Lift fisik map target di Workspace.Lifts
+            -- Menggunakan Humanoid:MoveTo (bukan instant CFrame teleport) agar tidak memicu anti-TP / Error 267.
             local lift = findLiftForMap(ttd.selectedMap)
             local char = LocalPlayer.Character
             local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if lift and hrp then
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if lift and hrp and hum then
                 local area = lift:FindFirstChild("Area") or lift:FindFirstChild("BasePart")
-                local targetCf = area and area:IsA("BasePart") and area.CFrame or lift:GetPivot()
-                local dist = (hrp.Position - targetCf.Position).Magnitude
-                if dist > 6 and (os.clock() - lastLiftMoveAt >= 3.5) then
+                local targetPos = (area and area:IsA("BasePart") and area.Position) or lift:GetPivot().Position
+                local dist = (hrp.Position - targetPos).Magnitude
+                if dist > 5 and (os.clock() - lastLiftMoveAt >= 2.5) then
                     lastLiftMoveAt = os.clock()
-                    setTtdStatus("Moving to Lift: " .. tostring(ttd.selectedMap) .. "…")
-                    hrp.CFrame = targetCf + Vector3.new(0, 3, 0)
+                    setTtdStatus("Walking to Lift: " .. tostring(ttd.selectedMap) .. "…")
+                    pcall(function() hum:MoveTo(targetPos) end)
                 else
                     setTtdStatus("Waiting for Lift queue (" .. tostring(ttd.selectedMap) .. ")…")
                 end
@@ -862,10 +880,26 @@ function M.init(ctx)
                 setTtdStatus("Lift not found for map: " .. tostring(ttd.selectedMap))
             end
         else
-            -- Di dalam Match: vote difficulty hanya sekali saat awal match (wave <= 1)
+            -- Di dalam Match: vote difficulty lewat tombol UI resmi atau remote terverifikasi
             local wave = readMatchWave()
             if (not wave or wave <= 1) and not isCoolingDown("voteDiff") then
-                fwFire("voteDiff", "VoteDifficulty", ttd.difficulty)
+                local pg = LocalPlayer:FindFirstChild("PlayerGui")
+                local votedUi = false
+                if pg then
+                    local matchGui = pg:FindFirstChild("Match")
+                    if matchGui then
+                        local targetLower = string.lower(tostring(ttd.difficulty or "Easy"))
+                        for _, d in ipairs(matchGui:GetDescendants()) do
+                            if d:IsA("GuiButton") and d.Visible and string.lower(d.Name):find(targetLower, 1, true) then
+                                votedUi = fireGuiButton(d)
+                                if votedUi then break end
+                            end
+                        end
+                    end
+                end
+                if not votedUi then
+                    fwFireSafe("voteDiff", "VoteDifficulty", ttd.difficulty)
+                end
                 actionBackoff["voteDiff"] = { fails = 0, nextAt = os.clock() + 6 }
             end
         end
@@ -877,37 +911,59 @@ function M.init(ctx)
             setTtdStatus("In Lobby — waiting for match.")
             return
         end
+        local cash = readMatchCash()
+        if cash ~= nil and cash < 50 then
+            setTtdStatus("Waiting for Cash ($" .. tostring(cash) .. ")…")
+            return
+        end
         local owned = getOwnedUnits()
         if #owned >= (tonumber(ttd.maxUnits) or 15) then
             return
         end
 
         local equipped = getEquippedTroops()
+        if #equipped == 0 then
+            setTtdStatus("No equipped units detected.")
+            return
+        end
+
         local unitArg = nil
         if ttd.unitSlot == "Auto (Equipped)" then
-            if #equipped > 0 then
-                placeCycleIdx = (placeCycleIdx % #equipped) + 1
-                unitArg = equipped[placeCycleIdx]
-            else
-                placeCycleIdx = (placeCycleIdx % 5) + 1
-                unitArg = placeCycleIdx
-            end
+            placeCycleIdx = (placeCycleIdx % #equipped) + 1
+            unitArg = equipped[placeCycleIdx]
         else
             local idx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
-            unitArg = equipped[idx] or idx
+            unitArg = equipped[idx] or equipped[1]
+        end
+
+        local placeRemoteName = hasVerifiedRemote("PlaceTroop") and "PlaceTroop"
+            or (hasVerifiedRemote("PlaceUnit") and "PlaceUnit" or nil)
+        if not placeRemoteName then
+            setTtdStatus("Place remote unverified in this mode (skipped to stay safe from kick).")
+            return
         end
 
         local cf = findBestPlaceCFrame(owned)
         setTtdStatus("Best Spot Place: " .. tostring(unitArg))
-        fwFire("place", "PlaceTroop", unitArg, cf)
+        fwFireSafe("place", placeRemoteName, unitArg, cf)
     end
 
     local function stepUpgradeOnce()
         if isInLobby() then
             return
         end
+        local cash = readMatchCash()
+        if cash ~= nil and cash < 50 then
+            return
+        end
         local wave = readMatchWave()
         if wave and wave < (tonumber(ttd.upgradeFromWave) or 1) then
+            return
+        end
+
+        local upgradeRemoteName = hasVerifiedRemote("UpgradeTroop") and "UpgradeTroop"
+            or (hasVerifiedRemote("UpgradeUnit") and "UpgradeUnit" or nil)
+        if not upgradeRemoteName then
             return
         end
 
@@ -940,7 +996,7 @@ function M.init(ctx)
         local target = eligible[1]
         if target and target.instance and target.instance.Parent then
             setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
-            fwFire("upgrade", "UpgradeTroop", target.instance)
+            fwFireSafe("upgrade", upgradeRemoteName, target.instance)
         end
     end
 
@@ -951,15 +1007,18 @@ function M.init(ctx)
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
 
         if ttd.autoSkip or ttd.autoFarm then
-            fwFire("skip", "SkipWave")
+            local clickedSkip = false
             if pg then
                 local matchGui = pg:FindFirstChild("Match")
                 if matchGui then
                     local skipBtn = matchGui:FindFirstChild("Skip", true)
                     if skipBtn and skipBtn:IsA("GuiButton") then
-                        fireGuiButton(skipBtn)
+                        clickedSkip = fireGuiButton(skipBtn)
                     end
                 end
+            end
+            if not clickedSkip then
+                fwFireSafe("skip", "SkipWave")
             end
         end
 
@@ -967,15 +1026,18 @@ function M.init(ctx)
             local results = pg and pg:FindFirstChild("ResultsGui")
             if results and results.Enabled ~= false then
                 setTtdStatus("Match finished — voting Next / Replay…")
-                fwFire("replay", "VoteReplay")
+                local clickedReplay = false
                 for _, d in ipairs(results:GetDescendants()) do
                     if d:IsA("GuiButton") and d.Visible then
                         local lname = string.lower(d.Name)
                         if lname:find("replay") or lname:find("again") or lname:find("next") then
-                            fireGuiButton(d)
-                            break
+                            clickedReplay = fireGuiButton(d)
+                            if clickedReplay then break end
                         end
                     end
+                end
+                if not clickedReplay then
+                    fwFireSafe("replay", "VoteReplay")
                 end
             end
         end
@@ -1072,6 +1134,16 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.0",
+            date = "2026-12-06",
+            items = {
+                "Eliminated Error Code 267 kicks in Match & Farm: never fires unverified remote names (checks GetIdentifierByName first)",
+                "Lobby Auto Play now walks naturally via Humanoid:MoveTo instead of instant CFrame teleport",
+                "Match controls (Difficulty Vote, Skip Wave, Replay/Next) prioritize safe UI button signals before remote fallback",
+                "Added Cash >= 50 & EquippedTroops validation before placement/upgrade",
+            },
+        },
         {
             version = "v2.0.2",
             date = "2026-12-06",
