@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.9)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.2.0)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -19,6 +19,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local PathfindingService = game:GetService("PathfindingService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
@@ -44,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.9"
+    local HUB_VERSION = ctx.version or "v2.2.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -1589,25 +1590,39 @@ function M.init(ctx)
         end
     end
 
+    local CURSOR_PIN_BIND = "QBX_TTD_PinCursor"
     local function clickWorldPoint(worldPos, camHeight, keepCamera)
         local cam = Workspace.CurrentCamera
         if not cam then
             return false
         end
+
+        local function performPinnedClick(vp)
+            local oldMouse = UserInputService:GetMouseLocation()
+            local okClick = pcall(function()
+                RunService:BindToRenderStep(CURSOR_PIN_BIND, Enum.RenderPriority.Input.Value + 1, function()
+                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+                end)
+                VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+                RunService.RenderStepped:Wait()
+                RunService.RenderStepped:Wait()
+                VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+                RunService.RenderStepped:Wait()
+                VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
+                task.wait(0.05)
+            end)
+            pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
+            pcall(function() VirtualInputManager:SendMouseMoveEvent(oldMouse.X, oldMouse.Y, game) end)
+            return okClick
+        end
+
         if keepCamera then
             local vp, onScreen = cam:WorldToViewportPoint(worldPos)
             if onScreen then
-                return pcall(function()
-                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-                    RunService.RenderStepped:Wait()
-                    VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-                    VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
-                    task.wait(0.03)
-                    VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-                    task.wait(0.06)
-                end)
+                return performPinnedClick(vp)
             end
         end
+
         isClickWorldRunning = true
         local oldType = cam.CameraType
         local oldCF = cam.CFrame
@@ -1615,13 +1630,7 @@ function M.init(ctx)
             cam.CameraType = Enum.CameraType.Scriptable
             cam.CFrame = CFrame.lookAt(worldPos + Vector3.new(0, camHeight or 16, 0.1), worldPos)
             local vp = cam:WorldToViewportPoint(worldPos)
-            VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-            RunService.RenderStepped:Wait()
-            VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
-            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
-            task.wait(0.03)
-            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
-            task.wait(0.06)
+            performPinnedClick(vp)
         end)
         cam.CameraType = oldType
         cam.CFrame = oldCF
@@ -2049,6 +2058,13 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.2.0",
+            date = "2026-12-07",
+            items = {
+                "Cursor-immune Auto Place Best Spot: binds cursor lock at RenderPriority.Input + 1 for 3 frames during placement so moving/idle mouse never drifts target, then restores original cursor position",
+            },
+        },
+        {
             version = "v2.1.9",
             date = "2026-12-07",
             items = {
@@ -2315,6 +2331,7 @@ function M.init(ctx)
     STATE.onCleanup(function()
         stopAllAutomation()
         restoreArenaCamera()
+        pcall(function() RunService:UnbindFromRenderStep(CURSOR_PIN_BIND) end)
         cachedTroopsFolder = nil
         cachedFramework = nil
         activeQueueId = nil
