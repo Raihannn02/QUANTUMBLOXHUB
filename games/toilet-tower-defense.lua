@@ -1,7 +1,15 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.0.0)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
+
+    Arsitektur Match & Farm:
+      - Menggunakan MultiboxFramework.Network (Fire/Invoke) + fallback UI/Remote aman.
+      - Auto Play / Start Match (Map, Player Count 1-5, Difficulty Vote: Easy/Medium/Hard/Nightmare/Endless).
+      - Auto Place Best Spot (deteksi jalur/waypoint/attacker otomatis, tanpa setting koordinat manual).
+      - Auto Upgrade (prioritas Lowest Level / Highest Level / Nearest Path + batas level & wave).
+      - Auto Next (Auto Skip Wave + Auto Replay / Next Match saat ResultsGui muncul).
+      - Seluruh loop memakai run-token & pcall + exponential backoff agar bebas zombie thread & error spam.
 ]]
 
 local Players = game:GetService("Players")
@@ -34,7 +42,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.1.1"
+    local HUB_VERSION = ctx.version or "v2.0.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -42,21 +50,26 @@ function M.init(ctx)
     ttd.fps = ttd.fps or 0
     ttd.ping = ttd.ping or 0
     ttd.players = ttd.players or 0
+
+    -- Match & Farm Config
     ttd.autoFarm = ttd.autoFarm == true
+    ttd.autoPlay = ttd.autoPlay == true
     ttd.autoPlace = ttd.autoPlace == true
     ttd.autoUpgrade = ttd.autoUpgrade == true
     ttd.autoSkip = ttd.autoSkip == true
     ttd.autoNext = ttd.autoNext == true
     ttd.autoClaim = ttd.autoClaim == true
     ttd.antiAfk = ttd.antiAfk == true
-    ttd.unitSlot = ttd.unitSlot or "Slot 1"
-    ttd.unitName = ttd.unitName or ""
-    ttd.placeMode = ttd.placeMode or "Around Character"
-    ttd.placeRadius = ttd.placeRadius or 12
-    ttd.maxUnits = ttd.maxUnits or 12
+
+    ttd.selectedMap = ttd.selectedMap or "ToiletCity"
+    ttd.playerCount = tonumber(ttd.playerCount) or 1
+    ttd.difficulty = ttd.difficulty or "Easy"
+    ttd.unitSlot = ttd.unitSlot or "Auto (Equipped)"
+    ttd.maxUnits = tonumber(ttd.maxUnits) or 15
     ttd.upgradePriority = ttd.upgradePriority or "Lowest Level"
-    ttd.maxUpgradeLevel = ttd.maxUpgradeLevel or 6
-    ttd.loopDelay = ttd.loopDelay or 0.8
+    ttd.maxUpgradeLevel = tonumber(ttd.maxUpgradeLevel) or 6
+    ttd.upgradeFromWave = tonumber(ttd.upgradeFromWave) or 1
+    ttd.loopDelay = tonumber(ttd.loopDelay) or 0.8
 
     local cfg = STATE.cfg or {}
     STATE.cfg = cfg
@@ -65,7 +78,7 @@ function M.init(ctx)
     cfg.boostFps = cfg.boostFps == true
 
     -- Run tokens untuk mencegah race condition & zombie loop saat toggle ON/OFF
-    local farmToken, placeToken, upgradeToken, nextToken, claimToken = 0, 0, 0, 0, 0
+    local farmToken, playToken, placeToken, upgradeToken, nextToken, claimToken = 0, 0, 0, 0, 0, 0
 
     local Window = UI.createWindow(STATE, WindUI, {
         title = "QUANTUMBLOXHUB",
@@ -74,151 +87,204 @@ function M.init(ctx)
     })
 
     -- ============================================================
-    -- Adapter Remote & State TTD (Aman di Lobby maupun Match)
+    -- MultiboxFramework & Network Adapter (Non-Blocking + Backoff)
     -- ============================================================
-    local remoteCache = { scannedAt = 0, count = 0, map = {} }
-    local actionBackoff = {} -- [key] = { fails = n, nextAt = os.clock() }
-    local cachedUnitFolder = nil
-
-    local REMOTE_PATTERNS = {
-        place = { "placeunit", "place_unit", "place", "spawnunit" },
-        upgrade = { "upgradeunit", "upgrade_unit", "upgrade" },
-        sell = { "sellunit", "sell_unit", "sell" },
-        skip = { "skipwave", "voteskip", "skip_wave", "skip" },
-        replay = { "votereplay", "replay", "playagain", "votenext", "nextmatch", "restart" },
-        claim = { "claim", "daily", "quest", "reward" },
-    }
-
-    local function discoverRemotes(force)
-        local now = os.clock()
-        -- Scan maksimal tiap 30 detik agar tidak membebani memori/CPU dengan GetDescendants()
-        if not force and remoteCache.scannedAt > 0 and (now - remoteCache.scannedAt) < 30 then
-            return remoteCache
+    local cachedFramework = nil
+    local function getFramework()
+        if cachedFramework then
+            return cachedFramework
         end
-        remoteCache.scannedAt = now
-        remoteCache.map = {}
-        remoteCache.count = 0
-
-        pcall(function()
-            for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
-                if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
-                    remoteCache.count = remoteCache.count + 1
-                    local lower = string.lower(obj.Name)
-                    for key, patterns in pairs(REMOTE_PATTERNS) do
-                        if not remoteCache.map[key] then
-                            for _, pat in ipairs(patterns) do
-                                if lower == pat or lower:find(pat, 1, true) then
-                                    remoteCache.map[key] = obj
-                                    break
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-        end)
-
-        return remoteCache
+        local mod = ReplicatedStorage:FindFirstChild("MultiboxFramework")
+        if not mod then
+            return nil
+        end
+        local ok, fw = pcall(require, mod)
+        if ok and type(fw) == "table" and fw.Loaded then
+            cachedFramework = fw
+            return fw
+        end
+        return nil
     end
 
-    local function isActionCoolingDown(key)
+    local actionBackoff = {} -- [key] = { fails = n, nextAt = os.clock() }
+    local function isCoolingDown(key)
         local b = actionBackoff[key]
         return b and os.clock() < b.nextAt
     end
 
-    local function recordActionResult(key, ok)
+    local function recordResult(key, ok)
         if ok then
             actionBackoff[key] = nil
             return
         end
         local b = actionBackoff[key] or { fails = 0, nextAt = 0 }
-        b.fails = math.min(b.fails + 1, 6)
-        local delay = math.min(2 ^ b.fails, 30) -- 2s, 4s, 8s, 16s, 30s max backoff
-        b.nextAt = os.clock() + delay
+        b.fails = math.min(b.fails + 1, 5)
+        b.nextAt = os.clock() + math.min(2 ^ b.fails, 30)
         actionBackoff[key] = b
     end
 
-    local function invokeOrFire(key, remote, ...)
-        if not remote or not remote.Parent then
-            recordActionResult(key, false)
-            return false, "remote missing"
-        end
-        if isActionCoolingDown(key) then
+    local function fwFire(key, eventName, ...)
+        if isCoolingDown(key) then
             return false, "cooldown"
         end
-        local args = { ... }
-        if remote:IsA("RemoteEvent") then
-            local ok, err = pcall(function()
-                remote:FireServer(table.unpack(args))
-            end)
-            recordActionResult(key, ok)
-            return ok, err
-        elseif remote:IsA("RemoteFunction") then
-            local ok, res = pcall(function()
-                return remote:InvokeServer(table.unpack(args))
-            end)
-            recordActionResult(key, ok)
-            return ok, res
+        local fw = getFramework()
+        if not (fw and fw.Network and type(fw.Network.Fire) == "function") then
+            recordResult(key, false)
+            return false, "network unavailable"
         end
-        recordActionResult(key, false)
-        return false, "unsupported remote"
+        local args = { ... }
+        local ok, err = pcall(function()
+            fw.Network.Fire(eventName, table.unpack(args))
+        end)
+        recordResult(key, ok)
+        return ok, err
     end
 
-    local function readNumericAttrOrStat(names)
-        for _, name in ipairs(names) do
-            local attr = LocalPlayer:GetAttribute(name)
-            if type(attr) == "number" then
-                return attr
-            end
+    local function fwInvoke(key, funcName, ...)
+        if isCoolingDown(key) then
+            return false, "cooldown"
         end
-        local ls = LocalPlayer:FindFirstChild("leaderstats")
-        if ls then
-            for _, name in ipairs(names) do
-                local valObj = ls:FindFirstChild(name)
-                if valObj and type(valObj.Value) == "number" then
-                    return valObj.Value
-                end
-            end
+        local fw = getFramework()
+        if not (fw and fw.Network and type(fw.Network.Invoke) == "function") then
+            recordResult(key, false)
+            return false, "network unavailable"
         end
-        for _, name in ipairs(names) do
-            local attr = ReplicatedStorage:GetAttribute(name)
-            if type(attr) == "number" then
-                return attr
-            end
-        end
-        return nil
+        local args = { ... }
+        local ok, res = pcall(function()
+            return fw.Network.Invoke(funcName, table.unpack(args))
+        end)
+        recordResult(key, ok)
+        return ok, res
     end
 
     local function isInLobby()
+        local fw = getFramework()
+        if fw and fw.Universe and type(fw.Universe.PlaceType) == "string" then
+            return fw.Universe.PlaceType == "Lobby"
+        end
         return game.PlaceId == LOBBY_PLACE_ID
     end
 
+    -- ============================================================
+    -- Game State Readers (Aman tanpa WaitForChild tak terbatas)
+    -- ============================================================
+    local function getEquippedTroops()
+        local fw = getFramework()
+        local list = {}
+        if fw and fw.PlrDataHandler and type(fw.PlrDataHandler.GetLocalPlayerData) == "function" then
+            pcall(function()
+                local data = fw.PlrDataHandler.GetLocalPlayerData()
+                if type(data) == "table" and type(data.EquippedTroops) == "table" then
+                    for _, unitId in ipairs(data.EquippedTroops) do
+                        table.insert(list, tostring(unitId))
+                    end
+                end
+            end)
+        end
+        return list
+    end
+
+    local function getAvailableMaps()
+        local fw = getFramework()
+        local maps = {}
+        if fw and fw.SharedData and type(fw.SharedData.MapDatas) == "table" then
+            for mapId, _ in pairs(fw.SharedData.MapDatas) do
+                table.insert(maps, tostring(mapId))
+            end
+            table.sort(maps)
+        end
+        if #maps == 0 then
+            maps = { "ToiletCity", "PalmParadise", "Desert", "CameramanHQ", "ToiletHQ", "ToiletLab", "ToiletFortress" }
+        end
+        return maps
+    end
+
+    local function parseCurrencyText(txt)
+        if type(txt) ~= "string" then
+            return nil
+        end
+        local clean = txt:gsub(",", ""):gsub("%$", "")
+        local num = tonumber(string.match(clean, "(%d+%.?%d*)"))
+        return num
+    end
+
+    local function readMatchCash()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            local matchGui = pg:FindFirstChild("Match")
+            if matchGui then
+                local mf = matchGui:FindFirstChild("MoneyFrame")
+                if mf then
+                    for _, d in ipairs(mf:GetDescendants()) do
+                        if d:IsA("TextLabel") and d.Text:find("%$") then
+                            local v = parseCurrencyText(d.Text)
+                            if v then return v end
+                        end
+                    end
+                end
+            end
+        end
+        local attr = LocalPlayer:GetAttribute("Money") or LocalPlayer:GetAttribute("Cash")
+        return type(attr) == "number" and attr or nil
+    end
+
+    local function readMatchWave()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        if pg then
+            for _, d in ipairs(pg:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Visible then
+                    local w = string.match(d.Text, "^[Ww]ave%s*(%d+)")
+                    if w then
+                        return tonumber(w)
+                    end
+                end
+            end
+        end
+        local attr = ReplicatedStorage:GetAttribute("Wave") or ReplicatedStorage:GetAttribute("CurrentWave")
+        return type(attr) == "number" and attr or nil
+    end
+
+    local function fireGuiButton(btn)
+        if not btn or not btn:IsA("GuiButton") or not btn.Visible then
+            return false
+        end
+        if type(firesignal) == "function" then
+            local ok = pcall(function()
+                firesignal(btn.Activated)
+            end)
+            if ok then return true end
+        end
+        return false
+    end
+
+    -- ============================================================
+    -- Unit & Best Spot Placement Engine (Tanpa Setting Manual)
+    -- ============================================================
+    local cachedTroopsFolder = nil
     local function getOwnedUnits()
         local units = {}
         local uid = LocalPlayer.UserId
         local uname = LocalPlayer.Name
 
-        if not cachedUnitFolder or not cachedUnitFolder.Parent then
-            cachedUnitFolder = nil
-            local folders = { "Units", "Towers", "PlacedUnits", "Troops" }
-            for _, fname in ipairs(folders) do
-                local f = Workspace:FindFirstChild(fname)
-                if f then
-                    cachedUnitFolder = f
-                    break
-                end
-            end
+        if not cachedTroopsFolder or not cachedTroopsFolder.Parent then
+            cachedTroopsFolder = Workspace:FindFirstChild("Troops")
+                or Workspace:FindFirstChild("Units")
+                or Workspace:FindFirstChild("PlacedUnits")
         end
-
-        if not cachedUnitFolder then
+        if not cachedTroopsFolder then
             return units
         end
 
-        for _, unit in ipairs(cachedUnitFolder:GetChildren()) do
-            local ok, ownerRaw, lvl, pos = pcall(function()
-                local ownerAttr = unit:GetAttribute("Owner") or unit:GetAttribute("Player") or unit:GetAttribute("UserId")
-                local ownerVal = unit:FindFirstChild("Owner") or unit:FindFirstChild("Player")
-                local raw = ownerAttr or (ownerVal and ownerVal.Value)
+        for _, unit in ipairs(cachedTroopsFolder:GetChildren()) do
+            local ok, isMine, lvl, pos = pcall(function()
+                local ownerAttr = unit:GetAttribute("Owner")
+                    or unit:GetAttribute("OwnerId")
+                    or unit:GetAttribute("Player")
+                    or unit:GetAttribute("UserId")
+                local ownerObj = unit:FindFirstChild("Owner") or unit:FindFirstChild("Player")
+                local rawOwner = ownerAttr or (ownerObj and ownerObj.Value)
+                local mine = (rawOwner == uid or rawOwner == uname or rawOwner == LocalPlayer)
+
                 local l = unit:GetAttribute("Level")
                     or unit:GetAttribute("Upgrade")
                     or (unit:FindFirstChild("Level") and unit.Level.Value)
@@ -226,52 +292,123 @@ function M.init(ctx)
                 local p = (unit:IsA("Model") and unit:GetPivot().Position)
                     or (unit:IsA("BasePart") and unit.Position)
                     or Vector3.zero
-                return raw, l, p
+                return mine, tonumber(l) or 1, p
             end)
-            if ok and (ownerRaw == uid or ownerRaw == uname or ownerRaw == LocalPlayer) then
-                table.insert(units, {
-                    instance = unit,
-                    level = tonumber(lvl) or 1,
-                    pos = pos,
-                })
+            if ok and isMine then
+                table.insert(units, { instance = unit, level = lvl, pos = pos })
             end
         end
         return units
     end
 
-    local function computePlaceCFrame()
-        local basePos = ttd.savedSpot
-        if not basePos or ttd.placeMode == "Around Character" then
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                basePos = hrp.Position
+    local function collectPathPoints()
+        local points = {}
+        local function addFromContainer(container)
+            if not container then return end
+            for _, d in ipairs(container:GetDescendants()) do
+                if d:IsA("BasePart") and (d.Name:match("^%d+$") or d.Name:lower():find("way") or d.Name:lower():find("node") or d.Name:lower():find("path")) then
+                    table.insert(points, d.Position)
+                end
             end
         end
-        if not basePos then
-            basePos = Vector3.new(0, 5, 0)
+
+        -- 1. Cari folder Waypoints / Path di Workspace atau Map aktif
+        addFromContainer(Workspace:FindFirstChild("Waypoints"))
+        addFromContainer(Workspace:FindFirstChild("Path"))
+        if #points == 0 then
+            for _, child in ipairs(Workspace:GetChildren()) do
+                if child:IsA("Model") or child:IsA("Folder") then
+                    local wp = child:FindFirstChild("Waypoints") or child:FindFirstChild("Path") or child:FindFirstChild("Nodes")
+                    if wp then
+                        addFromContainer(wp)
+                        if #points > 0 then break end
+                    end
+                end
+            end
         end
 
-        local angle = math.random() * math.pi * 2
-        local dist = math.random() * math.max(2, tonumber(ttd.placeRadius) or 12)
-        local target = basePos + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
+        -- 2. Tambahkan posisi Attackers aktif sebagai referensi jalur real-time
+        local attackers = Workspace:FindFirstChild("Attackers")
+        if attackers then
+            for i, atk in ipairs(attackers:GetChildren()) do
+                if i > 8 then break end
+                local ok, pos = pcall(function()
+                    return atk:IsA("Model") and atk:GetPivot().Position or (atk:IsA("BasePart") and atk.Position)
+                end)
+                if ok and pos then
+                    table.insert(points, pos)
+                end
+            end
+        end
 
-        -- Raycast ke bawah agar posisi menempel di lantai/ground valid
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        if LocalPlayer.Character then
-            params.FilterDescendantsInstances = { LocalPlayer.Character }
-        end
-        local hit = Workspace:Raycast(target + Vector3.new(0, 20, 0), Vector3.new(0, -60, 0), params)
-        if hit then
-            target = hit.Position
-        end
-        return CFrame.new(target)
+        return points
     end
 
-    local function getSelectedSlotIndex()
-        local num = tonumber(string.match(tostring(ttd.unitSlot or "Slot 1"), "%d+"))
-        return math.clamp(num or 1, 1, 6)
+    local function isSpotFree(candidatePos, ownedUnits)
+        for _, u in ipairs(ownedUnits) do
+            local dx = candidatePos.X - u.pos.X
+            local dz = candidatePos.Z - u.pos.Z
+            if (dx * dx + dz * dz) < (3.4 * 3.4) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function raycastGround(pos)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = {}
+        if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+        if cachedTroopsFolder then table.insert(ignore, cachedTroopsFolder) end
+        local atk = Workspace:FindFirstChild("Attackers")
+        if atk then table.insert(ignore, atk) end
+        params.FilterDescendantsInstances = ignore
+
+        local hit = Workspace:Raycast(pos + Vector3.new(0, 24, 0), Vector3.new(0, -64, 0), params)
+        if hit and hit.Normal.Y > 0.65 then
+            return hit.Position
+        end
+        return nil
+    end
+
+    -- Memilih titik penempatan terbaik otomatis di sepanjang jalur musuh tanpa input manual
+    local function findBestPlaceCFrame(ownedUnits)
+        local pathPts = collectPathPoints()
+        local anchors = {}
+
+        if #pathPts > 0 then
+            -- Prioritaskan titik tengah jalur & tikungan (sebaran merata sepanjang rute)
+            local step = math.max(1, math.floor(#pathPts / 6))
+            for i = 1, #pathPts, step do
+                table.insert(anchors, pathPts[i])
+            end
+        else
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            table.insert(anchors, hrp and hrp.Position or Vector3.new(0, 5, 0))
+        end
+
+        -- Evaluasi kandidat offset di sisi kiri/kanan jalur (jarak 4.5 - 9 studs dari pusat jalur)
+        local offsets = { 5, -5, 7.5, -7.5, 10, -10 }
+        for _, anchor in ipairs(anchors) do
+            for angleIdx = 0, 5 do
+                local angle = (angleIdx / 6) * math.pi * 2
+                for _, dist in ipairs(offsets) do
+                    local probe = anchor + Vector3.new(math.cos(angle) * math.abs(dist), 0, math.sin(angle) * math.abs(dist))
+                    local ground = raycastGround(probe)
+                    if ground and isSpotFree(ground, ownedUnits) then
+                        return CFrame.new(ground)
+                    end
+                end
+            end
+        end
+
+        -- Fallback aman di sekitar karakter
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local fallback = (hrp and hrp.Position or Vector3.new(0, 5, 0)) + Vector3.new(math.random(-8, 8), 0, math.random(-8, 8))
+        return CFrame.new(raycastGround(fallback) or fallback)
     end
 
     -- ============================================================
@@ -285,12 +422,12 @@ function M.init(ctx)
     TabDashboard:Section({ Title = "Live Telemetry", Icon = "activity" })
 
     local Stat = {}
-    local statOrder = { "mode", "wave", "cash", "remotes", "fps", "ping", "players", "identity" }
+    local statOrder = { "mode", "wave", "cash", "equipped", "fps", "ping", "players", "identity" }
     local statTitles = {
         mode = "Game Mode",
         wave = "Current Wave",
         cash = "Match Cash",
-        remotes = "Remote Adapter",
+        equipped = "Equipped Units",
         fps = "Frame Rate",
         ping = "Network Latency",
         players = "Server Population",
@@ -304,14 +441,8 @@ function M.init(ctx)
         })
     end
 
-    TabDashboard:Section({ Title = "Quick Guide", Icon = "book-open" })
-    TabDashboard:Paragraph({
-        Title = "Controls & Isolation",
-        Desc = "Press RightShift to toggle the UI. Toilet Tower Defense runs in its own isolated module (PlaceId 13775256536 / Universe 4778845442) with zero impact on Own A World.",
-    })
-
     -- ============================================================
-    -- Tab 2: Match & Farm
+    -- Tab 2: Match & Farm (Perombakan Total)
     -- ============================================================
     local TabMatch = Window:Tab({
         Title = "Match & Farm",
@@ -327,32 +458,31 @@ function M.init(ctx)
         end)
     end
 
-    TabMatch:Section({ Title = "Master Automation", Icon = "play" })
-
-    local startFarmLoop
-    local startPlaceLoop
-    local startUpgradeLoop
-    local startNextLoop
-    local startClaimLoop
+    local startFarmLoop, startPlayLoop, startPlaceLoop, startUpgradeLoop, startNextLoop, startClaimLoop
 
     local function stopAllAutomation()
         farmToken = farmToken + 1
+        playToken = playToken + 1
         placeToken = placeToken + 1
         upgradeToken = upgradeToken + 1
         nextToken = nextToken + 1
         claimToken = claimToken + 1
         ttd.autoFarm = false
+        ttd.autoPlay = false
         ttd.autoPlace = false
         ttd.autoUpgrade = false
         ttd.autoSkip = false
         ttd.autoNext = false
         ttd.autoClaim = false
-        setTtdStatus("Idle — all TTD automation stopped cleanly.")
+        setTtdStatus("Idle — all Match & Farm automation stopped cleanly.")
     end
+
+    -- ---------- 1. Master Automation ----------
+    TabMatch:Section({ Title = "Master Automation", Icon = "play" })
 
     TabMatch:Toggle({
         Title = "Auto Farm (Match Loop)",
-        Desc = "Master switch — coordinates Auto Place, Auto Upgrade, Auto Skip & Auto Next in matches",
+        Desc = "Master switch — orchestrates Auto Place Best Spot, Auto Upgrade & Auto Next in matches",
         Value = ttd.autoFarm,
         Flag = "ttd_auto_farm",
         Callback = function(state)
@@ -378,61 +508,78 @@ function M.init(ctx)
         end,
     })
 
-    TabMatch:Section({ Title = "Auto Place Unit", Icon = "plus-square" })
+    -- ---------- 2. Auto Play / Start + Player Count + Difficulty Vote ----------
+    TabMatch:Section({ Title = "Auto Play & Match Setup", Icon = "users" })
 
     TabMatch:Dropdown({
-        Title = "Unit Hotbar Slot",
-        Desc = "Select which unit slot (1-6) to place automatically",
-        Values = { "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6" },
+        Title = "Target Map",
+        Desc = "Map used when creating a match from Lobby",
+        Values = getAvailableMaps(),
+        Value = ttd.selectedMap,
+        Flag = "ttd_selected_map",
+        Callback = function(selected)
+            if type(selected) == "table" then selected = selected[1] end
+            ttd.selectedMap = tostring(selected or "ToiletCity")
+        end,
+    })
+
+    TabMatch:Dropdown({
+        Title = "Player Count",
+        Desc = "Player limit when starting a match (1 = Solo, 2, 3, etc.)",
+        Values = { "1", "2", "3", "4", "5" },
+        Value = tostring(ttd.playerCount),
+        Flag = "ttd_player_count",
+        Callback = function(selected)
+            if type(selected) == "table" then selected = selected[1] end
+            ttd.playerCount = tonumber(selected) or 1
+        end,
+    })
+
+    TabMatch:Dropdown({
+        Title = "Difficulty Vote",
+        Desc = "Difficulty selected for Lobby match & voted inside Match",
+        Values = { "Easy", "Medium", "Hard", "Nightmare", "Endless" },
+        Value = ttd.difficulty,
+        Flag = "ttd_difficulty",
+        Callback = function(selected)
+            if type(selected) == "table" then selected = selected[1] end
+            ttd.difficulty = tostring(selected or "Easy")
+        end,
+    })
+
+    TabMatch:Toggle({
+        Title = "Auto Play / Start Match",
+        Desc = "Lobby: creates/starts match with Player Count & Difficulty  |  Match: votes Difficulty",
+        Value = ttd.autoPlay,
+        Flag = "ttd_auto_play",
+        Callback = function(state)
+            ttd.autoPlay = state
+            playToken = playToken + 1
+            if state then
+                startPlayLoop(playToken)
+            end
+            STATE.notify("Auto Play", state and "Enabled" or "Disabled")
+        end,
+    })
+
+    -- ---------- 3. Auto Place Best Spot ----------
+    TabMatch:Section({ Title = "Auto Place Best Spot", Icon = "map-pin" })
+
+    TabMatch:Dropdown({
+        Title = "Unit Selection",
+        Desc = "Auto cycles your equipped hotbar slots, or pick a specific slot (1-6)",
+        Values = { "Auto (Equipped)", "Slot 1", "Slot 2", "Slot 3", "Slot 4", "Slot 5", "Slot 6" },
         Value = ttd.unitSlot,
         Flag = "ttd_unit_slot",
         Callback = function(selected)
-            if type(selected) == "table" then
-                selected = selected[1]
-            end
-            ttd.unitSlot = tostring(selected or "Slot 1")
-        end,
-    })
-
-    TabMatch:Input({
-        Title = "Unit Name (Optional)",
-        Desc = "Leave blank to use slot index, or type exact unit ID/name if required",
-        Value = ttd.unitName,
-        Placeholder = "e.g. Cameraman",
-        Flag = "ttd_unit_name",
-        Callback = function(value)
-            ttd.unitName = tostring(value or "")
-        end,
-    })
-
-    TabMatch:Dropdown({
-        Title = "Placement Mode",
-        Desc = "Where units should be placed",
-        Values = { "Around Character", "Saved Spot" },
-        Value = ttd.placeMode,
-        Flag = "ttd_place_mode",
-        Callback = function(selected)
-            if type(selected) == "table" then
-                selected = selected[1]
-            end
-            ttd.placeMode = tostring(selected or "Around Character")
-        end,
-    })
-
-    TabMatch:Slider({
-        Title = "Placement Radius",
-        Desc = "Spread radius (studs) around target position",
-        Value = { Min = 4, Max = 30, Default = ttd.placeRadius },
-        Step = 1,
-        Flag = "ttd_place_radius",
-        Callback = function(value)
-            ttd.placeRadius = value
+            if type(selected) == "table" then selected = selected[1] end
+            ttd.unitSlot = tostring(selected or "Auto (Equipped)")
         end,
     })
 
     TabMatch:Slider({
         Title = "Max Placed Units",
-        Desc = "Stop placing once you own this many units",
+        Desc = "Maximum units to place automatically in a match",
         Value = { Min = 1, Max = 25, Default = ttd.maxUnits },
         Step = 1,
         Flag = "ttd_max_units",
@@ -441,44 +588,9 @@ function M.init(ctx)
         end,
     })
 
-    local SpotInfo = TabMatch:Paragraph({
-        Title = "Saved Placement Spot",
-        Desc = ttd.savedSpot
-            and string.format("Locked: (%.1f, %.1f, %.1f)", ttd.savedSpot.X, ttd.savedSpot.Y, ttd.savedSpot.Z)
-            or "Not set (uses character position)",
-    })
-
-    TabMatch:Button({
-        Title = "Set Place Spot",
-        Desc = "Lock your current position as the placement anchor",
-        Callback = function()
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                ttd.savedSpot = hrp.Position
-                ttd.placeMode = "Saved Spot"
-                local msg = string.format("Locked: (%.1f, %.1f, %.1f)", hrp.Position.X, hrp.Position.Y, hrp.Position.Z)
-                pcall(function() SpotInfo:SetDesc(msg) end)
-                STATE.notify("TTD Spot", msg)
-            else
-                STATE.notify("TTD Spot", "Character not spawned yet.")
-            end
-        end,
-    })
-
-    TabMatch:Button({
-        Title = "Clear Place Spot",
-        Desc = "Reset saved placement anchor",
-        Callback = function()
-            ttd.savedSpot = nil
-            pcall(function() SpotInfo:SetDesc("Not set (uses character position)") end)
-            STATE.notify("TTD Spot", "Placement spot cleared.")
-        end,
-    })
-
     TabMatch:Toggle({
-        Title = "Auto Place Unit",
-        Desc = "Automatically places units in matches up to Max Placed Units",
+        Title = "Auto Place Best Spot",
+        Desc = "Automatically finds optimal path/ground spots and places units (no manual setup)",
         Value = ttd.autoPlace,
         Flag = "ttd_auto_place",
         Callback = function(state)
@@ -491,25 +603,24 @@ function M.init(ctx)
         end,
     })
 
+    -- ---------- 4. Auto Upgrade ----------
     TabMatch:Section({ Title = "Auto Upgrade", Icon = "arrow-up-circle" })
 
     TabMatch:Dropdown({
         Title = "Upgrade Priority",
         Desc = "Order to upgrade your placed units",
-        Values = { "Lowest Level", "Nearest First" },
+        Values = { "Lowest Level", "Highest Level", "Nearest Path" },
         Value = ttd.upgradePriority,
         Flag = "ttd_upgrade_priority",
         Callback = function(selected)
-            if type(selected) == "table" then
-                selected = selected[1]
-            end
+            if type(selected) == "table" then selected = selected[1] end
             ttd.upgradePriority = tostring(selected or "Lowest Level")
         end,
     })
 
     TabMatch:Slider({
         Title = "Max Upgrade Level",
-        Desc = "Target maximum upgrade tier per unit",
+        Desc = "Stop upgrading a unit once it reaches this level",
         Value = { Min = 1, Max = 10, Default = ttd.maxUpgradeLevel },
         Step = 1,
         Flag = "ttd_max_upgrade",
@@ -518,9 +629,20 @@ function M.init(ctx)
         end,
     })
 
+    TabMatch:Slider({
+        Title = "Upgrade From Wave",
+        Desc = "Start upgrading only when current wave reaches this number",
+        Value = { Min = 1, Max = 50, Default = ttd.upgradeFromWave },
+        Step = 1,
+        Flag = "ttd_upgrade_wave",
+        Callback = function(value)
+            ttd.upgradeFromWave = value
+        end,
+    })
+
     TabMatch:Toggle({
         Title = "Auto Upgrade",
-        Desc = "Automatically upgrades your placed units when eligible",
+        Desc = "Automatically upgrades placed units without spamming when max or low cash",
         Value = ttd.autoUpgrade,
         Flag = "ttd_auto_upgrade",
         Callback = function(state)
@@ -533,11 +655,12 @@ function M.init(ctx)
         end,
     })
 
+    -- ---------- 5. Auto Next & Utilities ----------
     TabMatch:Section({ Title = "Auto Next & Utilities", Icon = "fast-forward" })
 
     TabMatch:Toggle({
         Title = "Auto Skip Wave",
-        Desc = "Automatically votes/skips waves during matches",
+        Desc = "Automatically skips waves during matches",
         Value = ttd.autoSkip,
         Flag = "ttd_auto_skip",
         Callback = function(state)
@@ -552,7 +675,7 @@ function M.init(ctx)
 
     TabMatch:Toggle({
         Title = "Auto Next / Replay Match",
-        Desc = "Automatically votes Replay / Next Match when a round finishes",
+        Desc = "Automatically votes Replay / Next Match when Results screen appears",
         Value = ttd.autoNext,
         Flag = "ttd_auto_next",
         Callback = function(state)
@@ -567,7 +690,7 @@ function M.init(ctx)
 
     TabMatch:Toggle({
         Title = "Auto Claim Rewards",
-        Desc = "Periodically claims daily/quest rewards when in Lobby",
+        Desc = "Claims Christmas Pass / Advent rewards periodically in Lobby",
         Value = ttd.autoClaim,
         Flag = "ttd_auto_claim",
         Callback = function(state)
@@ -607,7 +730,7 @@ function M.init(ctx)
 
     TabMatch:Toggle({
         Title = "Anti-AFK",
-        Desc = "Prevents idle disconnect while waiting in Lobby or endless matches",
+        Desc = "Prevents idle disconnect in Lobby or endless matches",
         Value = ttd.antiAfk,
         Flag = "ttd_anti_afk",
         Callback = function(state)
@@ -627,36 +750,92 @@ function M.init(ctx)
     })
 
     -- ============================================================
-    -- Engine Loops (Token-Guarded & Cleanup-Safe)
+    -- Engine Implementations (Safe, Token-Guarded, Backoff-Protected)
     -- ============================================================
+    local activeQueueId = nil
+    local fw = getFramework()
+    if fw and fw.Network and type(fw.Network.Fired) == "function" then
+        pcall(function()
+            local sig = fw.Network.Fired("QueueLeaderChanged")
+            if sig and sig.Connect then
+                STATE.connect(sig, function(info)
+                    if type(info) == "table" and info.queueLeader == LocalPlayer then
+                        activeQueueId = info.queueId
+                    elseif type(info) == "table" and activeQueueId == info.queueId and info.queueLeader ~= LocalPlayer then
+                        activeQueueId = nil
+                    end
+                end)
+            end
+        end)
+    end
+
+    local function stepPlayOnce()
+        if isInLobby() then
+            if activeQueueId then
+                setTtdStatus("In Lift queue — setting " .. ttd.difficulty .. " & starting…")
+                fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, ttd.difficulty)
+                fwFire("liftStart", "StartTeleport", activeQueueId)
+                return
+            end
+            if not isCoolingDown("customMatch") then
+                setTtdStatus(string.format("Creating match: %s (%s, %dP)…", ttd.selectedMap, ttd.difficulty, ttd.playerCount))
+                local ok = fwInvoke("customMatch", "CustomMatch_Create", ttd.playerCount, ttd.difficulty, ttd.selectedMap)
+                if not ok then
+                    -- Cooldown ekstra agar tidak spam CustomMatch_Create
+                    actionBackoff["customMatch"] = { fails = 2, nextAt = os.clock() + 6 }
+                else
+                    actionBackoff["customMatch"] = { fails = 0, nextAt = os.clock() + 8 }
+                end
+            end
+        else
+            -- Di dalam Match: vote difficulty jika UI voting / wave 0 masih aktif
+            local wave = readMatchWave()
+            if not wave or wave <= 1 then
+                fwFire("voteDiff", "VoteDifficulty", ttd.difficulty)
+            end
+        end
+    end
+
+    local placeCycleIdx = 0
     local function stepPlaceOnce()
         if isInLobby() then
-            setTtdStatus("In Lobby — waiting for match to start Auto Place.")
-            return
-        end
-        local remotes = discoverRemotes(false).map
-        if not remotes.place then
-            setTtdStatus("Place remote not found in this place.")
+            setTtdStatus("In Lobby — waiting for match.")
             return
         end
         local owned = getOwnedUnits()
-        if #owned >= (tonumber(ttd.maxUnits) or 12) then
+        if #owned >= (tonumber(ttd.maxUnits) or 15) then
             return
         end
-        local unitArg = (ttd.unitName ~= "" and ttd.unitName) or getSelectedSlotIndex()
-        local cf = computePlaceCFrame()
-        setTtdStatus("Placing unit (" .. tostring(unitArg) .. ")…")
-        invokeOrFire("place", remotes.place, unitArg, cf)
+
+        local equipped = getEquippedTroops()
+        local unitArg = nil
+        if ttd.unitSlot == "Auto (Equipped)" then
+            if #equipped > 0 then
+                placeCycleIdx = (placeCycleIdx % #equipped) + 1
+                unitArg = equipped[placeCycleIdx]
+            else
+                placeCycleIdx = (placeCycleIdx % 5) + 1
+                unitArg = placeCycleIdx
+            end
+        else
+            local idx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
+            unitArg = equipped[idx] or idx
+        end
+
+        local cf = findBestPlaceCFrame(owned)
+        setTtdStatus("Best Spot Place: " .. tostring(unitArg))
+        fwFire("place", "PlaceTroop", unitArg, cf)
     end
 
     local function stepUpgradeOnce()
         if isInLobby() then
             return
         end
-        local remotes = discoverRemotes(false).map
-        if not remotes.upgrade then
+        local wave = readMatchWave()
+        if wave and wave < (tonumber(ttd.upgradeFromWave) or 1) then
             return
         end
+
         local owned = getOwnedUnits()
         if #owned == 0 then
             return
@@ -673,23 +852,20 @@ function M.init(ctx)
             return
         end
 
-        if ttd.upgradePriority == "Nearest First" then
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local ref = hrp and hrp.Position or Vector3.zero
-            table.sort(eligible, function(a, b)
-                return (a.pos - ref).Magnitude < (b.pos - ref).Magnitude
-            end)
+        if ttd.upgradePriority == "Highest Level" then
+            table.sort(eligible, function(a, b) return a.level > b.level end)
+        elseif ttd.upgradePriority == "Nearest Path" then
+            local pts = collectPathPoints()
+            local ref = pts[1] or Vector3.zero
+            table.sort(eligible, function(a, b) return (a.pos - ref).Magnitude < (b.pos - ref).Magnitude end)
         else
-            table.sort(eligible, function(a, b)
-                return a.level < b.level
-            end)
+            table.sort(eligible, function(a, b) return a.level < b.level end)
         end
 
         local target = eligible[1]
         if target and target.instance and target.instance.Parent then
             setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
-            invokeOrFire("upgrade", remotes.upgrade, target.instance)
+            fwFire("upgrade", "UpgradeTroop", target.instance)
         end
     end
 
@@ -697,28 +873,66 @@ function M.init(ctx)
         if isInLobby() then
             return
         end
-        local remotes = discoverRemotes(false).map
-        if (ttd.autoSkip or ttd.autoFarm) and remotes.skip then
-            invokeOrFire("skip", remotes.skip)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+
+        if ttd.autoSkip or ttd.autoFarm then
+            fwFire("skip", "SkipWave")
+            if pg then
+                local matchGui = pg:FindFirstChild("Match")
+                if matchGui then
+                    local skipBtn = matchGui:FindFirstChild("Skip", true)
+                    if skipBtn and skipBtn:IsA("GuiButton") then
+                        fireGuiButton(skipBtn)
+                    end
+                end
+            end
         end
-        if (ttd.autoNext or ttd.autoFarm) and remotes.replay then
-            invokeOrFire("replay", remotes.replay)
+
+        if ttd.autoNext or ttd.autoFarm then
+            local results = pg and pg:FindFirstChild("ResultsGui")
+            if results and results.Enabled ~= false then
+                setTtdStatus("Match finished — voting Next / Replay…")
+                fwFire("replay", "VoteReplay")
+                for _, d in ipairs(results:GetDescendants()) do
+                    if d:IsA("GuiButton") and d.Visible then
+                        local lname = string.lower(d.Name)
+                        if lname:find("replay") or lname:find("again") or lname:find("next") then
+                            fireGuiButton(d)
+                            break
+                        end
+                    end
+                end
+            end
         end
+    end
+
+    startPlayLoop = function(token)
+        STATE.spawn(function()
+            while STATE.alive() and ttd.autoPlay and token == playToken do
+                pcall(stepPlayOnce)
+                task.wait(2.0)
+            end
+        end)
     end
 
     startFarmLoop = function(token)
         STATE.spawn(function()
             while STATE.alive() and ttd.autoFarm and token == farmToken do
                 if isInLobby() then
-                    setTtdStatus("Auto Farm active (In Lobby — waiting for match).")
+                    if ttd.autoPlay then
+                        pcall(stepPlayOnce)
+                    else
+                        setTtdStatus("Auto Farm active (In Lobby — enable Auto Play to start match).")
+                    end
+                    task.wait(2.0)
                 else
                     pcall(stepPlaceOnce)
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
                     pcall(stepUpgradeOnce)
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
                     pcall(stepNextOnce)
+                    task.wait(math.max(0.3, tonumber(ttd.loopDelay) or 0.8))
                 end
-                task.wait(math.max(0.3, tonumber(ttd.loopDelay) or 0.8))
             end
         end)
     end
@@ -759,10 +973,15 @@ function M.init(ctx)
     startClaimLoop = function(token)
         STATE.spawn(function()
             while STATE.alive() and ttd.autoClaim and token == claimToken do
-                local remotes = discoverRemotes(false).map
-                if remotes.claim then
-                    setTtdStatus("Checking claimable rewards…")
-                    invokeOrFire("claim", remotes.claim)
+                if isInLobby() and not isCoolingDown("claimAll") then
+                    pcall(function()
+                        local cp = ReplicatedStorage:FindFirstChild("ChristmasPass")
+                        local claimAll = cp and cp:FindFirstChild("ClaimAll")
+                        if claimAll and claimAll:IsA("RemoteEvent") then
+                            claimAll:FireServer()
+                        end
+                    end)
+                    actionBackoff["claimAll"] = { fails = 0, nextAt = os.clock() + 15 }
                 end
                 task.wait(5.0)
             end
@@ -779,32 +998,22 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.0.0",
+            date = "2026-12-06",
+            items = {
+                "Complete Match & Farm overhaul aligned with MultiboxFramework.Network",
+                "Added Auto Play / Start Match with Target Map, Player Count (1-5), and Difficulty Vote (Easy..Endless)",
+                "Added Auto Place Best Spot (automatic path/waypoint/ground detection, no manual coordinates)",
+                "Added Auto Upgrade with Priority (Lowest/Highest/Nearest Path), Max Level & From Wave",
+                "Added Auto Skip Wave & Auto Next / Replay Match + exponential backoff on failures",
+            },
+        },
+        {
             version = "v1.1.1",
             date = "2026-12-06",
             items = {
-                "Hardened all TTD loops with pcall guards and exponential backoff (2s..30s) on failed remote calls",
-                "Reduced ReplicatedStorage/Workspace scan frequency & cached unit folder to lower memory/CPU usage",
-                "Logo fetch now caches once per session so slow HTTP never retries repeatedly",
-            },
-        },
-        {
-            version = "v1.1.0",
-            date = "2026-12-06",
-            items = {
-                "Added Auto Farm (Match Loop) master switch",
-                "Added Auto Place Unit (Slot 1-6, Saved Spot / Around Character, Radius & Max Units)",
-                "Added Auto Upgrade (Lowest Level / Nearest First priority & Max Level)",
-                "Added Auto Skip Wave, Auto Next / Replay Match, and Auto Claim Rewards",
-                "Token-guarded loops & clean unload to prevent zombie threads",
-            },
-        },
-        {
-            version = "v1.0.0",
-            date = "2026-12-06",
-            items = {
-                "Initial isolated Toilet Tower Defense module",
-                "Auto-detection for Lobby (13775256536) & Match sub-places (Universe 4778845442)",
-                "Live Telemetry Dashboard + Anti-AFK + Common Performance Settings",
+                "Hardened loops with pcall guards and exponential backoff",
+                "Reduced scan frequency & cached unit folder",
             },
         },
     }
@@ -867,13 +1076,14 @@ function M.init(ctx)
         ttd.players = #Players:GetPlayers()
         ttd.ping = readPing()
 
-        local modeText = isInLobby()
+        local lobby = isInLobby()
+        local modeText = lobby
             and ("Lobby (PlaceId " .. tostring(game.PlaceId) .. ")")
-            or ("Match / Sub-Place (PlaceId " .. tostring(game.PlaceId) .. ")")
+            or ("Match (PlaceId " .. tostring(game.PlaceId) .. ")")
 
-        local wave = readNumericAttrOrStat({ "Wave", "CurrentWave" })
-        local cash = readNumericAttrOrStat({ "Cash", "Money", "Coins", "Gems" })
-        local remInfo = discoverRemotes(false)
+        local wave = readMatchWave()
+        local cash = readMatchCash()
+        local eq = getEquippedTroops()
 
         local identity = LocalPlayer.Name
         if LocalPlayer.DisplayName and LocalPlayer.DisplayName ~= LocalPlayer.Name then
@@ -884,9 +1094,9 @@ function M.init(ctx)
             local fpsLabel = ttd.fps >= 50 and "Smooth" or (ttd.fps >= 30 and "Stable" or "Low")
             local pingLabel = ttd.ping <= 90 and "Optimal" or (ttd.ping <= 160 and "Moderate" or "High")
             Stat.mode:SetDesc(modeText)
-            Stat.wave:SetDesc(wave and tostring(wave) or (isInLobby() and "N/A (Lobby)" or "Waiting…"))
-            Stat.cash:SetDesc(cash and tostring(cash) or "—")
-            Stat.remotes:SetDesc(string.format("%d remotes scanned", remInfo.count))
+            Stat.wave:SetDesc(wave and ("Wave " .. tostring(wave)) or (lobby and "N/A (Lobby)" or "Waiting…"))
+            Stat.cash:SetDesc(cash and ("$" .. tostring(cash)) or (lobby and "N/A (Lobby)" or "—"))
+            Stat.equipped:SetDesc(#eq > 0 and table.concat(eq, ", ") or "None detected")
             Stat.fps:SetDesc(string.format("%d FPS  •  %s", ttd.fps, fpsLabel))
             Stat.ping:SetDesc(string.format("%d ms  •  %s", ttd.ping, pingLabel))
             Stat.players:SetDesc(string.format("%d %s in server", ttd.players, ttd.players == 1 and "player" or "players"))
@@ -903,10 +1113,10 @@ function M.init(ctx)
 
     STATE.onCleanup(function()
         stopAllAutomation()
-        ttd.savedSpot = nil
-        cachedUnitFolder = nil
+        cachedTroopsFolder = nil
+        cachedFramework = nil
+        activeQueueId = nil
         table.clear(actionBackoff)
-        table.clear(remoteCache.map)
         if afkConn then
             pcall(function() afkConn:Disconnect() end)
             afkConn = nil
