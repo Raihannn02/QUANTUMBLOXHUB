@@ -1,16 +1,16 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine Module (v1.0.0)
+    QUANTUMBLOXHUB — My Anime Mine Module (v1.1.0)
     Terisolasi penuh untuk My Anime Mine (PlaceId: 79389059854988 / GameId: 10740316645).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
     Arsitektur & Keamanan:
       - Zero hookmetamethod / __namecall (aman terhadap Adonis anti-cheat).
-      - Menggunakan modul resmi game (GameState, MineConfig, MineInventory, MineCharacterCatalog).
-      - Auto Trade Index: membandingkan unit milik sendiri, menyaring duplikat / equipped / rarity,
-        lalu melakukan batch trade (hingga TradeMaxStacks = 8 unit unik per sesi) ke user target
-        secara aman dengan rate-limit, timeout, dan pelacakan progres index per target.
-      - History: mencatat seluruh transaksi trade (unit, target DisplayName/@Username/UserId,
-        status, waktu) + sinkronisasi otomatis dengan RecentTrades bawaan game.
+      - Menggunakan modul resmi game (GameState, MineConfig, MineInventory, MineTradeHistoryConfig).
+      - Live Telemetry terpisah (1s fast loop untuk FPS/Ping/Players + 3s async sync untuk Inventory/Index/RecentTrades).
+      - Auto Trade Index dengan filter Zone resmi (Z1-Z16 / All Zones), pengaman otomatis di latar belakang,
+        batch trade hingga 8 unit unik per sesi, rate-limit, timeout, dan pelacakan progres per target.
+      - History tab profesional & ringkas: statistik, filter, log terstruktur (Target, Zone, Unit, Status, Waktu),
+        serta sinkronisasi langsung RecentTrades server.
 ]]
 
 local Players = game:GetService("Players")
@@ -41,36 +41,68 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.0.0"
+    local HUB_VERSION = ctx.version or "v1.1.0"
 
     -- State terisolasi khusus My Anime Mine
     STATE.mam = STATE.mam or {}
     local mam = STATE.mam
-    mam.fps = mam.fps or 0
+    mam.fps = mam.fps or 60
     mam.ping = mam.ping or 0
-    mam.players = mam.players or 0
+    mam.players = mam.players or #Players:GetPlayers()
 
-    -- Konfigurasi Auto Trade Index
+    -- Konfigurasi Auto Trade Index (ringkas & aman secara default)
     mam.autoTradeIndex = false
     mam.autoAcceptFromTarget = mam.autoAcceptFromTarget == true
     mam.targetUserId = mam.targetUserId or nil
-    mam.targetLabel = mam.targetLabel or "None"
+    mam.targetLabel = mam.targetLabel or "Belum dipilih"
+    mam.selectedZoneKey = mam.selectedZoneKey or "ALL"
+    mam.selectedZoneLabel = mam.selectedZoneLabel or "All Zones"
     mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
-    mam.skipAlreadyTraded = (mam.skipAlreadyTraded == nil) and true or (mam.skipAlreadyTraded == true)
-    mam.rarityFilter = mam.rarityFilter or "All"
-    mam.batchSize = math.clamp(tonumber(mam.batchSize) or 8, 1, 8)
-    mam.tradeDelay = math.clamp(tonumber(mam.tradeDelay) or 2.5, 1.0, 15.0)
-    mam.requestTimeout = math.clamp(tonumber(mam.requestTimeout) or 25, 10, 60)
 
-    -- Tracking progres index & history trade (dipertahankan lintas soft-reload jika ada)
+    -- Pengaman default di latar belakang (anti-spam & anti-stuck)
+    local DEFAULT_BATCH_SIZE = 8
+    local DEFAULT_TRADE_DELAY = 2.5
+    local DEFAULT_REQUEST_TIMEOUT = 25
+
+    -- Pure-executor UI bridge: membaca ModuleScript game menurunkan thread identity ke 2
+    -- sehingga panggilan WindUI:SetDesc() pada thread yang sama gagal (lacking capability Plugin).
+    -- Semua teks UI ditulis ke antrian plain table ini, lalu di-flush oleh thread executor murni.
+    local pendingUI = {}
+    local appliedUI = {}
+    local uiTargets = {}
+
+    local function queueUI(key, text)
+        if type(text) == "string" then
+            pendingUI[key] = text
+        end
+    end
+
+    local function flushPendingUI()
+        for key, text in pairs(pendingUI) do
+            local target = uiTargets[key]
+            if target and target.SetDesc then
+                if appliedUI[key] ~= text then
+                    local ok = pcall(function()
+                        target:SetDesc(text)
+                    end)
+                    if ok then
+                        appliedUI[key] = text
+                    end
+                end
+                pendingUI[key] = nil
+            end
+        end
+    end
+
+    -- Tracking progres index & history trade
     mam.sentIndexByTarget = mam.sentIndexByTarget or {}
     mam.history = mam.history or {}
-    mam.historyFilter = mam.historyFilter or "All"
-    mam.statusText = "Idle — Pilih target player untuk memulai."
+    mam.historyFilter = mam.historyFilter or "Semua"
+    mam.statusText = "Idle — Pilih Target Player & Zone untuk memulai."
 
     -- =========================================================================
-    -- Safe Game Module Loader (Tanpa Hook / Tanpa Anti-Cheat Risk)
+    -- Safe Game Module Pre-Loader (Sequential, Zero Concurrent Require)
     -- =========================================================================
     local cachedModules = {}
     local function getModule(name)
@@ -80,6 +112,7 @@ function M.init(ctx)
         local modulesFolder = ReplicatedStorage:FindFirstChild("Modules")
         local modScript = modulesFolder and modulesFolder:FindFirstChild(name)
         if not modScript then
+            cachedModules[name] = false
             return nil
         end
         local ok, result = pcall(require, modScript)
@@ -90,6 +123,12 @@ function M.init(ctx)
         cachedModules[name] = false
         return nil
     end
+
+    -- Pre-load modul inti satu per satu agar tidak pernah race di loop telemetry
+    getModule("GameState")
+    getModule("MineConfig")
+    getModule("MineInventory")
+    getModule("MineTradeHistoryConfig")
 
     local function getMineData()
         local gs = getModule("GameState")
@@ -118,7 +157,7 @@ function M.init(ctx)
     local function getTradeMaxStacks()
         local cfg = getModule("MineConfig")
         local v = cfg and tonumber(cfg.TradeMaxStacks)
-        return (v and v >= 1) and math.floor(v) or 8
+        return (v and v >= 1) and math.floor(v) or DEFAULT_BATCH_SIZE
     end
 
     local function isTradingReady()
@@ -138,14 +177,92 @@ function M.init(ctx)
         if cfg and type(cfg.TradeUnlocked) == "function" then
             local ok, unlocked = pcall(cfg.TradeUnlocked, mg)
             if ok and not unlocked then
-                local zoneName = (type(cfg.TradeZoneName) == "function" and select(2, pcall(cfg.TradeZoneName))) or "Trade Zone"
-                return false, "Trade belum terbuka (capai " .. tostring(zoneName) .. ")."
+                local okZ, zName = pcall(cfg.TradeZoneName)
+                return false, "Trade belum terbuka (capai " .. tostring(okZ and zName or "Trade Zone") .. ")."
             end
         end
         if mg.PendingTrade ~= nil and mg.PendingTrade ~= false then
-            return false, "Trade sebelumnya masih dalam proses resolve."
+            return false, "Trade sebelumnya masih diselesaikan server."
         end
         return true, nil
+    end
+
+    -- =========================================================================
+    -- Zone Catalog Builder (Dari MineConfig.ZoneKeys & MineConfig.Zones)
+    -- =========================================================================
+    local zoneList = {}       -- { { key = "Z1", index = 1, displayName = "The Underground", label = "Z1 — The Underground", poolSet = {}, poolCount = 5 }, ... }
+    local zoneByLabel = {}    -- [label] = zoneInfo
+    local zoneByKey = {}      -- ["Z1"] = zoneInfo
+    local unitToZoneKey = {}  -- [unitName] = "Z1"
+    local totalZoneCatalogUnits = 0
+
+    local function buildZoneCatalog()
+        table.clear(zoneList)
+        table.clear(zoneByLabel)
+        table.clear(zoneByKey)
+        table.clear(unitToZoneKey)
+        totalZoneCatalogUnits = 0
+
+        local cfg = getModule("MineConfig")
+        if not cfg or type(cfg.ZoneKeys) ~= "table" or type(cfg.Zones) ~= "table" then
+            return
+        end
+
+        for i, zk in ipairs(cfg.ZoneKeys) do
+            local z = cfg.Zones[zk] or cfg.Zones[i]
+            if type(z) == "table" then
+                local displayName = tostring(z.DisplayName or z.Display or z.Name or zk)
+                local label = string.format("%s — %s", tostring(zk), displayName)
+                local poolSet = {}
+                local poolCount = 0
+                if type(z.CharacterPool) == "table" then
+                    for k, v in pairs(z.CharacterPool) do
+                        local uName = type(v) == "table" and (v.Name or v.ItemName or v.Id or k) or tostring(v)
+                        if type(uName) == "string" and uName ~= "" then
+                            if not poolSet[uName] then
+                                poolSet[uName] = true
+                                poolCount = poolCount + 1
+                                unitToZoneKey[uName] = tostring(zk)
+                            end
+                        end
+                    end
+                end
+                totalZoneCatalogUnits = totalZoneCatalogUnits + poolCount
+                local info = {
+                    key = tostring(zk),
+                    index = i,
+                    displayName = displayName,
+                    label = label,
+                    poolSet = poolSet,
+                    poolCount = poolCount,
+                }
+                table.insert(zoneList, info)
+                zoneByLabel[label] = info
+                zoneByKey[tostring(zk)] = info
+            end
+        end
+    end
+
+    buildZoneCatalog()
+
+    local function getZoneDropdownValues()
+        local values = { "All Zones" }
+        for _, z in ipairs(zoneList) do
+            table.insert(values, z.label)
+        end
+        table.insert(values, "Special / Other")
+        return values
+    end
+
+    local function resolveEntryZoneKey(entry, unitName)
+        if unitToZoneKey[unitName] then
+            return unitToZoneKey[unitName]
+        end
+        local zNum = tonumber(entry and entry.Zone)
+        if zNum and zNum >= 1 and zoneList[zNum] then
+            return zoneList[zNum].key
+        end
+        return "OTHER"
     end
 
     -- =========================================================================
@@ -264,17 +381,9 @@ function M.init(ctx)
                 end
             end
         end
-        local catalogCount = 0
-        local cat = getModule("MineCharacterCatalog")
-        if cat and type(cat.Characters) == "table" then
-            for _ in pairs(cat.Characters) do
-                catalogCount = catalogCount + 1
-            end
-        end
-        return foundCount, catalogCount
+        return foundCount, totalZoneCatalogUnits
     end
 
-    -- Sinkronkan unit yang sudah pernah diberikan ke target dari RecentTrades game
     local function syncSentFromRecentTrades()
         local mg = getMineData()
         if not mg then
@@ -308,87 +417,81 @@ function M.init(ctx)
         end
     end
 
-    local function matchesRarityFilter(rarity)
-        local filter = mam.rarityFilter or "All"
-        if filter == "All" then
-            return true
-        end
-        local r = tostring(rarity or "Common")
-        if filter:sub(-1) == "+" then
-            local minName = filter:sub(1, -2)
-            local minRank = RARITY_ORDER[minName] or 1
-            local curRank = RARITY_ORDER[r] or 1
-            return curRank >= minRank
-        end
-        return r == filter
-    end
-
-    -- Mengumpulkan daftar unit unik yang siap di-trade untuk melengkapi index target
-    local function collectTradeableUnitsForTarget(targetUserId)
+    -- Mengumpulkan unit unik yang siap di-trade untuk Zone terpilih & Target terpilih
+    local function collectTradeableUnits(targetUserId, zoneKeyFilter)
         local mg = getMineData()
         local inv = getModule("MineInventory")
         local cfg = getModule("MineConfig")
         if not mg or not inv or type(inv.Collect) ~= "function" then
-            return {}, 0
+            return {}, 0, 0
         end
 
         local ok, entries = pcall(inv.Collect, mg, "All")
         if not ok or type(entries) ~= "table" then
-            return {}, 0
+            return {}, 0, 0
         end
 
+        zoneKeyFilter = zoneKeyFilter or mam.selectedZoneKey or "ALL"
         local equippedSet = mam.skipEquipped and getEquippedKeySet(mg) or {}
-        local sentBucket = (targetUserId and mam.skipAlreadyTraded) and getTargetBucket(targetUserId) or {}
+        local sentBucket = targetUserId and getTargetBucket(targetUserId) or {}
 
-        -- Kelompokkan per unit unik (Name) agar tiap jenis unit hanya ditrade 1x untuk index.
-        -- Pilih stack dengan jumlah spare terbanyak (dan tidak equipped) untuk keamanan.
         local byUnitName = {}
-        local totalOwnedUnique = 0
-        local seenOwned = {}
+        local seenOwnedAll = {}
+        local seenOwnedInZone = {}
+        local totalOwnedAll = 0
+        local totalOwnedInZone = 0
 
         for _, e in ipairs(entries) do
             if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" then
                 local unitName = tostring(e.Name or e.Display or e.Key)
-                if not seenOwned[unitName] then
-                    seenOwned[unitName] = true
-                    totalOwnedUnique = totalOwnedUnique + 1
+                local entryZoneKey = resolveEntryZoneKey(e, unitName)
+
+                if not seenOwnedAll[unitName] then
+                    seenOwnedAll[unitName] = true
+                    totalOwnedAll = totalOwnedAll + 1
                 end
 
-                local canStack = true
-                if cfg and type(cfg.TradeStack) == "function" then
-                    local okS, resS = pcall(cfg.TradeStack, e.Key)
-                    canStack = okS and (resS ~= nil and resS ~= false)
-                end
+                local matchesZone = (zoneKeyFilter == "ALL") or (entryZoneKey == zoneKeyFilter)
+                if matchesZone then
+                    if not seenOwnedInZone[unitName] then
+                        seenOwnedInZone[unitName] = true
+                        totalOwnedInZone = totalOwnedInZone + 1
+                    end
 
-                local totalCount = tonumber(e.Count) or 0
-                local untradeable = tonumber(e.Untradeable) or 0
-                local tradeable = math.max(0, totalCount - untradeable)
-                local minNeeded = mam.keepDuplicatesOnly and 2 or 1
+                    local canStack = true
+                    if cfg and type(cfg.TradeStack) == "function" then
+                        local okS, resS = pcall(cfg.TradeStack, e.Key)
+                        canStack = okS and (resS ~= nil and resS ~= false)
+                    end
 
-                if canStack
-                    and tradeable >= minNeeded
-                    and not equippedSet[e.Key]
-                    and not sentBucket[unitName]
-                    and matchesRarityFilter(e.Rarity)
-                then
-                    local existing = byUnitName[unitName]
-                    -- Prefer plain/base stack (Key == Name) atau stack dengan tradeable count lebih besar
-                    local isPlain = (e.Key == unitName)
-                    if not existing
-                        or (isPlain and not existing.isPlain)
-                        or (isPlain == existing.isPlain and tradeable > existing.tradeable)
+                    local totalCount = tonumber(e.Count) or 0
+                    local untradeable = tonumber(e.Untradeable) or 0
+                    local tradeable = math.max(0, totalCount - untradeable)
+                    local minNeeded = mam.keepDuplicatesOnly and 2 or 1
+
+                    if canStack
+                        and tradeable >= minNeeded
+                        and not equippedSet[e.Key]
+                        and not sentBucket[unitName]
                     then
-                        byUnitName[unitName] = {
-                            key = e.Key,
-                            name = unitName,
-                            display = tostring(e.Display or unitName),
-                            rarity = tostring(e.Rarity or "Common"),
-                            rarityRank = RARITY_ORDER[tostring(e.Rarity or "Common")] or 1,
-                            tradeable = tradeable,
-                            tier = tonumber(e.Tier) or 0,
-                            zone = tonumber(e.Zone) or 0,
-                            isPlain = isPlain,
-                        }
+                        local existing = byUnitName[unitName]
+                        local isPlain = (e.Key == unitName)
+                        if not existing
+                            or (isPlain and not existing.isPlain)
+                            or (isPlain == existing.isPlain and tradeable > existing.tradeable)
+                        then
+                            byUnitName[unitName] = {
+                                key = e.Key,
+                                name = unitName,
+                                display = tostring(e.Display or unitName),
+                                rarity = tostring(e.Rarity or "Common"),
+                                rarityRank = RARITY_ORDER[tostring(e.Rarity or "Common")] or 1,
+                                tradeable = tradeable,
+                                zone = tonumber(e.Zone) or 0,
+                                zoneKey = entryZoneKey,
+                                isPlain = isPlain,
+                            }
+                        end
                     end
                 end
             end
@@ -399,22 +502,21 @@ function M.init(ctx)
             table.insert(list, item)
         end
 
-        -- Urutkan: rarity rendah -> tinggi, lalu nama A-Z agar stabil & terukur
         table.sort(list, function(a, b)
-            if a.rarityRank ~= b.rarityRank then
-                return a.rarityRank < b.rarityRank
-            end
             if a.zone ~= b.zone then
                 return a.zone < b.zone
+            end
+            if a.rarityRank ~= b.rarityRank then
+                return a.rarityRank < b.rarityRank
             end
             return a.display < b.display
         end)
 
-        return list, totalOwnedUnique
+        return list, totalOwnedAll, totalOwnedInZone
     end
 
     -- =========================================================================
-    -- History System (Session Log + Game RecentTrades Sync)
+    -- History System (Profesional, Kompak & Sync Server RecentTrades)
     -- =========================================================================
     local MAX_HISTORY_ENTRIES = 100
     local historySummaryPara = nil
@@ -427,7 +529,7 @@ function M.init(ctx)
         end
         local names = {}
         for i, u in ipairs(units) do
-            if i <= 6 then
+            if i <= 5 then
                 local label = tostring(u.display or u.name or u.key or "Unit")
                 if (tonumber(u.count) or 1) > 1 then
                     label = label .. " x" .. tostring(u.count)
@@ -435,8 +537,8 @@ function M.init(ctx)
                 table.insert(names, label)
             end
         end
-        if #units > 6 then
-            table.insert(names, string.format("+%d lainnya", #units - 6))
+        if #units > 5 then
+            table.insert(names, string.format("+%d lainnya", #units - 5))
         end
         return table.concat(names, ", ")
     end
@@ -445,74 +547,69 @@ function M.init(ctx)
         local totalCount = #mam.history
         local okCount, failCount, totalUnitsSent = 0, 0, 0
         for _, h in ipairs(mam.history) do
-            if h.status == "Success" then
+            if h.status == "Sukses" or h.status == "Success" then
                 okCount = okCount + 1
                 totalUnitsSent = totalUnitsSent + (tonumber(h.unitCount) or 0)
-            elseif h.status == "Cancelled" or h.status == "Timeout" or h.status == "Failed" or h.status == "Declined" then
+            else
                 failCount = failCount + 1
             end
         end
 
-        if historySummaryPara and historySummaryPara.SetDesc then
-            pcall(function()
-                historySummaryPara:SetDesc(string.format(
-                    "Total Sesi: %d  •  Sukses: %d  •  Unit Ter-trade: %d  •  Gagal/Cancel: %d",
-                    totalCount, okCount, totalUnitsSent, failCount
-                ))
-            end)
-        end
+        queueUI("historySummary", string.format(
+            "Sesi: %d  •  Sukses: %d  •  Unit Terkirim: %d  •  Gagal/Cancel: %d",
+            totalCount, okCount, totalUnitsSent, failCount
+        ))
 
-        if historyListPara and historyListPara.SetDesc then
+        do
             local lines = {}
-            local filter = mam.historyFilter or "All"
+            local filter = mam.historyFilter or "Semua"
             for i = #mam.history, 1, -1 do
                 local h = mam.history[i]
-                local pass = (filter == "All")
-                    or (filter == "Success Only" and h.status == "Success")
-                    or (filter == "Failed/Cancel" and h.status ~= "Success")
-                    or (filter == "Current Target" and mam.targetUserId and tostring(h.targetUserId) == tostring(mam.targetUserId))
+                local isOk = (h.status == "Sukses" or h.status == "Success")
+                local pass = (filter == "Semua")
+                    or (filter == "Sukses" and isOk)
+                    or (filter == "Gagal / Cancel" and not isOk)
+                    or (filter == "Target Aktif" and mam.targetUserId and tostring(h.targetUserId) == tostring(mam.targetUserId))
                 if pass then
-                    local badge = h.status == "Success" and "[OK]"
-                        or (h.status == "Timeout" and "[TIMEOUT]")
-                        or (h.status == "Declined" and "[DECLINED]")
-                        or (h.status == "Cancelled" and "[CANCEL]")
-                        or "[FAIL]"
-                    local who = h.targetDisplay and h.targetDisplay ~= h.targetName
+                    local statusBadge = isOk and "SUKSES"
+                        or (h.status == "Timeout" and "TIMEOUT")
+                        or (h.status == "Cancel" or h.status == "Cancelled") and "CANCEL"
+                        or "GAGAL"
+                    local who = (h.targetDisplay and h.targetDisplay ~= "" and h.targetDisplay ~= h.targetName)
                         and string.format("%s (@%s)", h.targetDisplay, tostring(h.targetName))
                         or ("@" .. tostring(h.targetName or "Unknown"))
-                    local notePart = (type(h.note) == "string" and h.note ~= "") and (" — " .. h.note) or ""
+                    local zoneStr = tostring(h.zoneLabel or "All Zones")
+                    local notePart = (type(h.note) == "string" and h.note ~= "" and not isOk) and ("  •  " .. h.note) or ""
                     table.insert(lines, string.format(
-                        "#%d [%s] %s -> %s (ID:%s)\n    Units (%d): %s%s",
-                        h.id or i,
+                        "[%s] %s  •  %s (ID: %s)\nZone: %s  |  Units (%d): %s%s",
                         tostring(h.time or "--:--:--"),
-                        badge,
+                        statusBadge,
                         who,
                         tostring(h.targetUserId or 0),
+                        zoneStr,
                         tonumber(h.unitCount) or 0,
                         formatUnitSummary(h.units),
                         notePart
                     ))
-                    if #lines >= 20 then
+                    if #lines >= 15 then
                         break
                     end
                 end
             end
-            pcall(function()
-                historyListPara:SetDesc(#lines > 0 and table.concat(lines, "\n\n") or "Belum ada riwayat trade pada sesi ini.")
-            end)
+            queueUI("historyList", #lines > 0 and table.concat(lines, "\n\n") or "Belum ada transaksi Auto Trade pada sesi ini.")
         end
 
-        if gameHistoryPara and gameHistoryPara.SetDesc then
+        do
             local mg = getMineData()
             local histCfg = getModule("MineTradeHistoryConfig")
             local dataKey = (histCfg and histCfg.DataKey) or "RecentTrades"
             local receipts = mg and mg[dataKey]
             local lines = {}
             if type(receipts) == "table" and #receipts > 0 then
-                for i = #receipts, math.max(1, #receipts - 10 + 1), -1 do
+                for i = #receipts, math.max(1, #receipts - 7), -1 do
                     local r = receipts[i]
                     if type(r) == "table" then
-                        local ts = "--:--:--"
+                        local ts = "--:--"
                         if type(r.At) == "number" then
                             local okT, fmt = pcall(function()
                                 return DateTime.fromUnixTimestamp(math.floor(r.At)):FormatLocalTime("DD MMM HH:mm", "en-us")
@@ -536,7 +633,7 @@ function M.init(ctx)
                             end
                         end
                         table.insert(lines, string.format(
-                            "[%s] Partner: @%s (ID:%s)\n    Gave: %s | Got: %s",
+                            "[%s] @%s (ID: %s)\nGave: %s  |  Got: %s",
                             ts,
                             tostring(r.PartnerName or "Unknown"),
                             tostring(r.PartnerUserId or 0),
@@ -546,22 +643,21 @@ function M.init(ctx)
                     end
                 end
             end
-            pcall(function()
-                gameHistoryPara:SetDesc(#lines > 0 and table.concat(lines, "\n\n") or "Belum ada data RecentTrades dari server game.")
-            end)
+            queueUI("gameHistory", #lines > 0 and table.concat(lines, "\n\n") or "Belum ada riwayat trade tersimpan di server.")
         end
     end
 
-    local function recordTradeHistory(targetInfo, units, status, note)
+    local function recordTradeHistory(targetInfo, zoneLabel, units, status, note)
         local entry = {
             id = #mam.history + 1,
             time = os.date("%H:%M:%S"),
             targetDisplay = targetInfo and targetInfo.displayName or "Unknown",
             targetName = targetInfo and targetInfo.name or "Unknown",
             targetUserId = targetInfo and targetInfo.userId or 0,
+            zoneLabel = zoneLabel or mam.selectedZoneLabel or "All Zones",
             units = units or {},
             unitCount = type(units) == "table" and #units or 0,
-            status = status or "Failed",
+            status = status or "Gagal",
             note = note or "",
         }
         table.insert(mam.history, entry)
@@ -635,82 +731,63 @@ function M.init(ctx)
         end
     end)
 
-    -- Deteksi incoming trade request (jika opsi Auto Accept From Target diaktifkan)
-    bindGameEvent("MineTradeInvite", function(reqId, senderUserId)
+    local function handleIncomingInvite(reqId, senderUserId)
+        if not reqId then
+            return
+        end
         pendingIncomingReqId = reqId
         pendingIncomingSenderId = tonumber(senderUserId)
-        if mam.autoAcceptFromTarget and mam.targetUserId and pendingIncomingSenderId == mam.targetUserId and reqId then
+        if mam.autoAcceptFromTarget and mam.targetUserId and pendingIncomingSenderId == mam.targetUserId then
             task.delay(0.35, function()
                 if STATE.alive() and mam.autoAcceptFromTarget and pendingIncomingReqId == reqId then
                     sendGameEvent("MineTradeRespond", true, reqId)
                 end
             end)
         end
-    end)
+    end
 
-    bindGameEvent("MineTradeRequest", function(reqId, senderUserId)
-        if type(reqId) == "string" or type(reqId) == "number" then
-            pendingIncomingReqId = reqId
-            pendingIncomingSenderId = tonumber(senderUserId)
-            if mam.autoAcceptFromTarget and mam.targetUserId and pendingIncomingSenderId == mam.targetUserId then
-                task.delay(0.35, function()
-                    if STATE.alive() and mam.autoAcceptFromTarget and pendingIncomingReqId == reqId then
-                        sendGameEvent("MineTradeRespond", true, reqId)
-                    end
-                end)
-            end
-        end
-    end)
+    bindGameEvent("MineTradeInvite", handleIncomingInvite)
+    bindGameEvent("MineTradeRequest", handleIncomingInvite)
 
     -- =========================================================================
-    -- Auto Trade Index Engine (Run-Token, Rate-Limited, Safe State Machine)
+    -- Auto Trade Index Engine (Run-Token, Zone-Filtered, Safe State Machine)
     -- =========================================================================
     local autoTradeRunToken = 0
-    local statusPara = nil
-    local queuePara = nil
+    local statusQueuePara = nil
+
+    local function updateStatusQueueCard()
+        local eligible, totalOwnedAll, totalOwnedInZone = collectTradeableUnits(mam.targetUserId, mam.selectedZoneKey)
+        local zoneInfo = zoneByKey[mam.selectedZoneKey]
+        local poolInfo = zoneInfo and string.format("%d/%d dimiliki", totalOwnedInZone, zoneInfo.poolCount)
+            or string.format("%d dimiliki", totalOwnedInZone)
+
+        local preview = {}
+        for i = 1, math.min(5, #eligible) do
+            table.insert(preview, eligible[i].display)
+        end
+        if #eligible > 5 then
+            table.insert(preview, string.format("+%d lagi", #eligible - 5))
+        end
+
+        local targetLine = mam.targetUserId and tostring(mam.targetLabel) or "Belum dipilih"
+        local nextLine = #eligible > 0 and table.concat(preview, ", ")
+            or (mam.targetUserId and "Semua unit eligible di zone ini sudah selesai." or "Pilih Target Player untuk memulai.")
+
+        queueUI("statusQueue", string.format(
+            "Status: %s\nTarget: %s  •  Zone: %s\nSiap Kirim: %d unit (%s, Total Owned: %d)\nAntrian: %s",
+            tostring(mam.statusText),
+            targetLine,
+            tostring(mam.selectedZoneLabel),
+            #eligible,
+            poolInfo,
+            totalOwnedAll,
+            nextLine
+        ))
+    end
 
     local function setTradeStatus(msg)
         mam.statusText = tostring(msg or "Idle")
-        if statusPara and statusPara.SetDesc then
-            pcall(function()
-                statusPara:SetDesc(mam.statusText)
-            end)
-        end
-    end
-
-    local function refreshQueuePreview()
-        if not queuePara or not queuePara.SetDesc then
-            return
-        end
-        if not mam.targetUserId then
-            pcall(function()
-                queuePara:SetDesc("Pilih target player terlebih dahulu untuk melihat antrian unit.")
-            end)
-            return
-        end
-        local list, totalOwned = collectTradeableUnitsForTarget(mam.targetUserId)
-        local bucket = getTargetBucket(mam.targetUserId)
-        local indexedCount = 0
-        for _ in pairs(bucket) do
-            indexedCount = indexedCount + 1
-        end
-        local preview = {}
-        for i = 1, math.min(6, #list) do
-            table.insert(preview, string.format("%s [%s, x%d]", list[i].display, list[i].rarity, list[i].tradeable))
-        end
-        if #list > 6 then
-            table.insert(preview, string.format("... +%d unit lainnya", #list - 6))
-        end
-        pcall(function()
-            queuePara:SetDesc(string.format(
-                "Target: %s\nOwned Unik: %d  •  Sudah Ter-index: %d  •  Sisa Antrian: %d\nNext Batch: %s",
-                tostring(mam.targetLabel),
-                totalOwned,
-                indexedCount,
-                #list,
-                #preview > 0 and table.concat(preview, ", ") or "Semua unit eligible sudah ter-index!"
-            ))
-        end)
+        updateStatusQueueCard()
     end
 
     local function stopAutoTrade(reason)
@@ -721,7 +798,7 @@ function M.init(ctx)
         end
     end
 
-    local function executeOneTradeBatch(targetPlayer, batch, token)
+    local function executeOneTradeBatch(targetPlayer, zoneLabel, batch, token)
         local targetInfo = {
             userId = targetPlayer.UserId,
             name = targetPlayer.Name,
@@ -732,7 +809,7 @@ function M.init(ctx)
             return STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token and targetPlayer.Parent ~= nil
         end
 
-        -- 1. Jika belum ada sesi aktif dengan target, kirim MineTradeRequest
+        -- 1. Kirim MineTradeRequest jika belum ada sesi aktif dengan target
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             local okPlayer, playerReason = getPlayerTradeStatus(targetPlayer)
             if not okPlayer then
@@ -740,15 +817,14 @@ function M.init(ctx)
                 return "wait", playerReason
             end
 
-            setTradeStatus(string.format("Mengirim trade request ke %s (%d unit)...", formatPlayerTag(targetPlayer), #batch))
+            setTradeStatus(string.format("Mengirim request ke %s (%d unit)...", formatPlayerTag(targetPlayer), #batch))
             local sentOk, sendErr = sendGameEvent("MineTradeRequest", targetPlayer.UserId)
             if not sentOk then
-                recordTradeHistory(targetInfo, batch, "Failed", tostring(sendErr))
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Gagal", tostring(sendErr))
                 return "failed", tostring(sendErr)
             end
 
-            -- Tunggu target menerima trade (dengan timeout)
-            local deadline = os.clock() + mam.requestTimeout
+            local deadline = os.clock() + DEFAULT_REQUEST_TIMEOUT
             while isStillValid() and os.clock() < deadline do
                 if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
                     break
@@ -761,7 +837,7 @@ function M.init(ctx)
             end
 
             if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
-                recordTradeHistory(targetInfo, batch, "Timeout", "Target tidak merespon dalam " .. tostring(mam.requestTimeout) .. "s")
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Target tidak merespon (" .. DEFAULT_REQUEST_TIMEOUT .. "s)")
                 setTradeStatus("Timeout — target tidak menerima request.")
                 return "timeout", "Request timeout"
             end
@@ -771,12 +847,12 @@ function M.init(ctx)
         sessionReachedSaving = false
         lastClosedReason = nil
 
-        -- 2. Tahap Negotiate: masukkan unit batch (1x per unit unik)
+        -- 2. Tahap Negotiate: tambahkan unit batch (1x per unit unik)
         setTradeStatus(string.format("Menambahkan %d unit ke jendela trade...", #batch))
         local lastSentEditId = editSeq
         for idx, unit in ipairs(batch) do
             if not isStillValid() or not currentSession or currentSession.SessionId ~= activeSessionId then
-                recordTradeHistory(targetInfo, batch, "Cancelled", "Sesi tertutup saat menambah unit")
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Cancel", "Sesi tertutup saat menambah unit")
                 return "cancelled", "Sesi tertutup"
             end
             if currentSession.Stage ~= "negotiate" then
@@ -789,7 +865,7 @@ function M.init(ctx)
             task.wait(0.2)
         end
 
-        -- Tunggu server mengonfirmasi LastEditId dan timer ReadyAfter selesai
+        -- Tunggu server ack LastEditId & timer ReadyAfter selesai
         local ackDeadline = os.clock() + 10
         while isStillValid() and currentSession and currentSession.SessionId == activeSessionId and currentSession.Stage == "negotiate" do
             local acked = (tonumber(currentSession.LastEditId) or 0) >= lastSentEditId
@@ -807,17 +883,16 @@ function M.init(ctx)
             return "stopped", "Dihentikan user"
         end
         if not currentSession or currentSession.SessionId ~= activeSessionId then
-            recordTradeHistory(targetInfo, batch, "Cancelled", "Sesi dibatalkan sebelum Ready")
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancel", "Dibatalkan sebelum Ready")
             return "cancelled", "Dibatalkan sebelum Ready"
         end
 
-        -- 3. Klik Ready pada tahap Negotiate
+        -- 3. Ready & Confirm
         if currentSession.Stage == "negotiate" and not currentSession.MeReady then
-            setTradeStatus("Mengirim Ready — menunggu partner Ready...")
+            setTradeStatus("Ready dikirim — menunggu partner Ready...")
             sendGameEvent("MineTradeReady", true, activeSessionId, currentSession.Revision)
         end
 
-        -- Tunggu transisi ke tahap confirm / countdown / selesai
         local confirmSentRev = nil
         local sessionDeadline = os.clock() + 90
         while isStillValid() and currentSession and currentSession.SessionId == activeSessionId do
@@ -826,18 +901,18 @@ function M.init(ctx)
                 if not currentSession.MeReady and os.clock() >= (sessionReadyAfterAt + 0.2) then
                     sendGameEvent("MineTradeReady", true, activeSessionId, currentSession.Revision)
                 end
-                setTradeStatus("Negotiate — menunggu partner klik Ready...")
+                setTradeStatus("Negotiate — menunggu partner Ready...")
             elseif stage == "confirm" then
                 if not currentSession.MeConfirmed then
                     if os.clock() >= (sessionConfirmAfterAt + 0.15) and confirmSentRev ~= currentSession.Revision then
                         confirmSentRev = currentSession.Revision
-                        setTradeStatus("Tahap Confirm — mengirim konfirmasi trade...")
+                        setTradeStatus("Confirm — mengirim konfirmasi trade...")
                         sendGameEvent("MineTradeConfirm", activeSessionId, currentSession.Revision)
                     else
-                        setTradeStatus("Tahap Confirm — menunggu timer review...")
+                        setTradeStatus("Confirm — menunggu timer review...")
                     end
                 else
-                    setTradeStatus("Confirmed — menunggu partner klik Confirm...")
+                    setTradeStatus("Confirmed — menunggu partner Confirm...")
                 end
             elseif stage == "countdown" then
                 sessionReachedSaving = true
@@ -849,14 +924,14 @@ function M.init(ctx)
 
             if os.clock() > sessionDeadline then
                 sendGameEvent("MineTradeCancel", activeSessionId)
-                recordTradeHistory(targetInfo, batch, "Timeout", "Partner terlalu lama di layar trade")
+                recordTradeHistory(targetInfo, zoneLabel, batch, "Timeout", "Partner terlalu lama di layar trade")
                 return "timeout", "Trade session timeout"
             end
             task.wait(0.25)
         end
 
         -- 4. Evaluasi hasil penutupan sesi
-        task.wait(0.45) -- beri jeda singkat agar Data2 & RecentTrades ter-sync
+        task.wait(0.45)
         local succeeded = sessionReachedSaving
         if not succeeded and type(lastClosedReason) == "string" then
             local low = string.lower(lastClosedReason)
@@ -871,17 +946,18 @@ function M.init(ctx)
                 bucket[u.name] = true
             end
             syncSentFromRecentTrades()
-            recordTradeHistory(targetInfo, batch, "Success", "Index batch selesai")
-            setTradeStatus(string.format("Sukses trade %d unit ke %s!", #batch, formatPlayerTag(targetPlayer)))
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Sukses", "")
+            setTradeStatus(string.format("Sukses trade %d unit (%s) ke %s!", #batch, zoneLabel, formatPlayerTag(targetPlayer)))
             return "success", nil
         else
-            local reasonText = type(lastClosedReason) == "string" and lastClosedReason ~= "" and lastClosedReason or "Trade dibatalkan"
-            recordTradeHistory(targetInfo, batch, "Cancelled", reasonText)
+            local reasonText = (type(lastClosedReason) == "string" and lastClosedReason ~= "") and lastClosedReason or "Dibatalkan"
+            recordTradeHistory(targetInfo, zoneLabel, batch, "Cancel", reasonText)
             setTradeStatus("Trade dibatalkan: " .. reasonText)
             return "cancelled", reasonText
         end
     end
 
+    local autoTradeToggle
     local function startAutoTradeLoop()
         autoTradeRunToken = autoTradeRunToken + 1
         local token = autoTradeRunToken
@@ -896,46 +972,54 @@ function M.init(ctx)
                     setTradeStatus("Paused — " .. tostring(readyErr))
                     task.wait(2.5)
                 elseif not mam.targetUserId then
-                    setTradeStatus("Menunggu — Pilih target player terlebih dahulu.")
+                    setTradeStatus("Menunggu — Pilih Target Player terlebih dahulu.")
                     task.wait(1.5)
                 else
                     local targetPlayer = findPlayerByUserId(mam.targetUserId)
                     if not targetPlayer then
-                        setTradeStatus("Target player tidak ditemukan di server. Auto Trade dihentikan.")
+                        setTradeStatus("Target keluar dari server. Auto Trade dihentikan.")
                         STATE.notify("Auto Trade Index", "Target player keluar dari server.", 3)
                         stopAutoTrade("Target keluar server")
+                        if autoTradeToggle and autoTradeToggle.Set then
+                            pcall(function() autoTradeToggle:Set(false) end)
+                        end
                         break
                     end
 
-                    local eligible = collectTradeableUnitsForTarget(targetPlayer.UserId)
-                    refreshQueuePreview()
+                    local activeZoneKey = mam.selectedZoneKey
+                    local activeZoneLabel = mam.selectedZoneLabel
+                    local eligible = collectTradeableUnits(targetPlayer.UserId, activeZoneKey)
+                    updateStatusQueueCard()
 
                     if #eligible == 0 then
-                        setTradeStatus("Selesai! Tidak ada unit tersisa untuk di-trade ke " .. formatPlayerTag(targetPlayer))
-                        STATE.notify("Auto Trade Index", "Semua unit eligible sudah selesai di-trade!", 4)
-                        stopAutoTrade("Antrian index selesai")
+                        setTradeStatus("Selesai! Tidak ada unit tersisa di " .. tostring(activeZoneLabel))
+                        STATE.notify("Auto Trade Index", "Semua unit di " .. tostring(activeZoneLabel) .. " sudah selesai di-trade!", 4)
+                        stopAutoTrade("Antrian zone selesai")
+                        if autoTradeToggle and autoTradeToggle.Set then
+                            pcall(function() autoTradeToggle:Set(false) end)
+                        end
                         break
                     end
 
-                    local maxStacks = math.min(mam.batchSize, getTradeMaxStacks())
+                    local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
                     local batch = {}
                     for i = 1, math.min(maxStacks, #eligible) do
                         table.insert(batch, eligible[i])
                     end
 
-                    local outcome = executeOneTradeBatch(targetPlayer, batch, token)
-                    refreshQueuePreview()
+                    local outcome = executeOneTradeBatch(targetPlayer, activeZoneLabel, batch, token)
+                    updateStatusQueueCard()
 
                     if outcome == "success" then
                         consecutiveFails = 0
-                        task.wait(mam.tradeDelay)
+                        task.wait(DEFAULT_TRADE_DELAY)
                     elseif outcome == "stopped" then
                         break
                     elseif outcome == "wait" then
                         task.wait(2.0)
                     else
                         consecutiveFails = consecutiveFails + 1
-                        local backoff = math.min(12, mam.tradeDelay + consecutiveFails * 1.5)
+                        local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
                         setTradeStatus(string.format("Jeda %.1fs sebelum percobaan berikutnya...", backoff))
                         task.wait(backoff)
                     end
@@ -962,21 +1046,22 @@ function M.init(ctx)
         identity = TabDashboard:Paragraph({ Title = "Player Account", Desc = "Loading...", Image = "user", ImageSize = 20 }),
         inventory = TabDashboard:Paragraph({ Title = "Unit Inventory & Index", Desc = "Syncing...", Image = "book-open", ImageSize = 20 }),
         tradeState = TabDashboard:Paragraph({ Title = "Trade Status", Desc = "Idle", Image = "arrow-left-right", ImageSize = 20 }),
-        fps = TabDashboard:Paragraph({ Title = "Performance (FPS)", Desc = "0 FPS", Image = "gauge", ImageSize = 20 }),
-        ping = TabDashboard:Paragraph({ Title = "Network Latency", Desc = "0 ms", Image = "wifi", ImageSize = 20 }),
-        players = TabDashboard:Paragraph({ Title = "Server Population", Desc = "0 / 0 players", Image = "users", ImageSize = 20 }),
+        fps = TabDashboard:Paragraph({ Title = "Performance (FPS)", Desc = "Calculating...", Image = "gauge", ImageSize = 20 }),
+        ping = TabDashboard:Paragraph({ Title = "Network Latency", Desc = "Measuring...", Image = "wifi", ImageSize = 20 }),
+        players = TabDashboard:Paragraph({ Title = "Server Population", Desc = "Checking...", Image = "users", ImageSize = 20 }),
     }
 
     local function setCardDesc(key, text)
-        local card = statCards[key]
-        if card and card.SetDesc then
-            pcall(function() card:SetDesc(text) end)
-        end
+        queueUI(key, text)
     end
 
-    -- TAB 2: AUTO TRADE INDEX
+    for k, card in pairs(statCards) do
+        uiTargets[k] = card
+    end
+
+    -- TAB 2: AUTO TRADE INDEX (Ringkas, Fokus Alur Inti + Filter Zone)
     local TabTrade = Window:Tab({ Title = "Auto Trade Index", Icon = "repeat" })
-    TabTrade:Section({ Title = "Target & Execution", Icon = "users" })
+    TabTrade:Section({ Title = "Auto Trade Index", Icon = "users" })
 
     local playerOptionMap = {}
     local function buildPlayerDropdownValues()
@@ -1007,39 +1092,46 @@ function M.init(ctx)
                 mam.targetUserId = uid
                 mam.targetLabel = selected
                 syncSentFromRecentTrades()
-                refreshQueuePreview()
+                mam.statusText = "Target siap: " .. selected
+                updateStatusQueueCard()
                 updateHistoryUI()
-                setTradeStatus("Target dipilih: " .. selected)
             else
                 mam.targetUserId = nil
-                mam.targetLabel = "None"
-                refreshQueuePreview()
+                mam.targetLabel = "Belum dipilih"
+                updateStatusQueueCard()
             end
         end,
     })
 
-    local function refreshPlayerList()
-        local vals = buildPlayerDropdownValues()
-        if targetDropdown and targetDropdown.Refresh then
-            pcall(function() targetDropdown:Refresh(vals) end)
-        end
-        refreshQueuePreview()
-    end
-
-    TabTrade:Button({
-        Title = "Refresh Player List",
-        Desc = "Perbarui daftar pemain aktif di server saat ini.",
-        Icon = "refresh-cw",
-        Callback = function()
-            refreshPlayerList()
-            STATE.notify("Player List", "Daftar pemain diperbarui.", 2)
+    TabTrade:Dropdown({
+        Title = "Select Zone",
+        Desc = "Pilih Zone spesifik untuk trade index (hanya mengirim unit di Zone terpilih).",
+        Values = getZoneDropdownValues(),
+        Value = mam.selectedZoneLabel,
+        Callback = function(selected)
+            if selected == "All Zones" then
+                mam.selectedZoneKey = "ALL"
+                mam.selectedZoneLabel = "All Zones"
+            elseif selected == "Special / Other" then
+                mam.selectedZoneKey = "OTHER"
+                mam.selectedZoneLabel = "Special / Other"
+            else
+                local info = zoneByLabel[selected]
+                if info then
+                    mam.selectedZoneKey = info.key
+                    mam.selectedZoneLabel = info.label
+                else
+                    mam.selectedZoneKey = "ALL"
+                    mam.selectedZoneLabel = "All Zones"
+                end
+            end
+            updateStatusQueueCard()
         end,
     })
 
-    local autoTradeToggle
     autoTradeToggle = TabTrade:Toggle({
-        Title = "Auto Trade Index",
-        Desc = "Otomatis mengirim unit unik ke target secara bertahap (aman & anti-spam).",
+        Title = "Start Auto Trade Index",
+        Desc = "Kirim batch unit unik (maks 8/sesi) secara otomatis & anti-spam.",
         Value = false,
         Callback = function(enabled)
             mam.autoTradeIndex = enabled == true
@@ -1053,7 +1145,7 @@ function M.init(ctx)
                     end
                     return
                 end
-                setTradeStatus("Memulai Auto Trade Index ke " .. tostring(mam.targetLabel) .. "...")
+                setTradeStatus("Memulai Auto Trade Index (" .. tostring(mam.selectedZoneLabel) .. ")...")
                 startAutoTradeLoop()
             else
                 stopAutoTrade("Dimatikan oleh user")
@@ -1062,174 +1154,155 @@ function M.init(ctx)
     })
 
     TabTrade:Toggle({
-        Title = "Auto Accept Incoming Trade (Target)",
-        Desc = "Otomatis menerima permintaan trade yang masuk dari Target Player terpilih.",
+        Title = "Auto Accept Trade (Target)",
+        Desc = "Otomatis terima trade masuk dari Target Player terpilih.",
         Value = mam.autoAcceptFromTarget,
         Callback = function(v)
             mam.autoAcceptFromTarget = v == true
         end,
     })
 
-    statusPara = TabTrade:Paragraph({
-        Title = "Live Trade Status",
-        Desc = mam.statusText,
-        Image = "activity",
-        ImageSize = 18,
-    })
-
-    queuePara = TabTrade:Paragraph({
-        Title = "Index Queue Preview",
-        Desc = "Pilih target player terlebih dahulu untuk melihat antrian unit.",
+    statusQueuePara = TabTrade:Paragraph({
+        Title = "Status & Antrian Zone",
+        Desc = "Menyiapkan ringkasan antrian...",
         Image = "list-checks",
         ImageSize = 18,
     })
+    uiTargets.statusQueue = statusQueuePara
 
-    TabTrade:Section({ Title = "Unit Filter & Safety", Icon = "shield-check" })
+    TabTrade:Section({ Title = "Safety & Quick Actions", Icon = "shield-check" })
 
     TabTrade:Toggle({
-        Title = "Keep At Least 1 Copy (Duplicates Only)",
-        Desc = "Hanya trade unit yang jumlahnya >= 2 agar koleksi milikmu tidak habis.",
+        Title = "Keep 1 Copy (Duplicates Only)",
+        Desc = "Hanya kirim unit dengan jumlah >= 2 agar koleksi milikmu tetap aman.",
         Value = mam.keepDuplicatesOnly,
         Callback = function(v)
             mam.keepDuplicatesOnly = v == true
-            refreshQueuePreview()
+            updateStatusQueueCard()
         end,
     })
 
     TabTrade:Toggle({
-        Title = "Skip Equipped / Hotbar / Ace Units",
-        Desc = "Lindungi unit yang sedang dipakai di Hotbar, Holder, atau Ace slot.",
+        Title = "Skip Equipped Units",
+        Desc = "Lindungi unit yang dipakai di Hotbar, Holder, atau Ace slot.",
         Value = mam.skipEquipped,
         Callback = function(v)
             mam.skipEquipped = v == true
-            refreshQueuePreview()
+            updateStatusQueueCard()
         end,
     })
 
-    TabTrade:Toggle({
-        Title = "Skip Already Indexed (Per Target)",
-        Desc = "Lewati jenis unit yang sudah sukses di-trade ke target tersebut.",
-        Value = mam.skipAlreadyTraded,
-        Callback = function(v)
-            mam.skipAlreadyTraded = v == true
-            refreshQueuePreview()
-        end,
-    })
+    local function refreshPlayerList()
+        local vals = buildPlayerDropdownValues()
+        if targetDropdown and targetDropdown.Refresh then
+            pcall(function() targetDropdown:Refresh(vals) end)
+        end
+        updateStatusQueueCard()
+    end
 
-    TabTrade:Dropdown({
-        Title = "Rarity Filter",
-        Desc = "Saring unit berdasarkan rarity sebelum dimasukkan ke antrian trade.",
-        Values = { "All", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythic", "Secret", "Rare+", "Epic+", "Legendary+", "Mythic+" },
-        Value = mam.rarityFilter,
-        Callback = function(v)
-            mam.rarityFilter = v or "All"
-            refreshQueuePreview()
-        end,
-    })
-
-    TabTrade:Slider({
-        Title = "Units Per Trade (Batch Size)",
-        Desc = "Jumlah unit unik per sesi trade (maksimal sesuai limit server: 8).",
-        Step = 1,
-        Value = { Min = 1, Max = getTradeMaxStacks(), Default = mam.batchSize },
-        Callback = function(v)
-            mam.batchSize = math.clamp(math.floor(tonumber(v) or 8), 1, getTradeMaxStacks())
-        end,
-    })
-
-    TabTrade:Slider({
-        Title = "Delay Between Trades (Seconds)",
-        Desc = "Jeda aman antar sesi trade agar tidak spam / rate-limit.",
-        Step = 0.5,
-        Value = { Min = 1.0, Max = 15.0, Default = mam.tradeDelay },
-        Callback = function(v)
-            mam.tradeDelay = math.clamp(tonumber(v) or 2.5, 1.0, 15.0)
-        end,
-    })
-
-    TabTrade:Slider({
-        Title = "Request Timeout (Seconds)",
-        Desc = "Batas waktu tunggu jika target belum menerima permintaan trade.",
-        Step = 5,
-        Value = { Min = 10, Max = 60, Default = mam.requestTimeout },
-        Callback = function(v)
-            mam.requestTimeout = math.clamp(math.floor(tonumber(v) or 25), 10, 60)
+    TabTrade:Button({
+        Title = "Refresh Players & Queue",
+        Desc = "Perbarui daftar pemain server & hitung ulang unit siap kirim.",
+        Icon = "refresh-cw",
+        Callback = function()
+            syncSentFromRecentTrades()
+            refreshPlayerList()
+            STATE.notify("Auto Trade Index", "Daftar pemain & antrian zone diperbarui.", 2)
         end,
     })
 
     TabTrade:Button({
         Title = "Reset Target Index Progress",
-        Desc = "Hapus catatan unit yang sudah ditrade ke target saat ini agar bisa diulang.",
+        Desc = "Hapus catatan unit yang sudah ditrade ke target saat ini agar bisa dikirim ulang.",
         Icon = "rotate-ccw",
         Callback = function()
             if mam.targetUserId then
                 mam.sentIndexByTarget[tostring(mam.targetUserId)] = {}
-                refreshQueuePreview()
-                STATE.notify("Index Progress", "Catatan unit untuk target saat ini direset.", 2)
+                updateStatusQueueCard()
+                STATE.notify("Index Progress", "Progres target saat ini direset.", 2)
             else
-                STATE.notify("Index Progress", "Pilih target player terlebih dahulu.", 2)
+                STATE.notify("Index Progress", "Pilih Target Player terlebih dahulu.", 2)
             end
         end,
     })
 
-    -- TAB 3: HISTORY
+    -- TAB 3: HISTORY (Ringkas, Terstruktur & Profesional)
     local TabHistory = Window:Tab({ Title = "History", Icon = "history" })
-    TabHistory:Section({ Title = "Trade History Overview", Icon = "clipboard-list" })
+    TabHistory:Section({ Title = "Ringkasan & Filter", Icon = "bar-chart-2" })
 
     historySummaryPara = TabHistory:Paragraph({
-        Title = "Ringkasan Transaksi",
-        Desc = "Total Sesi: 0  •  Sukses: 0  •  Unit Ter-trade: 0  •  Gagal/Cancel: 0",
-        Image = "bar-chart-2",
+        Title = "Statistik Trade",
+        Desc = "Sesi: 0  •  Sukses: 0  •  Unit Terkirim: 0  •  Gagal/Cancel: 0",
+        Image = "clipboard-list",
         ImageSize = 18,
     })
+    uiTargets.historySummary = historySummaryPara
 
     TabHistory:Dropdown({
-        Title = "Filter History",
-        Desc = "Tampilkan semua log, hanya sukses, gagal/cancel, atau khusus target aktif.",
-        Values = { "All", "Success Only", "Failed/Cancel", "Current Target" },
+        Title = "Tampilkan Log",
+        Desc = "Saring log transaksi sesi ini.",
+        Values = { "Semua", "Sukses", "Gagal / Cancel", "Target Aktif" },
         Value = mam.historyFilter,
         Callback = function(v)
-            mam.historyFilter = v or "All"
+            mam.historyFilter = v or "Semua"
             updateHistoryUI()
         end,
     })
 
+    TabHistory:Section({ Title = "Riwayat Auto Trade (Terbaru di Atas)", Icon = "scroll-text" })
+    historyListPara = TabHistory:Paragraph({
+        Title = "Log Transaksi Sesi",
+        Desc = "Belum ada transaksi Auto Trade pada sesi ini.",
+        Image = "file-text",
+        ImageSize = 18,
+    })
+    uiTargets.historyList = historyListPara
+
+    TabHistory:Section({ Title = "Server RecentTrades", Icon = "database" })
+    gameHistoryPara = TabHistory:Paragraph({
+        Title = "Riwayat Server Game",
+        Desc = "Belum ada riwayat trade tersimpan di server.",
+        Image = "server",
+        ImageSize = 18,
+    })
+    uiTargets.gameHistory = gameHistoryPara
+
+    TabHistory:Section({ Title = "Actions", Icon = "wrench" })
+
     TabHistory:Button({
         Title = "Refresh History",
-        Desc = "Muat ulang log sesi & sinkronkan RecentTrades dari server.",
+        Desc = "Sinkronkan ulang log sesi dan RecentTrades server.",
         Icon = "refresh-cw",
         Callback = function()
             syncSentFromRecentTrades()
             updateHistoryUI()
-            refreshQueuePreview()
+            updateStatusQueueCard()
             STATE.notify("History", "Riwayat trade diperbarui.", 2)
         end,
     })
 
     TabHistory:Button({
         Title = "Copy History to Clipboard",
-        Desc = "Salin catatan riwayat trade ke clipboard dalam format teks rapi.",
+        Desc = "Salin catatan riwayat sesi ini ke clipboard.",
         Icon = "copy",
         Callback = function()
             local lines = { "=== QUANTUMBLOXHUB — My Anime Mine Trade History ===" }
             for _, h in ipairs(mam.history) do
                 table.insert(lines, string.format(
-                    "#%d [%s] [%s] -> %s (@%s | ID:%s) | Units(%d): %s %s",
-                    h.id or 0,
+                    "[%s] [%s] -> %s (@%s | ID:%s) | Zone: %s | Units(%d): %s",
                     tostring(h.time or ""),
                     tostring(h.status or ""),
                     tostring(h.targetDisplay or ""),
                     tostring(h.targetName or ""),
                     tostring(h.targetUserId or 0),
+                    tostring(h.zoneLabel or "All Zones"),
                     tonumber(h.unitCount) or 0,
-                    formatUnitSummary(h.units),
-                    (h.note and h.note ~= "") and ("(" .. h.note .. ")") or ""
+                    formatUnitSummary(h.units)
                 ))
             end
-            local payload = table.concat(lines, "\n")
             if type(setclipboard) == "function" then
-                pcall(setclipboard, payload)
-                STATE.notify("History", "Riwayat berhasil disalin ke clipboard.", 2)
+                pcall(setclipboard, table.concat(lines, "\n"))
+                STATE.notify("History", "Riwayat disalin ke clipboard.", 2)
             else
                 STATE.notify("History", "Executor tidak mendukung setclipboard.", 3)
             end
@@ -1238,43 +1311,33 @@ function M.init(ctx)
 
     TabHistory:Button({
         Title = "Clear Session History",
-        Desc = "Bersihkan daftar riwayat trade pada sesi hub ini (tidak menghapus data server).",
+        Desc = "Bersihkan log sesi lokal (tidak menghapus data server).",
         Icon = "trash-2",
         Callback = function()
             table.clear(mam.history)
             updateHistoryUI()
-            STATE.notify("History", "Riwayat trade sesi ini dibersihkan.", 2)
+            STATE.notify("History", "Log sesi dibersihkan.", 2)
         end,
-    })
-
-    TabHistory:Section({ Title = "Session Trade Log (Terbaru di Atas)", Icon = "scroll-text" })
-    historyListPara = TabHistory:Paragraph({
-        Title = "Riwayat Auto Trade",
-        Desc = "Belum ada riwayat trade pada sesi ini.",
-        Image = "file-text",
-        ImageSize = 18,
-    })
-
-    TabHistory:Section({ Title = "Game Server RecentTrades", Icon = "database" })
-    gameHistoryPara = TabHistory:Paragraph({
-        Title = "Sinkronisasi RecentTrades Game",
-        Desc = "Memuat data RecentTrades dari server...",
-        Image = "server",
-        ImageSize = 18,
     })
 
     -- TAB 4: CHANGELOGS
     local TabChangelogs = Window:Tab({ Title = "Changelogs", Icon = "file-clock" })
     TabChangelogs:Section({ Title = "Release Notes", Icon = "sparkles" })
     TabChangelogs:Paragraph({
-        Title = HUB_VERSION .. " — Initial My Anime Mine Release",
+        Title = "v1.1.0 — Telemetry Fix, Zone Filter & UI Overhaul",
         Desc = table.concat({
-            "• Integrasi modul terisolasi games/my-anime-mine.lua (PlaceId 79389059854988 / GameId 10740316645).",
-            "• Auto Trade Index: batch trade hingga 8 unit unik/sesi memakai GameState.SendEvent tanpa hookmetamethod.",
-            "• Filter keamanan: Keep Duplicates Only, Skip Equipped/Hotbar/Ace, Rarity Filter, Rate-Limit Delay, dan Request Timeout.",
-            "• History Tab: pencatatan unit, target (DisplayName/@Username/UserId), status, waktu, export clipboard, dan sinkronisasi RecentTrades game.",
+            "• Fix Dashboard Live Telemetry: FPS, Ping (GetNetworkPing), Server Population, dan Unit Inventory & Index kini real-time dan tidak lagi macet.",
+            "• Fitur Select Zone (Z1–Z16 + All Zones) di Auto Trade Index lengkap dengan ringkasan unit siap kirim per Zone.",
+            "• Penyederhanaan UI Auto Trade Index agar ringkas, intuitif, dan bebas scroll panjang.",
+            "• Perombakan Tab History: fix sinkronisasi RecentTrades server, format log terstruktur (Target, Zone, Unit, Status, Waktu), dan tata letak lebih profesional.",
         }, "\n"),
         Image = "check-circle",
+        ImageSize = 18,
+    })
+    TabChangelogs:Paragraph({
+        Title = "v1.0.0 — Initial Release",
+        Desc = "• Modul terisolasi My Anime Mine dengan Auto Trade Index & History berbasis GameState.",
+        Image = "history",
         ImageSize = 18,
     })
 
@@ -1283,15 +1346,21 @@ function M.init(ctx)
     UI.attachCommonSettings(TabSettings, Window, STATE, mam)
 
     -- =========================================================================
-    -- Live Telemetry Loop & Player Events
+    -- Live Telemetry (Fast 1s Loop + Separate 3s Inventory/History Sync)
     -- =========================================================================
     local fpsFrames = 0
     local fpsLastCheck = os.clock()
-    STATE.connect(RunService.RenderStepped, function()
+    local fpsSampled = false
+
+    STATE.connect(RunService.RenderStepped, function(dt)
+        if not fpsSampled and type(dt) == "number" and dt > 0 then
+            fpsSampled = true
+            mam.fps = math.clamp(math.floor(1 / dt + 0.5), 1, 999)
+        end
         fpsFrames = fpsFrames + 1
         local now = os.clock()
-        if now - fpsLastCheck >= 1 then
-            mam.fps = math.floor(fpsFrames / (now - fpsLastCheck) + 0.5)
+        if now - fpsLastCheck >= 0.75 then
+            mam.fps = math.clamp(math.floor(fpsFrames / (now - fpsLastCheck) + 0.5), 1, 999)
             fpsFrames = 0
             fpsLastCheck = now
         end
@@ -1319,15 +1388,26 @@ function M.init(ctx)
         end)
     end)
 
-    local function readPing()
-        local ok, val = pcall(function()
+    local function readPingMs()
+        -- Primary: LocalPlayer:GetNetworkPing() (bekerja penuh tanpa Plugin capability)
+        local okLP, lpPing = pcall(function()
+            return LocalPlayer:GetNetworkPing()
+        end)
+        if okLP and type(lpPing) == "number" and lpPing > 0 then
+            return math.floor(lpPing * 1000 + 0.5)
+        end
+        -- Fallback: Stats Data Ping
+        local okSt, stPing = pcall(function()
             local item = Stats.Network.ServerStatsItem["Data Ping"]
             return item and tonumber(item:GetValue()) or 0
         end)
-        return (ok and val) and math.floor(val + 0.5) or 0
+        if okSt and type(stPing) == "number" and stPing > 0 then
+            return math.floor(stPing + 0.5)
+        end
+        return 0
     end
 
-    local function updateDashboard()
+    local function updateFastTelemetry()
         pcall(function()
             local dn = LocalPlayer.DisplayName
             local un = LocalPlayer.Name
@@ -1338,26 +1418,18 @@ function M.init(ctx)
         end)
 
         pcall(function()
-            local foundCount, catalogCount = getIndexStats()
-            local _, totalOwned = collectTradeableUnitsForTarget(mam.targetUserId)
-            local idxPart = catalogCount > 0
-                and string.format("%d / %d Index", foundCount, catalogCount)
-                or string.format("%d Discovered", foundCount)
-            setCardDesc("inventory", string.format("%d Unit Unik Dimiliki  •  %s", totalOwned, idxPart))
-        end)
-
-        pcall(function()
             local modeStr = mam.autoTradeIndex and "RUNNING" or "IDLE"
             setCardDesc("tradeState", string.format("[%s] %s", modeStr, tostring(mam.statusText)))
         end)
 
         pcall(function()
-            local label = mam.fps >= 55 and "Smooth" or (mam.fps >= 30 and "Stable" or "Low")
-            setCardDesc("fps", string.format("%d FPS  •  %s", mam.fps, label))
+            local fpsVal = tonumber(mam.fps) or 0
+            local label = fpsVal >= 55 and "Smooth" or (fpsVal >= 30 and "Stable" or "Low")
+            setCardDesc("fps", string.format("%d FPS  •  %s", fpsVal, label))
         end)
 
         pcall(function()
-            mam.ping = readPing()
+            mam.ping = readPingMs()
             local label = mam.ping <= 90 and "Optimal" or (mam.ping <= 160 and "Moderate" or "High")
             setCardDesc("ping", string.format("%d ms  •  %s", mam.ping, label))
         end)
@@ -1365,23 +1437,51 @@ function M.init(ctx)
         pcall(function()
             mam.players = #Players:GetPlayers()
             local maxP = Players.MaxPlayers or 0
-            setCardDesc("players", maxP > 0 and string.format("%d / %d players", mam.players, maxP) or string.format("%d players", mam.players))
+            setCardDesc("players", maxP > 0
+                and string.format("%d / %d players", mam.players, maxP)
+                or string.format("%d players", mam.players))
         end)
     end
 
-    syncSentFromRecentTrades()
-    task.defer(function()
-        if STATE.alive() then
-            updateDashboard()
-            refreshQueuePreview()
-            updateHistoryUI()
+    local function updateInventoryAndHistory()
+        pcall(function()
+            local foundCount, zoneCatalogCount = getIndexStats()
+            local eligible, totalOwnedAll = collectTradeableUnits(mam.targetUserId, mam.selectedZoneKey)
+            local idxPart = zoneCatalogCount > 0
+                and string.format("%d Found (%d Zone Pool)", foundCount, zoneCatalogCount)
+                or string.format("%d Discovered", foundCount)
+            queueUI("inventory", string.format(
+                "%d Unit Unik Dimiliki  •  %s  •  %d Siap Trade (%s)",
+                totalOwnedAll,
+                idxPart,
+                #eligible,
+                tostring(mam.selectedZoneLabel)
+            ))
+        end)
+        pcall(updateStatusQueueCard)
+        pcall(updateHistoryUI)
+    end
+
+    -- Loop 1 (Pure Executor Thread): Telemetry ringan + UI Flush (identity selalu 8)
+    STATE.spawn(function()
+        local lastFastAt = 0
+        while STATE.alive() do
+            local now = os.clock()
+            if now - lastFastAt >= 1 then
+                lastFastAt = now
+                updateFastTelemetry()
+            end
+            flushPendingUI()
+            task.wait(0.25)
         end
     end)
 
+    -- Loop 2 (Game Data Thread): Sinkronisasi Inventory, Index & RecentTrades (3 detik)
     STATE.spawn(function()
+        syncSentFromRecentTrades()
         while STATE.alive() do
-            updateDashboard()
-            task.wait(1.5)
+            updateInventoryAndHistory()
+            task.wait(3)
         end
     end)
 
