@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.4.0)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.5.0)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -45,7 +45,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.4.0"
+    local HUB_VERSION = ctx.version or "v2.5.0"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -72,6 +72,8 @@ function M.init(ctx)
     ttd.unitSlot = ttd.unitSlot or "Auto (Equipped)"
     ttd.unitStrategy = ttd.unitStrategy or "Balance (Best + Starter)"
     ttd.maxUnits = tonumber(ttd.maxUnits) or 15
+    ttd.autoSell = ttd.autoSell == true
+    ttd.autoSellFromWave = tonumber(ttd.autoSellFromWave) or 8
     ttd.upgradePriority = ttd.upgradePriority or "Smart (Best Value)"
     ttd.maxUpgradeLevel = tonumber(ttd.maxUpgradeLevel) or 6
     ttd.upgradeFromWave = tonumber(ttd.upgradeFromWave) or 1
@@ -84,7 +86,7 @@ function M.init(ctx)
     cfg.boostFps = cfg.boostFps == true
 
     -- Run tokens untuk mencegah race condition & zombie loop saat toggle ON/OFF
-    local farmToken, playToken, placeToken, upgradeToken, nextToken, claimToken = 0, 0, 0, 0, 0, 0
+    local farmToken, playToken, placeToken, upgradeToken, nextToken, claimToken, sellToken = 0, 0, 0, 0, 0, 0, 0
 
     local Window = UI.createWindow(STATE, WindUI, {
         title = "QUANTUMBLOXHUB",
@@ -878,7 +880,7 @@ function M.init(ctx)
         end)
     end
 
-    local startFarmLoop, startPlayLoop, startPlaceLoop, startUpgradeLoop, startNextLoop, startClaimLoop
+    local startFarmLoop, startPlayLoop, startPlaceLoop, startUpgradeLoop, startNextLoop, startClaimLoop, startSellLoop
 
     local function stopAllAutomation()
         farmToken = farmToken + 1
@@ -887,6 +889,7 @@ function M.init(ctx)
         upgradeToken = upgradeToken + 1
         nextToken = nextToken + 1
         claimToken = claimToken + 1
+        sellToken = sellToken + 1
         ttd.autoFarm = false
         ttd.autoPlay = false
         ttd.autoPlace = false
@@ -895,6 +898,7 @@ function M.init(ctx)
         ttd.autoNext = false
         ttd.autoReplay = false
         ttd.autoClaim = false
+        ttd.autoSell = false
         setTtdStatus("Idle — all Match & Farm automation stopped cleanly.")
     end
 
@@ -1033,6 +1037,32 @@ function M.init(ctx)
                 startPlaceLoop(placeToken)
             end
             STATE.notify("Auto Place", state and "Enabled" or "Disabled")
+        end,
+    })
+
+    TabMatch:Toggle({
+        Title = "Auto Sell Weak Units",
+        Desc = "Sells low-tier starter units at higher waves/full slots to fund & make room for Best Units",
+        Value = ttd.autoSell,
+        Flag = "ttd_auto_sell",
+        Callback = function(state)
+            ttd.autoSell = state
+            sellToken = sellToken + 1
+            if state then
+                startSellLoop(sellToken)
+            end
+            STATE.notify("Auto Sell", state and "Enabled" or "Disabled")
+        end,
+    })
+
+    TabMatch:Slider({
+        Title = "Auto Sell From Wave",
+        Desc = "Earliest wave to start selling weak/outdated units",
+        Value = { Min = 3, Max = 50, Default = ttd.autoSellFromWave },
+        Step = 1,
+        Flag = "ttd_auto_sell_wave",
+        Callback = function(value)
+            ttd.autoSellFromWave = value
         end,
     })
 
@@ -1859,17 +1889,20 @@ function M.init(ctx)
                         return
                     end
                 else -- "Balance (Best + Starter)"
-                    if #owned == 0 and bestAffordable then
+                    if #owned < 3 and bestAffordable then
+                        -- Pertahanan awal (< 3 unit): langsung pasang unit terbaik yang terjangkau agar tidak kebobolan
                         chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
                     elseif strongest and bestAffordable then
                         local curWave = readMatchWave() or 1
+                        local maxAllowed = tonumber(ttd.maxUnits) or 15
                         if bestAffordable.idx == strongest.idx then
                             chosenSlot, chosenUnit, chosenStats = strongest.idx, strongest.uid, strongest.st
-                        elseif (curWave >= 3 or #owned >= 2) and cash >= (strongest.st.price * 0.65) then
-                            -- Sudah mendekati harga unit terbaik (>= 65%): tahan cash sebentar agar unit terbaik terpasang
+                        elseif #owned >= 4 and cash >= (strongest.st.price * 0.80) then
+                            -- Sudah punya >= 4 unit dan cash >= 80% harga unit terbaik: tahan sebentar untuk unit terbaik
                             setTtdStatus(string.format("Balancing for Best Unit: %s ($%d / $%d)…", tostring(strongest.uid), cash, strongest.st.price))
                             return
-                        else
+                        elseif #owned < (maxAllowed - 1) or curWave < (tonumber(ttd.autoSellFromWave) or 8) then
+                            -- Gunakan unit tier biasa dulu sambil menunggu cash cukup untuk unit terbaik
                             chosenSlot, chosenUnit, chosenStats = bestAffordable.idx, bestAffordable.uid, bestAffordable.st
                         end
                     end
@@ -2143,6 +2176,92 @@ function M.init(ctx)
         end
     end
 
+    local function stepSellWeakOnce()
+        if isInLobby() or isCoolingDown("sell") or isMatchActionBusy then
+            return
+        end
+        local wave = readMatchWave()
+        if not wave or wave < (tonumber(ttd.autoSellFromWave) or 8) then
+            return
+        end
+        local owned = getOwnedUnits()
+        -- Jangan pernah menjual jika unit tersisa <= 1 agar pertahanan tidak kosong
+        if #owned <= 1 then
+            return
+        end
+
+        local equipped = getEquippedTroops()
+        local strongest = nil
+        for idx, uid in ipairs(equipped) do
+            if getHotbarSlotButton(idx) then
+                local st = getUnitCombatStats(uid, 1)
+                if not strongest or st.powerScore > strongest.st.powerScore then
+                    strongest = { uid = uid, st = st }
+                end
+            end
+        end
+        if not strongest then
+            return
+        end
+
+        local cash = readMatchCash() or 0
+        local maxAllowed = tonumber(ttd.maxUnits) or 15
+        local weakCandidate = nil
+        for _, u in ipairs(owned) do
+            local st = getUnitCombatStats(u.instance.Name, u.level)
+            local baseSt = getUnitCombatStats(u.instance.Name, 1)
+            -- Hanya jual unit yang tier-nya jauh di bawah unit terbaik (< 75% powerScore)
+            if baseSt.powerScore < (strongest.st.powerScore * 0.75) and st.powerScore < (strongest.st.powerScore * 0.85) then
+                local estRefund = math.floor(baseSt.price * 0.5)
+                local canReplaceNow = (#owned >= maxAllowed) or ((#owned >= 3) and (cash + estRefund >= strongest.st.price))
+                if canReplaceNow then
+                    if not weakCandidate or st.powerScore < weakCandidate.score then
+                        weakCandidate = { unit = u, score = st.powerScore, basePrice = baseSt.price }
+                    end
+                end
+            end
+        end
+
+        if not weakCandidate then
+            return
+        end
+
+        local target = weakCandidate.unit
+        if target and target.instance and target.instance.Parent then
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local matchGui = pg and pg:FindFirstChild("Match")
+            local im = matchGui and matchGui:FindFirstChild("InspectMenu")
+            local fw = getFramework()
+            if im and fw and fw.Placement and fw.Placement.OpenInspectMenu then
+                isMatchActionBusy = true
+                local prevImPos = im.Position
+                pcall(function()
+                    setTtdStatus(string.format("Auto Sell Weak Unit: %s Lv %d (Wave %d)…", target.instance.Name, target.level, wave))
+                    im.Position = UDim2.new(5, 0, 5, 0)
+                    if fw.Placement.SetTroopRadiusCircleEnabled then
+                        fw.Placement.SetTroopRadiusCircleEnabled(false)
+                    end
+                    fw.Placement.OpenInspectMenu:Fire(target.instance)
+                    task.wait(0.06)
+                    if im.Visible then
+                        local sellBtn = im:FindFirstChild("SellButton")
+                        if sellBtn and sellBtn:IsA("GuiButton") then
+                            fireGuiButton(sellBtn)
+                        end
+                    end
+                    fw.Placement.OpenInspectMenu:Fire(nil)
+                    if fw.Placement.SetTroopRadiusCircleEnabled then
+                        fw.Placement.SetTroopRadiusCircleEnabled(false)
+                    end
+                    im.Visible = false
+                end)
+                im.Position = prevImPos
+                isMatchActionBusy = false
+                actionBackoff["sell"] = { fails = 0, nextAt = os.clock() + 3.5 }
+            end
+        end
+    end
+
     local function findSkipWaveButton(matchGui)
         if not matchGui then
             return nil
@@ -2256,6 +2375,10 @@ function M.init(ctx)
                         pcall(stepPlaceOnce)
                     end
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
+                    if ttd.autoSell then
+                        pcall(stepSellWeakOnce)
+                        if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
+                    end
                     pcall(stepNextOnce)
                     task.wait(math.max(0.3, tonumber(ttd.loopDelay) or 0.8))
                 end
@@ -2314,6 +2437,17 @@ function M.init(ctx)
         end)
     end
 
+    startSellLoop = function(token)
+        STATE.spawn(function()
+            while STATE.alive() and ttd.autoSell and token == sellToken do
+                if not ttd.autoFarm then
+                    pcall(stepSellWeakOnce)
+                end
+                task.wait(2.0)
+            end
+        end)
+    end
+
     -- Resume loop untuk toggle yang sudah ON (state dipertahankan saat re-execute),
     -- agar UI yang tampil ON benar-benar berjalan dan tidak "diam" tanpa loop.
     STATE.spawn(function()
@@ -2325,6 +2459,7 @@ function M.init(ctx)
         if ttd.autoUpgrade then upgradeToken = upgradeToken + 1; startUpgradeLoop(upgradeToken) end
         if ttd.autoSkip or ttd.autoNext or ttd.autoReplay then nextToken = nextToken + 1; startNextLoop(nextToken) end
         if ttd.autoClaim then claimToken = claimToken + 1; startClaimLoop(claimToken) end
+        if ttd.autoSell then sellToken = sellToken + 1; startSellLoop(sellToken) end
     end)
 
     -- ============================================================
@@ -2336,6 +2471,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.5.0",
+            date = "2026-12-07",
+            items = {
+                "Anti-loss tiered Balance strategy: places affordable ordinary units early (< 3 units or < 80% best-unit cash) so defense never leaks, then transitions to Best Units as cash scales",
+                "Added Auto Sell Weak Units + Auto Sell From Wave slider: silently sells outdated low-tier units when slots are full or to fund Best Units without touching carry units",
+            },
+        },
         {
             version = "v2.4.0",
             date = "2026-12-07",
