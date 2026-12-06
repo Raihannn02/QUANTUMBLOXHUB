@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.6)
+    QUANTUMBLOXHUB — Toilet Tower Defense Module (v2.1.7)
     Terisolasi penuh untuk Toilet Tower Defense (PlaceId: 13775256536 / GameId: 4778845442).
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
@@ -44,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.6"
+    local HUB_VERSION = ctx.version or "v2.1.7"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -62,6 +62,7 @@ function M.init(ctx)
     ttd.autoNext = ttd.autoNext == true
     ttd.autoClaim = ttd.autoClaim == true
     ttd.antiAfk = ttd.antiAfk == true
+    ttd.viewFullArea = ttd.viewFullArea == true
 
     ttd.selectedMap = ttd.selectedMap or "ToiletCity"
     ttd.playerCount = tonumber(ttd.playerCount) or 1
@@ -1062,6 +1063,121 @@ function M.init(ctx)
         setAntiAfk(true)
     end
 
+    local viewFullConn = nil
+    local savedCamState = nil
+    local isClickWorldRunning = false
+
+    local function computeArenaOverviewCFrame()
+        local minX, minY, minZ = math.huge, math.huge, math.huge
+        local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
+        local count = 0
+
+        local function scanContainer(container)
+            if not container then return end
+            for _, d in ipairs(container:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    local p = d.Position
+                    minX = math.min(minX, p.X)
+                    minY = math.min(minY, p.Y)
+                    minZ = math.min(minZ, p.Z)
+                    maxX = math.max(maxX, p.X)
+                    maxY = math.max(maxY, p.Y)
+                    maxZ = math.max(maxZ, p.Z)
+                    count = count + 1
+                end
+            end
+        end
+
+        scanContainer(Workspace:FindFirstChild("Route"))
+        if count == 0 then
+            scanContainer(Workspace:FindFirstChild("Path"))
+        end
+        if count == 0 then
+            scanContainer(Workspace:FindFirstChild("Ground"))
+        end
+        if count == 0 then
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            local c = hrp and hrp.Position or Vector3.new(0, 15, 0)
+            return CFrame.lookAt(c + Vector3.new(0, 95, 45), c)
+        end
+
+        local center = Vector3.new((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5)
+        local span = math.max(maxX - minX, maxZ - minZ, 80)
+        local height = math.clamp(span * 0.85, 80, 175)
+        local zOff = math.clamp(span * 0.34, 30, 75)
+        return CFrame.lookAt(center + Vector3.new(0, height, zOff), center)
+    end
+
+    local function restoreArenaCamera()
+        if viewFullConn then
+            pcall(function() viewFullConn:Disconnect() end)
+            viewFullConn = nil
+        end
+        local cam = Workspace.CurrentCamera
+        if cam and savedCamState then
+            pcall(function()
+                cam.CameraType = savedCamState.camType or Enum.CameraType.Custom
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                cam.CameraSubject = (savedCamState.subject and savedCamState.subject.Parent) and savedCamState.subject or hum
+                if savedCamState.fov then
+                    cam.FieldOfView = savedCamState.fov
+                end
+            end)
+        end
+        savedCamState = nil
+    end
+
+    local function setViewFullArea(enabled)
+        ttd.viewFullArea = enabled == true
+        if not ttd.viewFullArea then
+            restoreArenaCamera()
+            return
+        end
+        if viewFullConn then
+            return
+        end
+        local cam = Workspace.CurrentCamera
+        if cam and not savedCamState then
+            savedCamState = {
+                camType = cam.CameraType,
+                subject = cam.CameraSubject,
+                fov = cam.FieldOfView,
+            }
+        end
+        local overviewCF = computeArenaOverviewCFrame()
+        viewFullConn = STATE.connect(RunService.RenderStepped, function()
+            if not (STATE.alive() and ttd.viewFullArea) then
+                restoreArenaCamera()
+                return
+            end
+            if isInLobby() or isClickWorldRunning then
+                return
+            end
+            local c = Workspace.CurrentCamera
+            if c then
+                c.CameraType = Enum.CameraType.Scriptable
+                c.CFrame = overviewCF
+            end
+        end)
+    end
+
+    TabMatch:Toggle({
+        Title = "View Full Area",
+        Desc = "Moves camera to a full-arena overview during Matches (restores automatically when off or in Lobby)",
+        Value = ttd.viewFullArea,
+        Flag = "ttd_view_full_area",
+        Callback = function(state)
+            setViewFullArea(state)
+            STATE.notify("Toilet Tower Defense", "View Full Area " .. (state and "Enabled" or "Disabled"))
+        end,
+    })
+
+    if ttd.viewFullArea then
+        setViewFullArea(true)
+    end
+
     TabMatch:Section({ Title = "Live Status", Icon = "radio" })
     TtdStatus = TabMatch:Paragraph({
         Title = "Automation Status",
@@ -1429,6 +1545,7 @@ function M.init(ctx)
                 end)
             end
         end
+        isClickWorldRunning = true
         local oldType = cam.CameraType
         local oldCF = cam.CFrame
         local ok = pcall(function()
@@ -1444,6 +1561,7 @@ function M.init(ctx)
         end)
         cam.CameraType = oldType
         cam.CFrame = oldCF
+        isClickWorldRunning = false
         return ok
     end
 
@@ -1567,8 +1685,16 @@ function M.init(ctx)
         local beforeCount = #owned
         setTtdStatus(string.format("Smart Place: %s ($%d, R=%d)…", tostring(chosenUnit), chosenStats.price, chosenStats.radius))
         local fw = getFramework()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local matchGui = pg and pg:FindFirstChild("Match")
+        local ras = matchGui and matchGui:FindFirstChild("RotateAndStop")
+        local prevRasVis = ras and ras:IsA("GuiObject") and ras.Visible or nil
+        if ras and ras:IsA("GuiObject") then
+            ras.Visible = false
+        end
         if fw and fw.Placement then
             pcall(function()
+                if fw.Placement.SetTroopRadiusCircleEnabled then fw.Placement.SetTroopRadiusCircleEnabled(false) end
                 if fw.Placement.SetRadiusCircleUIEnabled then fw.Placement.SetRadiusCircleUIEnabled(false) end
                 if fw.Placement.SetRadiusCirclePartEnabled then fw.Placement.SetRadiusCirclePartEnabled(false) end
             end)
@@ -1576,14 +1702,22 @@ function M.init(ctx)
         if fireGuiButton(slotBtn) then
             task.wait(0.08)
             clickWorldPoint(pos, 18, isOnScreen)
+            if fw and fw.Placement and fw.Placement.Stop then
+                pcall(fw.Placement.Stop)
+            end
             task.wait(0.22)
             local afterCount = #getOwnedUnits()
+            if ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
+                ras.Visible = prevRasVis
+            end
             if afterCount <= beforeCount then
                 -- Catat titik gagal sementara agar tidak terus memaksa di spot yang terhalang
                 table.insert(failedPlaceSpots, { pos = pos, expiresAt = os.clock() + 12 })
                 actionBackoff["place"] = { fails = 1, nextAt = os.clock() + 1.6 }
                 return
             end
+        elseif ras and ras:IsA("GuiObject") and prevRasVis ~= nil then
+            ras.Visible = prevRasVis
         end
         actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.1 }
     end
@@ -1671,7 +1805,9 @@ function M.init(ctx)
             local fw = getFramework()
             if im and fw and fw.Placement and fw.Placement.OpenInspectMenu then
                 setTtdStatus(string.format("Smart Upgrade: %s Lv %d -> %d ($%d)…", target.instance.Name, target.level, target.level + 1, pick.cost))
-                -- Buka InspectMenu di background tanpa memindahkan kamera user, lalu langsung tutup kembali
+                -- Sembunyikan posisi InspectMenu selama proses upgrade background lalu tutup bersih via OpenInspectMenu:Fire(nil)
+                local prevImPos = im.Position
+                im.Position = UDim2.new(5, 0, 5, 0)
                 pcall(function() fw.Placement.OpenInspectMenu:Fire(target.instance) end)
                 task.wait(0.06)
                 if im.Visible then
@@ -1680,8 +1816,15 @@ function M.init(ctx)
                     if upgBtn and upgBtn:IsA("GuiButton") then
                         fireGuiButton(upgBtn)
                     end
-                    im.Visible = false
                 end
+                pcall(function()
+                    fw.Placement.OpenInspectMenu:Fire(nil)
+                    if fw.Placement.SetTroopRadiusCircleEnabled then
+                        fw.Placement.SetTroopRadiusCircleEnabled(false)
+                    end
+                end)
+                im.Visible = false
+                im.Position = prevImPos
             end
             actionBackoff["upgrade"] = { fails = 0, nextAt = os.clock() + 1.4 }
         end
@@ -1836,6 +1979,14 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.7",
+            date = "2026-12-06",
+            items = {
+                "Silent background hide for Auto Upgrade & Auto Place: closes InspectMenu cleanly via OpenInspectMenu:Fire(nil), clears white troop radius circle, and hides RotateAndStop placement prompt",
+                "Added View Full Area toggle for full-arena overview during Matches with automatic camera restore on disable, Lobby, or cleanup",
+            },
+        },
         {
             version = "v2.1.6",
             date = "2026-12-06",
@@ -2077,6 +2228,7 @@ function M.init(ctx)
 
     STATE.onCleanup(function()
         stopAllAutomation()
+        restoreArenaCamera()
         cachedTroopsFolder = nil
         cachedFramework = nil
         activeQueueId = nil
