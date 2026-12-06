@@ -15,6 +15,11 @@ loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLO
 loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/own-a-world.lua?t=" .. tostring(os.time())))()
 ```
 
+- **Toilet Tower Defense**:
+```lua
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/toilet-tower-defense.lua?t=" .. tostring(os.time())))()
+```
+
 ## Structure
 
 - `main.lua` — Central router (`PlaceId` / `GameId` detection + unsupported game fallback)

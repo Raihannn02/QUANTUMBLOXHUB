@@ -21,6 +21,14 @@ Registry.GAMES = {
         -- url opsional: jika diisi, router memuat langsung dari URL tersebut (seperti endpoint per-map)
         -- url = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/own-a-world.lua",
     },
+    {
+        id = "toilet-tower-defense",
+        name = "Toilet Tower Defense",
+        version = "v1.0.0",
+        placeIds = { 13775256536 },
+        gameIds = { 4778845442 },
+        path = "games/toilet-tower-defense.lua",
+    },
     -- Contoh template untuk map baru:
     -- {
     --     id = "anime-mine",
