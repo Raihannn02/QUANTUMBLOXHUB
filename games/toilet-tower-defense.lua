@@ -42,7 +42,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.0.0"
+    local HUB_VERSION = ctx.version or "v2.0.1"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -185,16 +185,21 @@ function M.init(ctx)
     end
 
     local function getAvailableMaps()
-        local fw = getFramework()
         local maps = {}
-        if fw and fw.SharedData and type(fw.SharedData.MapDatas) == "table" then
-            for mapId, _ in pairs(fw.SharedData.MapDatas) do
-                table.insert(maps, tostring(mapId))
+        local seen = {}
+        local lifts = Workspace:FindFirstChild("Lifts")
+        if lifts then
+            for _, lift in ipairs(lifts:GetChildren()) do
+                local mapId = lift:GetAttribute("Map") or lift.Name
+                if type(mapId) == "string" and mapId ~= "" and not seen[mapId] then
+                    seen[mapId] = true
+                    table.insert(maps, mapId)
+                end
             end
-            table.sort(maps)
         end
+        table.sort(maps)
         if #maps == 0 then
-            maps = { "ToiletCity", "PalmParadise", "Desert", "CameramanHQ", "ToiletHQ", "ToiletLab", "ToiletFortress" }
+            maps = { "ToiletCity", "ToiletHQ", "Desert", "CameramanHQ", "PalmParadise", "ToiletLab", "ToiletFortress", "ApocalypseMap" }
         end
         return maps
     end
@@ -753,6 +758,11 @@ function M.init(ctx)
     -- Engine Implementations (Safe, Token-Guarded, Backoff-Protected)
     -- ============================================================
     local activeQueueId = nil
+    local activeQueueInfo = nil
+    local lastLiftMoveAt = 0
+    local lastDiffSentForQueue = nil
+    local lastStartSentAt = 0
+
     local fw = getFramework()
     if fw and fw.Network and type(fw.Network.Fired) == "function" then
         pcall(function()
@@ -761,37 +771,95 @@ function M.init(ctx)
                 STATE.connect(sig, function(info)
                     if type(info) == "table" and info.queueLeader == LocalPlayer then
                         activeQueueId = info.queueId
+                        activeQueueInfo = info
                     elseif type(info) == "table" and activeQueueId == info.queueId and info.queueLeader ~= LocalPlayer then
                         activeQueueId = nil
+                        activeQueueInfo = nil
                     end
                 end)
             end
         end)
     end
 
+    local function findLiftForMap(mapId)
+        local lifts = Workspace:FindFirstChild("Lifts")
+        if not lifts then
+            return nil
+        end
+        for _, lift in ipairs(lifts:GetChildren()) do
+            if lift:GetAttribute("Map") == mapId or lift.Name == mapId then
+                return lift
+            end
+        end
+        return nil
+    end
+
     local function stepPlayOnce()
         if isInLobby() then
+            -- 1. Jika sudah masuk antrean Lift sebagai leader, atur difficulty & start saat player cukup
             if activeQueueId then
-                setTtdStatus("In Lift queue — setting " .. ttd.difficulty .. " & starting…")
-                fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, ttd.difficulty)
-                fwFire("liftStart", "StartTeleport", activeQueueId)
+                local info = activeQueueInfo or {}
+                local inArea = tonumber(info.playersInArea) or 1
+                local targetPlayers = math.clamp(tonumber(ttd.playerCount) or 1, 1, 5)
+
+                -- Lift queue hanya mendukung "Easy" / "Hard"
+                if info.difficulty ~= nil and lastDiffSentForQueue ~= activeQueueId then
+                    local liftDiff = (ttd.difficulty == "Easy") and "Easy" or "Hard"
+                    if info.difficulty ~= liftDiff then
+                        fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, liftDiff)
+                    end
+                    lastDiffSentForQueue = activeQueueId
+                end
+
+                if inArea >= targetPlayers then
+                    if os.clock() - lastStartSentAt >= 4.0 then
+                        lastStartSentAt = os.clock()
+                        setTtdStatus(string.format("Starting Lift (%s, %d/%d players)…", tostring(info.mapId or ttd.selectedMap), inArea, targetPlayers))
+                        fwFire("liftStart", "StartTeleport", activeQueueId)
+                    end
+                else
+                    setTtdStatus(string.format("Waiting in Lift (%d/%d players)…", inArea, targetPlayers))
+                end
                 return
             end
-            if not isCoolingDown("customMatch") then
-                setTtdStatus(string.format("Creating match: %s (%s, %dP)…", ttd.selectedMap, ttd.difficulty, ttd.playerCount))
-                local ok = fwInvoke("customMatch", "CustomMatch_Create", ttd.playerCount, ttd.difficulty, ttd.selectedMap)
-                if not ok then
-                    -- Cooldown ekstra agar tidak spam CustomMatch_Create
-                    actionBackoff["customMatch"] = { fails = 2, nextAt = os.clock() + 6 }
-                else
-                    actionBackoff["customMatch"] = { fails = 0, nextAt = os.clock() + 8 }
+
+            -- 2. CustomMatch_Create HANYA aman jika CustomMatchUI memang terbuka/aktif untuk akun ini.
+            -- Jika dipanggil saat CustomMatchUI nonaktif, server mendeteksinya sebagai exploit (Error 267).
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local cmUi = pg and pg:FindFirstChild("CustomMatchUI")
+            if cmUi and cmUi.Enabled == true then
+                if not isCoolingDown("customMatch") then
+                    setTtdStatus(string.format("Creating Custom Match: %s (%s, %dP)…", ttd.selectedMap, ttd.difficulty, ttd.playerCount))
+                    local ok = fwInvoke("customMatch", "CustomMatch_Create", ttd.playerCount, ttd.difficulty, ttd.selectedMap)
+                    actionBackoff["customMatch"] = { fails = ok and 0 or 2, nextAt = os.clock() + 8 }
                 end
+                return
+            end
+
+            -- 3. Jalur resmi & aman di Lobby: masuk ke Lift fisik map target di Workspace.Lifts
+            local lift = findLiftForMap(ttd.selectedMap)
+            local char = LocalPlayer.Character
+            local hrp = char and char:FindFirstChild("HumanoidRootPart")
+            if lift and hrp then
+                local area = lift:FindFirstChild("Area") or lift:FindFirstChild("BasePart")
+                local targetCf = area and area:IsA("BasePart") and area.CFrame or lift:GetPivot()
+                local dist = (hrp.Position - targetCf.Position).Magnitude
+                if dist > 6 and (os.clock() - lastLiftMoveAt >= 3.5) then
+                    lastLiftMoveAt = os.clock()
+                    setTtdStatus("Moving to Lift: " .. tostring(ttd.selectedMap) .. "…")
+                    hrp.CFrame = targetCf + Vector3.new(0, 3, 0)
+                else
+                    setTtdStatus("Waiting for Lift queue (" .. tostring(ttd.selectedMap) .. ")…")
+                end
+            else
+                setTtdStatus("Lift not found for map: " .. tostring(ttd.selectedMap))
             end
         else
-            -- Di dalam Match: vote difficulty jika UI voting / wave 0 masih aktif
+            -- Di dalam Match: vote difficulty hanya sekali saat awal match (wave <= 1)
             local wave = readMatchWave()
-            if not wave or wave <= 1 then
+            if (not wave or wave <= 1) and not isCoolingDown("voteDiff") then
                 fwFire("voteDiff", "VoteDifficulty", ttd.difficulty)
+                actionBackoff["voteDiff"] = { fails = 0, nextAt = os.clock() + 6 }
             end
         end
     end
@@ -998,6 +1066,16 @@ function M.init(ctx)
 
     local TTD_CHANGELOGS = {
         {
+            version = "v2.0.1",
+            date = "2026-12-06",
+            items = {
+                "Fix Error Code 267 kick when enabling Auto Play / Start Match",
+                "Replaced locked CustomMatch_Create call with safe Workspace.Lifts matchmaking (SetLiftDifficulty + StartTeleport)",
+                "Target Map dropdown now lists only active Lift maps in Lobby to prevent invalid map selection",
+                "Added Player Count wait check & cooldowns before firing StartTeleport",
+            },
+        },
+        {
             version = "v2.0.0",
             date = "2026-12-06",
             items = {
@@ -1116,6 +1194,8 @@ function M.init(ctx)
         cachedTroopsFolder = nil
         cachedFramework = nil
         activeQueueId = nil
+        activeQueueInfo = nil
+        lastDiffSentForQueue = nil
         table.clear(actionBackoff)
         if afkConn then
             pcall(function() afkConn:Disconnect() end)
