@@ -5,19 +5,16 @@ Each supported game runs inside its own isolated module under `games/` with relo
 
 ## Quick Loader (License Required)
 
-Get your personal license key from `https://quantumbloxhub-dashboard.vercel.app/` (never commit your key publicly) and run the dedicated loader for your current map:
+Execute the clean 1-line loader for your current map and enter your personal license key (issued by the QUANTUMBLOXHUB Owner / Developer) in the in-game **License Gate UI**:
 
 ```lua
-_G.qbh_key = "QBH-YOUR-LICENSE-KEY"
 loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
 
-Dedicated per-map endpoints (validates `PlaceId` automatically and shows an English `Wrong Loader` notice if executed in the wrong map):
+Dedicated per-map endpoints (validates `PlaceId` automatically and displays a modern English `Wrong Loader` alert if executed in the wrong map):
 - **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
 - **Toilet Tower Defense:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/toilet-tower-defense`
 - **Own A World:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/own-a-world`
-
-If `_G.qbh_key` is omitted or invalid, an in-game **License Verification** UI automatically appears where you can paste your key directly or copy the dashboard link to get a license.
 
 ## Supported Games & Standalone Endpoints
 

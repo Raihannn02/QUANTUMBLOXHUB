@@ -46,6 +46,7 @@ local WindUI = UI.loadWindUI()
 UI.attachNotify(STATE, WindUI)
 
 local Registry = fetchModule("core/registry.lua")
+local License = fetchModule("core/license.lua")
 
 -- 3. Deteksi Map Aktif & Validasi Wrong Loader (PlaceId / GameId mismatch)
 local placeId = game.PlaceId
@@ -59,28 +60,14 @@ if type(expectedGameId) == "string" and expectedGameId ~= "" then
         local expPid = expectedPlaceId and tostring(expectedPlaceId) or "N/A"
         local wrongMsg = "Wrong loader used for this game/map. Please check and use the correct loader for your current map."
 
-        local Window = UI.createWindow(STATE, WindUI, {
-            title = "QUANTUMBLOXHUB",
-            author = "Wrong Loader",
-            version = HUB_VERSION,
-            size = UDim2.fromOffset(500, 300),
+        License.showWrongLoaderUI(STATE, UI, {
+            expectedGameId = expectedGameId,
+            expectedName = expName,
+            expectedPlaceId = expPid,
+            currentName = entry and entry.name or "Unrecognized Map",
+            currentPlaceId = placeId,
+            currentGameId = gameId,
         })
-        local TabErr = Window:Tab({ Title = "Wrong Loader", Icon = "alert-triangle" })
-        TabErr:Section({ Title = "Map / PlaceId Mismatch", Icon = "shield-alert" })
-        TabErr:Paragraph({
-            Title = "Wrong Loader Detected",
-            Desc = string.format(
-                "%s\n\nExpected Map: %s (PlaceId: %s)\nCurrent PlaceId: %s (GameId: %s)",
-                wrongMsg,
-                expName,
-                expPid,
-                tostring(placeId),
-                tostring(gameId)
-            ),
-            Image = "alert-triangle",
-            ImageSize = 20,
-        })
-        TabErr:Select()
         STATE.notify("Wrong Loader", wrongMsg, 6)
         warn(string.format("[QBX] Wrong loader: expected=%s (PlaceId=%s), actual PlaceId=%s GameId=%s", expectedGameId, expPid, tostring(placeId), tostring(gameId)))
         return
@@ -166,7 +153,6 @@ local function launchVerifiedGame()
 end
 
 -- 5. Validasi Lisensi Wajib (Menampilkan UI Get License / Input License jika belum valid)
-local License = fetchModule("core/license.lua")
 License.requireLicense(STATE, UI, WindUI, entry, function()
     launchVerifiedGame()
 end)

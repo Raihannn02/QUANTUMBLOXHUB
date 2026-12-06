@@ -1,19 +1,46 @@
 --[[
-    QUANTUMBLOXHUB — Mandatory License Gate & Verification Core (v1.0.0)
-    Verifies user license keys (_G.qbh_key / getgenv().qbh_key) against
-    https://quantumbloxhub-dashboard.vercel.app/api/licenses/verify.
+    QUANTUMBLOXHUB — Mandatory License Gate & Wrong Loader UI (v2.0.0)
+    Custom Midnight Navy + Sky Cyan / Royal Blue modal UI (zero wasted sidebar space,
+    smooth TweenService animations, QB topbar logo, draggable, full STATE.onCleanup teardown).
 
-    If missing, invalid, or revoked, opens an in-game WindUI License Gate
-    where users can either:
-      1. Enter their existing license key directly and launch immediately, or
-      2. View / copy the link to obtain a license.
+    Features:
+      - License.showWrongLoaderUI(...): modern English PlaceId mismatch modal with Copy Info & Close.
+      - License.requireLicense(...): verifies license against /api/licenses/verify; if missing/invalid/revoked,
+        opens an interactive License Gate modal with How to Get License & Enter License Key -> Verify & Continue.
+      - Zero hardcoded secrets; supports clean 1-line loaders without _G.qbh_key.
 ]]
 
 local HttpService = game:GetService("HttpService")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
 
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_ENDPOINT = DASHBOARD_URL .. "/api/licenses/verify"
 local TELEMETRY_ENDPOINT = DASHBOARD_URL .. "/api/telemetry/push"
+local SAVED_KEY_FILE = "qbh_license.key"
+
+local COLORS = {
+    Bg = Color3.fromHex("#090E1A"),
+    Surface = Color3.fromHex("#0F172A"),
+    Inset = Color3.fromHex("#0B1324"),
+    Border = Color3.fromHex("#1E293B"),
+    AccentCyan = Color3.fromHex("#38BDF8"),
+    PrimaryBlue = Color3.fromHex("#2563EB"),
+    PrimaryHover = Color3.fromHex("#1D4ED8"),
+    SecondaryBtn = Color3.fromHex("#172554"),
+    SecondaryHover = Color3.fromHex("#1E3A8A"),
+    TextPrimary = Color3.fromHex("#F8FAFC"),
+    TextMuted = Color3.fromHex("#94A3B8"),
+    TextDim = Color3.fromHex("#64748B"),
+    Success = Color3.fromHex("#34D399"),
+    SuccessBg = Color3.fromHex("#064E3B"),
+    Warn = Color3.fromHex("#FBBF24"),
+    WarnBg = Color3.fromHex("#451A03"),
+    Danger = Color3.fromHex("#FB7185"),
+    DangerBg = Color3.fromHex("#4C0519"),
+}
 
 local License = {}
 
@@ -31,6 +58,51 @@ local function trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+local function isPlaceholderKey(k)
+    return k == "" or k == "QBH-YOUR-LICENSE-KEY" or k == "YOUR-LICENSE-KEY"
+end
+
+local function getGuiParent()
+    if type(gethui) == "function" then
+        local ok, hui = pcall(gethui)
+        if ok and hui then
+            return hui
+        end
+    end
+    return CoreGui
+end
+
+local function readSavedKey()
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local ok, exists = pcall(isfile, SAVED_KEY_FILE)
+        if ok and exists then
+            local okR, content = pcall(readfile, SAVED_KEY_FILE)
+            if okR and type(content) == "string" then
+                local clean = trim(content)
+                if not isPlaceholderKey(clean) then
+                    return clean
+                end
+            end
+        end
+    end
+    return ""
+end
+
+local function saveVerifiedKey(key)
+    if type(writefile) == "function" and not isPlaceholderKey(key) then
+        pcall(writefile, SAVED_KEY_FILE, key)
+    end
+end
+
+local function clearSavedKey()
+    if type(delfile) == "function" and type(isfile) == "function" then
+        local ok, exists = pcall(isfile, SAVED_KEY_FILE)
+        if ok and exists then
+            pcall(delfile, SAVED_KEY_FILE)
+        end
+    end
+end
+
 function License.readProvidedKey()
     local genv = type(getgenv) == "function" and getgenv() or _G
     local candidates = {
@@ -42,10 +114,11 @@ function License.readProvidedKey()
         type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG.ApiKey or nil,
         type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG.LicenseKey or nil,
         type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG.ApiKey or nil,
+        readSavedKey(),
     }
     for _, c in ipairs(candidates) do
         local clean = trim(c)
-        if clean ~= "" and clean ~= "QBH-YOUR-LICENSE-KEY" and clean ~= "YOUR-LICENSE-KEY" then
+        if not isPlaceholderKey(clean) then
             return clean
         end
     end
@@ -56,6 +129,7 @@ function License.applyVerifiedKey(validKey, gameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
     _G.qbh_key = validKey
     genv.qbh_key = validKey
+    saveVerifiedKey(validKey)
     local existing = type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG or {}
     existing.ApiKey = validKey
     existing.Endpoint = existing.Endpoint or TELEMETRY_ENDPOINT
@@ -67,8 +141,8 @@ end
 
 function License.verify(rawKey)
     local key = trim(rawKey)
-    if key == "" or key == "QBH-YOUR-LICENSE-KEY" or key == "YOUR-LICENSE-KEY" then
-        return false, "MISSING_KEY", "No license key provided. Please enter your license key below or get a license."
+    if isPlaceholderKey(key) then
+        return false, "MISSING_KEY", "No license key provided. Enter your license key below to continue."
     end
 
     local requestFn = getRequestFn()
@@ -92,7 +166,7 @@ function License.verify(rawKey)
     })
 
     if not okReq or type(res) ~= "table" then
-        return false, "NETWORK_ERROR", "Unable to reach the license server. Please check your connection and try again."
+        return false, "NETWORK_ERROR", "Unable to reach the license server. Check your internet connection and retry."
     end
 
     local rawBody = res.Body or res.body or ""
@@ -104,23 +178,600 @@ function License.verify(rawKey)
     end
 
     local reason = tostring(data.reason or "INVALID_KEY")
-    local message = tostring(data.message or "Invalid or unregistered license key. Please check your key.")
+    local message = tostring(data.message or "Invalid or unregistered license key. Please contact the owner.")
     return false, reason, message
 end
 
--- Runs mandatory license verification; if missing/invalid, opens an in-game WindUI License Gate.
--- Calls onSuccess(validKey, meta) once verified.
+-- ============================================================================
+-- Modern Custom Modal Shell (Midnight Navy + Sky Cyan / Royal Blue + QB Logo)
+-- ============================================================================
+local function addCorner(inst, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 10)
+    c.Parent = inst
+    return c
+end
+
+local function addStroke(inst, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or COLORS.Border
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = inst
+    return s
+end
+
+local function styleButton(btn, bg, hoverBg, textColor)
+    btn.BackgroundColor3 = bg
+    btn.TextColor3 = textColor or COLORS.TextPrimary
+    btn.AutoButtonColor = false
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 13
+    addCorner(btn, 8)
+    btn.MouseEnter:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundColor3 = hoverBg }):Play()
+    end)
+    btn.MouseLeave:Connect(function()
+        TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundColor3 = bg }):Play()
+    end)
+end
+
+local function createModalShell(STATE, UI, opts)
+    opts = opts or {}
+    local parent = getGuiParent()
+
+    -- Remove any previous QUANTUMBLOXHUB modal cleanly
+    local old = parent:FindFirstChild("QBX_AuthModal")
+    if old then
+        pcall(function() old:Destroy() end)
+    end
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "QBX_AuthModal"
+    gui.IgnoreGuiInset = true
+    gui.ResetOnSpawn = false
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    gui.DisplayOrder = 999
+    gui.Parent = parent
+
+    local backdrop = Instance.new("Frame")
+    backdrop.Name = "Backdrop"
+    backdrop.Size = UDim2.fromScale(1, 1)
+    backdrop.BackgroundColor3 = Color3.fromHex("#020617")
+    backdrop.BackgroundTransparency = 1
+    backdrop.BorderSizePixel = 0
+    backdrop.Parent = gui
+
+    local width = opts.width or 480
+    local height = opts.height or 360
+
+    local card = Instance.new("Frame")
+    card.Name = "Card"
+    card.AnchorPoint = Vector2.new(0.5, 0.5)
+    card.Position = UDim2.fromScale(0.5, 0.5)
+    card.Size = UDim2.fromOffset(width, height)
+    card.BackgroundColor3 = COLORS.Bg
+    card.BorderSizePixel = 0
+    card.ClipsDescendants = true
+    card.Parent = gui
+    addCorner(card, 14)
+    addStroke(card, opts.borderColor or COLORS.AccentCyan, 1.2, 0.45)
+
+    local scale = Instance.new("UIScale")
+    scale.Scale = 0.92
+    scale.Parent = card
+
+    -- Top accent strip
+    local accentBar = Instance.new("Frame")
+    accentBar.Size = UDim2.new(1, 0, 0, 3)
+    accentBar.BackgroundColor3 = opts.accentColor or COLORS.AccentCyan
+    accentBar.BorderSizePixel = 0
+    accentBar.Parent = card
+
+    -- Header (draggable)
+    local header = Instance.new("Frame")
+    header.Name = "Header"
+    header.Position = UDim2.fromOffset(0, 3)
+    header.Size = UDim2.new(1, 0, 0, 54)
+    header.BackgroundColor3 = COLORS.Surface
+    header.BorderSizePixel = 0
+    header.Parent = card
+
+    local headerDivider = Instance.new("Frame")
+    headerDivider.Position = UDim2.new(0, 0, 1, -1)
+    headerDivider.Size = UDim2.new(1, 0, 0, 1)
+    headerDivider.BackgroundColor3 = COLORS.Border
+    headerDivider.BorderSizePixel = 0
+    headerDivider.Parent = header
+
+    -- QB Logo
+    local logoAsset, isCustomLogo = UI.loadHubLogo()
+    local logoImg = Instance.new("ImageLabel")
+    logoImg.Position = UDim2.fromOffset(16, 13)
+    logoImg.Size = UDim2.fromOffset(28, 28)
+    logoImg.BackgroundTransparency = 1
+    logoImg.ScaleType = Enum.ScaleType.Fit
+    logoImg.Image = isCustomLogo and logoAsset or ""
+    logoImg.Parent = header
+
+    local titleLabel = Instance.new("TextLabel")
+    titleLabel.Position = UDim2.fromOffset(isCustomLogo and 52 or 18, 10)
+    titleLabel.Size = UDim2.new(0, 210, 0, 20)
+    titleLabel.BackgroundTransparency = 1
+    titleLabel.Font = Enum.Font.GothamBold
+    titleLabel.Text = "QUANTUMBLOXHUB"
+    titleLabel.TextColor3 = COLORS.TextPrimary
+    titleLabel.TextSize = 15
+    titleLabel.TextXAlignment = Enum.TextXAlignment.Left
+    titleLabel.Parent = header
+
+    local subLabel = Instance.new("TextLabel")
+    subLabel.Position = UDim2.fromOffset(isCustomLogo and 52 or 18, 30)
+    subLabel.Size = UDim2.new(0, 250, 0, 16)
+    subLabel.BackgroundTransparency = 1
+    subLabel.Font = Enum.Font.Gotham
+    subLabel.Text = tostring(opts.subtitle or "Secure Access Portal")
+    subLabel.TextColor3 = COLORS.TextMuted
+    subLabel.TextSize = 11
+    subLabel.TextXAlignment = Enum.TextXAlignment.Left
+    subLabel.Parent = header
+
+    -- Status Pill Badge
+    local badge = Instance.new("TextLabel")
+    badge.AnchorPoint = Vector2.new(1, 0.5)
+    badge.Position = UDim2.new(1, -48, 0.5, 0)
+    badge.Size = UDim2.fromOffset(opts.badgeWidth or 126, 24)
+    badge.BackgroundColor3 = opts.badgeBg or COLORS.SecondaryBtn
+    badge.Font = Enum.Font.GothamBold
+    badge.Text = tostring(opts.badgeText or "REQUIRED")
+    badge.TextColor3 = opts.badgeColor or COLORS.AccentCyan
+    badge.TextSize = 10
+    badge.Parent = header
+    addCorner(badge, 6)
+    addStroke(badge, opts.badgeColor or COLORS.AccentCyan, 1, 0.55)
+
+    -- Close Button
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+    closeBtn.Position = UDim2.new(1, -12, 0.5, 0)
+    closeBtn.Size = UDim2.fromOffset(28, 28)
+    closeBtn.BackgroundColor3 = COLORS.Inset
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.Text = "✕"
+    closeBtn.TextColor3 = COLORS.TextMuted
+    closeBtn.TextSize = 13
+    closeBtn.AutoButtonColor = false
+    closeBtn.Parent = header
+    addCorner(closeBtn, 7)
+
+    local closed = false
+    local function closeModal()
+        if closed then
+            return
+        end
+        closed = true
+        pcall(function()
+            TweenService:Create(backdrop, TweenInfo.new(0.16), { BackgroundTransparency = 1 }):Play()
+            local tw = TweenService:Create(scale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.94 })
+            tw:Play()
+            tw.Completed:Wait()
+        end)
+        if gui and gui.Parent then
+            pcall(function() gui:Destroy() end)
+        end
+    end
+
+    closeBtn.MouseEnter:Connect(function()
+        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.DangerBg, TextColor3 = COLORS.Danger }):Play()
+    end)
+    closeBtn.MouseLeave:Connect(function()
+        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.Inset, TextColor3 = COLORS.TextMuted }):Play()
+    end)
+    closeBtn.Activated:Connect(function()
+        task.spawn(closeModal)
+    end)
+
+    -- Drag support on header
+    local dragging = false
+    local dragStart, startPos
+    STATE.connect(header.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = card.Position
+        end
+    end)
+    STATE.connect(UserInputService.InputChanged, function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            card.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    STATE.connect(UserInputService.InputEnded, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+
+    -- Content container
+    local body = Instance.new("Frame")
+    body.Name = "Body"
+    body.Position = UDim2.fromOffset(18, 68)
+    body.Size = UDim2.new(1, -36, 1, -82)
+    body.BackgroundTransparency = 1
+    body.Parent = card
+
+    -- Entrance animation
+    TweenService:Create(backdrop, TweenInfo.new(0.2), { BackgroundTransparency = 0.42 }):Play()
+    TweenService:Create(scale, TweenInfo.new(0.22, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+
+    STATE.onCleanup(function()
+        if gui and gui.Parent then
+            pcall(function() gui:Destroy() end)
+        end
+    end)
+
+    return {
+        gui = gui,
+        card = card,
+        body = body,
+        badge = badge,
+        close = closeModal,
+    }
+end
+
+-- ============================================================================
+-- 1. Modern Wrong Loader Modal (English, Proportional, Copy Info + Close)
+-- ============================================================================
+function License.showWrongLoaderUI(STATE, UI, info)
+    info = info or {}
+    local expectedName = tostring(info.expectedName or info.expectedGameId or "Unknown Map")
+    local expectedPlaceId = tostring(info.expectedPlaceId or "N/A")
+    local currentName = tostring(info.currentName or "Unmatched Map")
+    local currentPlaceId = tostring(info.currentPlaceId or game.PlaceId)
+    local currentGameId = tostring(info.currentGameId or game.GameId)
+    local lp = Players.LocalPlayer
+    local userTag = lp and ("@" .. lp.Name) or "Player"
+
+    local modal = createModalShell(STATE, UI, {
+        width = 480,
+        height = 326,
+        subtitle = "Map / PlaceId Validation Failed",
+        badgeText = "WRONG LOADER",
+        badgeWidth = 114,
+        badgeBg = COLORS.DangerBg,
+        badgeColor = COLORS.Danger,
+        borderColor = COLORS.Danger,
+        accentColor = COLORS.Danger,
+    })
+
+    -- Alert description
+    local alertBox = Instance.new("Frame")
+    alertBox.Size = UDim2.new(1, 0, 0, 56)
+    alertBox.BackgroundColor3 = COLORS.DangerBg
+    alertBox.BackgroundTransparency = 0.55
+    alertBox.Parent = modal.body
+    addCorner(alertBox, 9)
+    addStroke(alertBox, COLORS.Danger, 1, 0.55)
+
+    local alertText = Instance.new("TextLabel")
+    alertText.Position = UDim2.fromOffset(14, 8)
+    alertText.Size = UDim2.new(1, -28, 1, -16)
+    alertText.BackgroundTransparency = 1
+    alertText.Font = Enum.Font.GothamMedium
+    alertText.Text = "Wrong loader used for this game/map. Please check and use the correct loader for your current map."
+    alertText.TextColor3 = Color3.fromHex("#FECDD3")
+    alertText.TextSize = 12
+    alertText.TextWrapped = true
+    alertText.TextXAlignment = Enum.TextXAlignment.Left
+    alertText.Parent = alertBox
+
+    -- Diagnostic detail panel
+    local details = Instance.new("Frame")
+    details.Position = UDim2.fromOffset(0, 68)
+    details.Size = UDim2.new(1, 0, 0, 114)
+    details.BackgroundColor3 = COLORS.Inset
+    details.Parent = modal.body
+    addCorner(details, 10)
+    addStroke(details, COLORS.Border, 1, 0.15)
+
+    local rows = {
+        { label = "EXPECTED MAP", value = string.format("%s  (PlaceId: %s)", expectedName, expectedPlaceId), color = COLORS.AccentCyan },
+        { label = "CURRENT MAP", value = string.format("%s  (PlaceId: %s)", currentName, currentPlaceId), color = COLORS.TextPrimary },
+        { label = "VALIDATION", value = string.format("BLOCKED • PlaceId Mismatch  •  %s", userTag), color = COLORS.Warn },
+    }
+    for i, r in ipairs(rows) do
+        local y = 10 + (i - 1) * 32
+        local lbl = Instance.new("TextLabel")
+        lbl.Position = UDim2.fromOffset(14, y)
+        lbl.Size = UDim2.fromOffset(106, 24)
+        lbl.BackgroundTransparency = 1
+        lbl.Font = Enum.Font.GothamBold
+        lbl.Text = r.label
+        lbl.TextColor3 = COLORS.TextDim
+        lbl.TextSize = 10
+        lbl.TextXAlignment = Enum.TextXAlignment.Left
+        lbl.Parent = details
+
+        local val = Instance.new("TextLabel")
+        val.Position = UDim2.fromOffset(124, y)
+        val.Size = UDim2.new(1, -138, 0, 24)
+        val.BackgroundTransparency = 1
+        val.Font = Enum.Font.GothamMedium
+        val.Text = r.value
+        val.TextColor3 = r.color
+        val.TextSize = 12
+        val.TextTruncate = Enum.TextTruncate.AtEnd
+        val.TextXAlignment = Enum.TextXAlignment.Left
+        val.Parent = details
+    end
+
+    -- Footer action buttons
+    local copyBtn = Instance.new("TextButton")
+    copyBtn.Position = UDim2.new(0, 0, 1, -40)
+    copyBtn.Size = UDim2.new(0.58, -6, 0, 38)
+    copyBtn.Text = "Copy PlaceId / Info"
+    copyBtn.Parent = modal.body
+    styleButton(copyBtn, COLORS.SecondaryBtn, COLORS.SecondaryHover, COLORS.AccentCyan)
+    addStroke(copyBtn, COLORS.AccentCyan, 1, 0.55)
+
+    copyBtn.Activated:Connect(function()
+        local payload = string.format(
+            "QUANTUMBLOXHUB Wrong Loader | Expected: %s (PlaceId: %s) | Current: %s (PlaceId: %s, GameId: %s)",
+            expectedName, expectedPlaceId, currentName, currentPlaceId, currentGameId
+        )
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, payload)
+            copyBtn.Text = "Copied to Clipboard!"
+            task.delay(1.8, function()
+                if copyBtn and copyBtn.Parent then
+                    copyBtn.Text = "Copy PlaceId / Info"
+                end
+            end)
+        end
+    end)
+
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Position = UDim2.new(0.58, 6, 1, -40)
+    closeBtn.Size = UDim2.new(0.42, -6, 0, 38)
+    closeBtn.Text = "Close"
+    closeBtn.Parent = modal.body
+    styleButton(closeBtn, COLORS.PrimaryBlue, COLORS.PrimaryHover, COLORS.TextPrimary)
+
+    closeBtn.Activated:Connect(function()
+        task.spawn(modal.close)
+    end)
+end
+
+-- ============================================================================
+-- 2. Modern License Gate Modal (Get License + Enter License Key -> Verify)
+-- ============================================================================
+function License.showGateUI(STATE, UI, WindUI, gameEntry, initialMsg, initialKey, onSuccess)
+    local gameName = tostring(gameEntry and gameEntry.name or "QUANTUMBLOXHUB")
+    local gameVer = tostring(gameEntry and gameEntry.version or "v1.0.0")
+    local lp = Players.LocalPlayer
+    local userTag = lp and ("@" .. lp.Name) or "Player"
+
+    local modal = createModalShell(STATE, UI, {
+        width = 492,
+        height = 398,
+        subtitle = string.format("%s (%s)  •  %s", gameName, gameVer, userTag),
+        badgeText = "LICENSE REQUIRED",
+        badgeWidth = 128,
+        badgeBg = COLORS.SecondaryBtn,
+        badgeColor = COLORS.AccentCyan,
+        borderColor = COLORS.AccentCyan,
+        accentColor = COLORS.AccentCyan,
+    })
+
+    -- Section 1: Enter License Key Card
+    local authCard = Instance.new("Frame")
+    authCard.Size = UDim2.new(1, 0, 0, 174)
+    authCard.BackgroundColor3 = COLORS.Inset
+    authCard.Parent = modal.body
+    addCorner(authCard, 10)
+    addStroke(authCard, COLORS.Border, 1, 0.1)
+
+    local authHeading = Instance.new("TextLabel")
+    authHeading.Position = UDim2.fromOffset(14, 12)
+    authHeading.Size = UDim2.new(1, -28, 0, 18)
+    authHeading.BackgroundTransparency = 1
+    authHeading.Font = Enum.Font.GothamBold
+    authHeading.Text = "ENTER LICENSE KEY"
+    authHeading.TextColor3 = COLORS.AccentCyan
+    authHeading.TextSize = 11
+    authHeading.TextXAlignment = Enum.TextXAlignment.Left
+    authHeading.Parent = authCard
+
+    local inputWrap = Instance.new("Frame")
+    inputWrap.Position = UDim2.fromOffset(14, 36)
+    inputWrap.Size = UDim2.new(1, -28, 0, 40)
+    inputWrap.BackgroundColor3 = COLORS.Bg
+    inputWrap.Parent = authCard
+    addCorner(inputWrap, 8)
+    local inputStroke = addStroke(inputWrap, COLORS.Border, 1.2, 0)
+
+    local keyBox = Instance.new("TextBox")
+    keyBox.Position = UDim2.fromOffset(12, 0)
+    keyBox.Size = UDim2.new(1, -24, 1, 0)
+    keyBox.BackgroundTransparency = 1
+    keyBox.ClearTextOnFocus = false
+    keyBox.Font = Enum.Font.Code
+    keyBox.PlaceholderText = "QBH-XXXX-XXXX-XXXX"
+    keyBox.PlaceholderColor3 = COLORS.TextDim
+    keyBox.Text = tostring(initialKey or "")
+    keyBox.TextColor3 = COLORS.TextPrimary
+    keyBox.TextSize = 14
+    keyBox.TextXAlignment = Enum.TextXAlignment.Left
+    keyBox.Parent = inputWrap
+
+    keyBox.Focused:Connect(function()
+        TweenService:Create(inputStroke, TweenInfo.new(0.14), { Color = COLORS.AccentCyan }):Play()
+    end)
+    keyBox.FocusLost:Connect(function()
+        TweenService:Create(inputStroke, TweenInfo.new(0.14), { Color = COLORS.Border }):Play()
+    end)
+
+    local statusText = Instance.new("TextLabel")
+    statusText.Position = UDim2.fromOffset(14, 82)
+    statusText.Size = UDim2.new(1, -28, 0, 32)
+    statusText.BackgroundTransparency = 1
+    statusText.Font = Enum.Font.Gotham
+    statusText.Text = tostring(initialMsg or "Enter your active license key to unlock QUANTUMBLOXHUB.")
+    statusText.TextColor3 = COLORS.TextMuted
+    statusText.TextSize = 11
+    statusText.TextWrapped = true
+    statusText.TextXAlignment = Enum.TextXAlignment.Left
+    statusText.Parent = authCard
+
+    local verifyBtn = Instance.new("TextButton")
+    verifyBtn.Position = UDim2.fromOffset(14, 122)
+    verifyBtn.Size = UDim2.new(1, -28, 0, 38)
+    verifyBtn.Text = "Verify & Continue"
+    verifyBtn.Parent = authCard
+    styleButton(verifyBtn, COLORS.PrimaryBlue, COLORS.PrimaryHover, COLORS.TextPrimary)
+
+    -- Section 2: How to Get a License Card
+    local helpCard = Instance.new("Frame")
+    helpCard.Position = UDim2.fromOffset(0, 186)
+    helpCard.Size = UDim2.new(1, 0, 0, 128)
+    helpCard.BackgroundColor3 = COLORS.Inset
+    helpCard.Parent = modal.body
+    addCorner(helpCard, 10)
+    addStroke(helpCard, COLORS.Border, 1, 0.1)
+
+    local helpHeading = Instance.new("TextLabel")
+    helpHeading.Position = UDim2.fromOffset(14, 12)
+    helpHeading.Size = UDim2.new(1, -28, 0, 18)
+    helpHeading.BackgroundTransparency = 1
+    helpHeading.Font = Enum.Font.GothamBold
+    helpHeading.Text = "DON'T HAVE A LICENSE YET?"
+    helpHeading.TextColor3 = COLORS.TextPrimary
+    helpHeading.TextSize = 11
+    helpHeading.TextXAlignment = Enum.TextXAlignment.Left
+    helpHeading.Parent = helpCard
+
+    local helpDesc = Instance.new("TextLabel")
+    helpDesc.Position = UDim2.fromOffset(14, 34)
+    helpDesc.Size = UDim2.new(1, -28, 0, 40)
+    helpDesc.BackgroundTransparency = 1
+    helpDesc.Font = Enum.Font.Gotham
+    helpDesc.Text = "Licenses are issued exclusively by the QUANTUMBLOXHUB Owner / Developer. Contact the owner or visit the dashboard to request your key."
+    helpDesc.TextColor3 = COLORS.TextMuted
+    helpDesc.TextSize = 11
+    helpDesc.TextWrapped = true
+    helpDesc.TextXAlignment = Enum.TextXAlignment.Left
+    helpDesc.Parent = helpCard
+
+    local getBtn = Instance.new("TextButton")
+    getBtn.Position = UDim2.fromOffset(14, 80)
+    getBtn.Size = UDim2.new(0.62, -18, 0, 34)
+    getBtn.Text = "Copy Get License Link"
+    getBtn.Parent = helpCard
+    styleButton(getBtn, COLORS.SecondaryBtn, COLORS.SecondaryHover, COLORS.AccentCyan)
+    addStroke(getBtn, COLORS.AccentCyan, 1, 0.55)
+
+    getBtn.Activated:Connect(function()
+        if type(setclipboard) == "function" then
+            pcall(setclipboard, DASHBOARD_URL)
+            getBtn.Text = "Link Copied!"
+            task.delay(1.8, function()
+                if getBtn and getBtn.Parent then
+                    getBtn.Text = "Copy Get License Link"
+                end
+            end)
+        end
+        if STATE.notify then
+            STATE.notify("Get License", "Dashboard link: " .. DASHBOARD_URL, 3.5)
+        end
+    end)
+
+    local clearBtn = Instance.new("TextButton")
+    clearBtn.Position = UDim2.new(0.62, 4, 0, 80)
+    clearBtn.Size = UDim2.new(0.38, -18, 0, 34)
+    clearBtn.Text = "Reset Saved Key"
+    clearBtn.Parent = helpCard
+    styleButton(clearBtn, COLORS.Surface, COLORS.Border, COLORS.TextMuted)
+    addStroke(clearBtn, COLORS.Border, 1, 0.2)
+
+    clearBtn.Activated:Connect(function()
+        clearSavedKey()
+        keyBox.Text = ""
+        statusText.Text = "Saved key cleared. Enter a new license key above."
+        statusText.TextColor3 = COLORS.TextMuted
+    end)
+
+    -- Verification handler
+    local verifying = false
+    local function doVerify()
+        if verifying then
+            return
+        end
+        local candidate = trim(keyBox.Text)
+        if isPlaceholderKey(candidate) then
+            statusText.Text = "Please enter your license key first (format: QBH-XXXX-XXXX-XXXX)."
+            statusText.TextColor3 = COLORS.Warn
+            return
+        end
+        verifying = true
+        verifyBtn.Text = "Verifying..."
+        statusText.Text = "Connecting to QUANTUMBLOXHUB license server..."
+        statusText.TextColor3 = COLORS.AccentCyan
+
+        task.spawn(function()
+            local ok, reason, metaOrMsg = License.verify(candidate)
+            verifying = false
+            if not STATE.alive() then
+                return
+            end
+            if ok then
+                License.applyVerifiedKey(candidate, gameEntry and gameEntry.id or nil)
+                statusText.Text = "License verified! Launching " .. gameName .. "..."
+                statusText.TextColor3 = COLORS.Success
+                verifyBtn.Text = "Access Granted ✓"
+                modal.badge.Text = "VERIFIED"
+                modal.badge.TextColor3 = COLORS.Success
+                modal.badge.BackgroundColor3 = COLORS.SuccessBg
+                task.wait(0.35)
+                modal.close()
+                onSuccess(candidate, metaOrMsg)
+            else
+                if reason == "REVOKED" or reason == "INVALID_KEY" then
+                    clearSavedKey()
+                end
+                local errText = tostring(metaOrMsg or "Invalid or unregistered license key.")
+                statusText.Text = errText
+                statusText.TextColor3 = COLORS.Danger
+                verifyBtn.Text = "Verify & Continue"
+            end
+        end)
+    end
+
+    verifyBtn.Activated:Connect(doVerify)
+    keyBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            doVerify()
+        end
+    end)
+end
+
+-- ============================================================================
+-- 3. Mandatory Verification Entrypoint
+-- ============================================================================
 function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
     local initialKey = License.readProvidedKey()
     if initialKey ~= "" then
-        local ok, _, metaOrMsg = License.verify(initialKey)
+        local ok, reason, metaOrMsg = License.verify(initialKey)
         if ok then
             License.applyVerifiedKey(initialKey, gameEntry and gameEntry.id or nil)
             onSuccess(initialKey, metaOrMsg)
             return
         end
-        -- Invalid/revoked initial key -> fall through to interactive License Gate UI
-        License.showGateUI(STATE, UI, WindUI, gameEntry, tostring(metaOrMsg), initialKey, onSuccess)
+        if reason == "REVOKED" or reason == "INVALID_KEY" then
+            clearSavedKey()
+        end
+        License.showGateUI(STATE, UI, WindUI, gameEntry, tostring(metaOrMsg), "", onSuccess)
         return
     end
 
@@ -129,106 +780,10 @@ function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
         UI,
         WindUI,
         gameEntry,
-        "No license key detected. Enter your license key below to unlock QUANTUMBLOXHUB, or get a license from the dashboard.",
+        "No active license detected. Enter your license key below or request one from the Owner / Developer.",
         "",
         onSuccess
     )
-end
-
-function License.showGateUI(STATE, UI, WindUI, gameEntry, initialMsg, initialKey, onSuccess)
-    local Window = UI.createWindow(STATE, WindUI, {
-        title = "QUANTUMBLOXHUB",
-        author = "License Verification Required",
-        version = gameEntry and gameEntry.version or "Auth",
-        size = UDim2.fromOffset(520, 390),
-    })
-
-    local TabAuth = Window:Tab({ Title = "License", Icon = "key-round" })
-    TabAuth:Section({ Title = "Enter Your License Key", Icon = "shield-check" })
-
-    local statusPara = TabAuth:Paragraph({
-        Title = "Verification Status",
-        Desc = tostring(initialMsg or "Please enter a valid license key to continue."),
-        Image = "lock",
-        ImageSize = 18,
-    })
-
-    local enteredKey = tostring(initialKey or "")
-    local verifying = false
-
-    TabAuth:Input({
-        Title = "License Key",
-        Desc = "Paste your QUANTUMBLOXHUB license key (format: QBH-XXXX-XXXX-XXXX).",
-        Value = enteredKey,
-        Placeholder = "QBH-XXXX-XXXX-XXXX",
-        Callback = function(val)
-            enteredKey = trim(val)
-        end,
-    })
-
-    TabAuth:Button({
-        Title = "Verify & Launch",
-        Desc = "Validate your license key and load " .. tostring(gameEntry and gameEntry.name or "QUANTUMBLOXHUB") .. ".",
-        Icon = "check-circle",
-        Callback = function()
-            if verifying then
-                return
-            end
-            if enteredKey == "" then
-                pcall(function() statusPara:SetDesc("Please enter your license key first.") end)
-                STATE.notify("License Required", "Please enter your license key first.", 3)
-                return
-            end
-            verifying = true
-            pcall(function() statusPara:SetDesc("Verifying license key with server...") end)
-            task.spawn(function()
-                local ok, _, metaOrMsg = License.verify(enteredKey)
-                verifying = false
-                if not STATE.alive() then
-                    return
-                end
-                if ok then
-                    License.applyVerifiedKey(enteredKey, gameEntry and gameEntry.id or nil)
-                    STATE.notify("License Verified", "Access granted! Loading " .. tostring(gameEntry and gameEntry.name or "Hub") .. "...", 2.5)
-                    pcall(function()
-                        if STATE.window and STATE.window.Destroy then
-                            STATE.window:Destroy()
-                            STATE.window = nil
-                        end
-                    end)
-                    onSuccess(enteredKey, metaOrMsg)
-                else
-                    local errText = tostring(metaOrMsg or "Invalid license key.")
-                    pcall(function() statusPara:SetDesc("Verification failed: " .. errText) end)
-                    STATE.notify("Invalid License", errText, 3.5)
-                end
-            end)
-        end,
-    })
-
-    TabAuth:Section({ Title = "Need a License?", Icon = "external-link" })
-    TabAuth:Paragraph({
-        Title = "How to Get a License",
-        Desc = "1. Sign in at " .. DASHBOARD_URL .. "\n2. Open the License Keys tab to generate or view your key.\n3. Paste your key above and click Verify & Launch.",
-        Image = "info",
-        ImageSize = 18,
-    })
-
-    TabAuth:Button({
-        Title = "Copy Get License Link",
-        Desc = "Copy " .. DASHBOARD_URL .. " to your clipboard.",
-        Icon = "copy",
-        Callback = function()
-            if type(setclipboard) == "function" then
-                pcall(setclipboard, DASHBOARD_URL)
-                STATE.notify("Get License", "Dashboard link copied to clipboard!", 2.5)
-            else
-                STATE.notify("Get License", "Visit: " .. DASHBOARD_URL, 4)
-            end
-        end,
-    })
-
-    TabAuth:Select()
 end
 
 return License
