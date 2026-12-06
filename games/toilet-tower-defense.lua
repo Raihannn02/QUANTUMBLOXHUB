@@ -34,7 +34,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v1.1.0"
+    local HUB_VERSION = ctx.version or "v1.1.1"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -77,6 +77,8 @@ function M.init(ctx)
     -- Adapter Remote & State TTD (Aman di Lobby maupun Match)
     -- ============================================================
     local remoteCache = { scannedAt = 0, count = 0, map = {} }
+    local actionBackoff = {} -- [key] = { fails = n, nextAt = os.clock() }
+    local cachedUnitFolder = nil
 
     local REMOTE_PATTERNS = {
         place = { "placeunit", "place_unit", "place", "spawnunit" },
@@ -89,7 +91,8 @@ function M.init(ctx)
 
     local function discoverRemotes(force)
         local now = os.clock()
-        if not force and remoteCache.scannedAt > 0 and (now - remoteCache.scannedAt) < 10 then
+        -- Scan maksimal tiap 30 detik agar tidak membebani memori/CPU dengan GetDescendants()
+        if not force and remoteCache.scannedAt > 0 and (now - remoteCache.scannedAt) < 30 then
             return remoteCache
         end
         remoteCache.scannedAt = now
@@ -118,22 +121,46 @@ function M.init(ctx)
         return remoteCache
     end
 
-    local function invokeOrFire(remote, ...)
-        if not remote then
+    local function isActionCoolingDown(key)
+        local b = actionBackoff[key]
+        return b and os.clock() < b.nextAt
+    end
+
+    local function recordActionResult(key, ok)
+        if ok then
+            actionBackoff[key] = nil
+            return
+        end
+        local b = actionBackoff[key] or { fails = 0, nextAt = 0 }
+        b.fails = math.min(b.fails + 1, 6)
+        local delay = math.min(2 ^ b.fails, 30) -- 2s, 4s, 8s, 16s, 30s max backoff
+        b.nextAt = os.clock() + delay
+        actionBackoff[key] = b
+    end
+
+    local function invokeOrFire(key, remote, ...)
+        if not remote or not remote.Parent then
+            recordActionResult(key, false)
             return false, "remote missing"
+        end
+        if isActionCoolingDown(key) then
+            return false, "cooldown"
         end
         local args = { ... }
         if remote:IsA("RemoteEvent") then
             local ok, err = pcall(function()
                 remote:FireServer(table.unpack(args))
             end)
+            recordActionResult(key, ok)
             return ok, err
         elseif remote:IsA("RemoteFunction") then
             local ok, res = pcall(function()
                 return remote:InvokeServer(table.unpack(args))
             end)
+            recordActionResult(key, ok)
             return ok, res
         end
+        recordActionResult(key, false)
         return false, "unsupported remote"
     end
 
@@ -171,32 +198,41 @@ function M.init(ctx)
         local uid = LocalPlayer.UserId
         local uname = LocalPlayer.Name
 
-        local candidates = {}
-        local folders = { "Units", "Towers", "PlacedUnits", "Troops" }
-        for _, fname in ipairs(folders) do
-            local f = Workspace:FindFirstChild(fname)
-            if f then
-                for _, child in ipairs(f:GetChildren()) do
-                    table.insert(candidates, child)
+        if not cachedUnitFolder or not cachedUnitFolder.Parent then
+            cachedUnitFolder = nil
+            local folders = { "Units", "Towers", "PlacedUnits", "Troops" }
+            for _, fname in ipairs(folders) do
+                local f = Workspace:FindFirstChild(fname)
+                if f then
+                    cachedUnitFolder = f
+                    break
                 end
             end
         end
 
-        for _, unit in ipairs(candidates) do
-            local ownerAttr = unit:GetAttribute("Owner") or unit:GetAttribute("Player") or unit:GetAttribute("UserId")
-            local ownerVal = unit:FindFirstChild("Owner") or unit:FindFirstChild("Player")
-            local ownerRaw = ownerAttr or (ownerVal and ownerVal.Value)
-            if ownerRaw == uid or ownerRaw == uname or ownerRaw == LocalPlayer then
-                local lvl = unit:GetAttribute("Level")
+        if not cachedUnitFolder then
+            return units
+        end
+
+        for _, unit in ipairs(cachedUnitFolder:GetChildren()) do
+            local ok, ownerRaw, lvl, pos = pcall(function()
+                local ownerAttr = unit:GetAttribute("Owner") or unit:GetAttribute("Player") or unit:GetAttribute("UserId")
+                local ownerVal = unit:FindFirstChild("Owner") or unit:FindFirstChild("Player")
+                local raw = ownerAttr or (ownerVal and ownerVal.Value)
+                local l = unit:GetAttribute("Level")
                     or unit:GetAttribute("Upgrade")
                     or (unit:FindFirstChild("Level") and unit.Level.Value)
                     or 1
+                local p = (unit:IsA("Model") and unit:GetPivot().Position)
+                    or (unit:IsA("BasePart") and unit.Position)
+                    or Vector3.zero
+                return raw, l, p
+            end)
+            if ok and (ownerRaw == uid or ownerRaw == uname or ownerRaw == LocalPlayer) then
                 table.insert(units, {
                     instance = unit,
                     level = tonumber(lvl) or 1,
-                    pos = (unit:IsA("Model") and unit:GetPivot().Position)
-                        or (unit:IsA("BasePart") and unit.Position)
-                        or Vector3.zero,
+                    pos = pos,
                 })
             end
         end
@@ -610,7 +646,7 @@ function M.init(ctx)
         local unitArg = (ttd.unitName ~= "" and ttd.unitName) or getSelectedSlotIndex()
         local cf = computePlaceCFrame()
         setTtdStatus("Placing unit (" .. tostring(unitArg) .. ")…")
-        invokeOrFire(remotes.place, unitArg, cf)
+        invokeOrFire("place", remotes.place, unitArg, cf)
     end
 
     local function stepUpgradeOnce()
@@ -651,9 +687,9 @@ function M.init(ctx)
         end
 
         local target = eligible[1]
-        if target and target.instance then
+        if target and target.instance and target.instance.Parent then
             setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
-            invokeOrFire(remotes.upgrade, target.instance)
+            invokeOrFire("upgrade", remotes.upgrade, target.instance)
         end
     end
 
@@ -663,10 +699,10 @@ function M.init(ctx)
         end
         local remotes = discoverRemotes(false).map
         if (ttd.autoSkip or ttd.autoFarm) and remotes.skip then
-            invokeOrFire(remotes.skip)
+            invokeOrFire("skip", remotes.skip)
         end
         if (ttd.autoNext or ttd.autoFarm) and remotes.replay then
-            invokeOrFire(remotes.replay)
+            invokeOrFire("replay", remotes.replay)
         end
     end
 
@@ -676,11 +712,11 @@ function M.init(ctx)
                 if isInLobby() then
                     setTtdStatus("Auto Farm active (In Lobby — waiting for match).")
                 else
-                    stepPlaceOnce()
+                    pcall(stepPlaceOnce)
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
-                    stepUpgradeOnce()
+                    pcall(stepUpgradeOnce)
                     if not (STATE.alive() and ttd.autoFarm and token == farmToken) then break end
-                    stepNextOnce()
+                    pcall(stepNextOnce)
                 end
                 task.wait(math.max(0.3, tonumber(ttd.loopDelay) or 0.8))
             end
@@ -691,7 +727,7 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and ttd.autoPlace and token == placeToken do
                 if not ttd.autoFarm then
-                    stepPlaceOnce()
+                    pcall(stepPlaceOnce)
                 end
                 task.wait(math.max(0.4, tonumber(ttd.loopDelay) or 0.8))
             end
@@ -702,7 +738,7 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and ttd.autoUpgrade and token == upgradeToken do
                 if not ttd.autoFarm then
-                    stepUpgradeOnce()
+                    pcall(stepUpgradeOnce)
                 end
                 task.wait(math.max(0.4, tonumber(ttd.loopDelay) or 0.8))
             end
@@ -713,7 +749,7 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and (ttd.autoSkip or ttd.autoNext) and token == nextToken do
                 if not ttd.autoFarm then
-                    stepNextOnce()
+                    pcall(stepNextOnce)
                 end
                 task.wait(1.5)
             end
@@ -726,7 +762,7 @@ function M.init(ctx)
                 local remotes = discoverRemotes(false).map
                 if remotes.claim then
                     setTtdStatus("Checking claimable rewards…")
-                    invokeOrFire(remotes.claim)
+                    invokeOrFire("claim", remotes.claim)
                 end
                 task.wait(5.0)
             end
@@ -742,6 +778,15 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v1.1.1",
+            date = "2026-12-06",
+            items = {
+                "Hardened all TTD loops with pcall guards and exponential backoff (2s..30s) on failed remote calls",
+                "Reduced ReplicatedStorage/Workspace scan frequency & cached unit folder to lower memory/CPU usage",
+                "Logo fetch now caches once per session so slow HTTP never retries repeatedly",
+            },
+        },
         {
             version = "v1.1.0",
             date = "2026-12-06",
@@ -859,6 +904,9 @@ function M.init(ctx)
     STATE.onCleanup(function()
         stopAllAutomation()
         ttd.savedSpot = nil
+        cachedUnitFolder = nil
+        table.clear(actionBackoff)
+        table.clear(remoteCache.map)
         if afkConn then
             pcall(function() afkConn:Disconnect() end)
             afkConn = nil

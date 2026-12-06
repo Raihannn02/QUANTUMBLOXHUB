@@ -44,11 +44,16 @@ function UI.loadWindUI()
 end
 
 function UI.loadHubLogo()
+    if UI._cachedLogo ~= nil then
+        return UI._cachedLogo, UI._cachedLogoIsCustom == true
+    end
     if type(getcustomasset) ~= "function" then
+        UI._cachedLogo, UI._cachedLogoIsCustom = "fish", false
         return "fish", false
     end
     local filename = "qbx_logo.png"
-    if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" then
+    if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" and not UI._logoFetchTried then
+        UI._logoFetchTried = true
         local ok, data = pcall(function()
             return game:HttpGet(UI.LOGO_URL)
         end)
@@ -59,9 +64,11 @@ function UI.loadHubLogo()
     if type(isfile) == "function" and isfile(filename) then
         local ok, asset = pcall(getcustomasset, filename)
         if ok and type(asset) == "string" and asset ~= "" then
+            UI._cachedLogo, UI._cachedLogoIsCustom = asset, true
             return asset, true
         end
     end
+    UI._cachedLogo, UI._cachedLogoIsCustom = "fish", false
     return "fish", false
 end
 
