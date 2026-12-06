@@ -18,6 +18,7 @@ local Stats = game:GetService("Stats")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
 local PathfindingService = game:GetService("PathfindingService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
@@ -43,7 +44,7 @@ function M.init(ctx)
     end
     UI.attachNotify(STATE, WindUI)
 
-    local HUB_VERSION = ctx.version or "v2.1.3"
+    local HUB_VERSION = ctx.version or "v2.1.4"
 
     -- State & konfigurasi terisolasi khusus Toilet Tower Defense
     STATE.ttd = STATE.ttd or {}
@@ -373,12 +374,16 @@ function M.init(ctx)
                     or unit:GetAttribute("OwnerId")
                     or unit:GetAttribute("Player")
                     or unit:GetAttribute("UserId")
-                local ownerObj = unit:FindFirstChild("Owner") or unit:FindFirstChild("Player")
+                    or unit:GetAttribute("TroopOwner")
+                local ownerObj = unit:FindFirstChild("TroopOwner")
+                    or unit:FindFirstChild("Owner")
+                    or unit:FindFirstChild("Player")
                 local rawOwner = ownerAttr or (ownerObj and ownerObj.Value)
                 local mine = (rawOwner == uid or rawOwner == uname or rawOwner == LocalPlayer)
 
                 local l = unit:GetAttribute("Level")
                     or unit:GetAttribute("Upgrade")
+                    or (unit:FindFirstChild("TroopLevel") and unit.TroopLevel.Value)
                     or (unit:FindFirstChild("Level") and unit.Level.Value)
                     or 1
                 local p = (unit:IsA("Model") and unit:GetPivot().Position)
@@ -404,7 +409,8 @@ function M.init(ctx)
             end
         end
 
-        -- 1. Cari folder Waypoints / Path di Workspace atau Map aktif
+        -- 1. Cari folder Route / Waypoints / Path di Workspace atau Map aktif
+        addFromContainer(Workspace:FindFirstChild("Route"))
         addFromContainer(Workspace:FindFirstChild("Waypoints"))
         addFromContainer(Workspace:FindFirstChild("Path"))
         if #points == 0 then
@@ -453,19 +459,24 @@ function M.init(ctx)
         local ignore = {}
         if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
         if cachedTroopsFolder then table.insert(ignore, cachedTroopsFolder) end
-        local atk = Workspace:FindFirstChild("Attackers")
-        if atk then table.insert(ignore, atk) end
+        for _, folderName in ipairs({ "Attackers", "Allies", "Effects", "Route", "Path", "Barrier", "Barriers" }) do
+            local f = Workspace:FindFirstChild(folderName)
+            if f then table.insert(ignore, f) end
+        end
         params.FilterDescendantsInstances = ignore
 
         local hit = Workspace:Raycast(pos + Vector3.new(0, 24, 0), Vector3.new(0, -64, 0), params)
         if hit and hit.Normal.Y > 0.65 then
-            return hit.Position
+            local groundFolder = Workspace:FindFirstChild("Ground")
+            if not groundFolder or hit.Instance:IsDescendantOf(groundFolder) then
+                return hit.Position
+            end
         end
         return nil
     end
 
     -- Memilih titik penempatan terbaik otomatis di sepanjang jalur musuh tanpa input manual
-    local function findBestPlaceCFrame(ownedUnits)
+    local function findBestPlacePos(ownedUnits)
         local pathPts = collectPathPoints()
         local anchors = {}
 
@@ -481,7 +492,7 @@ function M.init(ctx)
             table.insert(anchors, hrp and hrp.Position or Vector3.new(0, 5, 0))
         end
 
-        -- Evaluasi kandidat offset di sisi kiri/kanan jalur (jarak 4.5 - 9 studs dari pusat jalur)
+        -- Evaluasi kandidat offset di sisi kiri/kanan jalur (jarak 5 - 10 studs dari pusat jalur)
         local offsets = { 5, -5, 7.5, -7.5, 10, -10 }
         for _, anchor in ipairs(anchors) do
             for angleIdx = 0, 5 do
@@ -490,7 +501,7 @@ function M.init(ctx)
                     local probe = anchor + Vector3.new(math.cos(angle) * math.abs(dist), 0, math.sin(angle) * math.abs(dist))
                     local ground = raycastGround(probe)
                     if ground and isSpotFree(ground, ownedUnits) then
-                        return CFrame.new(ground)
+                        return ground
                     end
                 end
             end
@@ -500,7 +511,7 @@ function M.init(ctx)
         local char = LocalPlayer.Character
         local hrp = char and char:FindFirstChild("HumanoidRootPart")
         local fallback = (hrp and hrp.Position or Vector3.new(0, 5, 0)) + Vector3.new(math.random(-8, 8), 0, math.random(-8, 8))
-        return CFrame.new(raycastGround(fallback) or fallback)
+        return raycastGround(fallback) or fallback
     end
 
     -- ============================================================
@@ -897,153 +908,367 @@ function M.init(ctx)
         return string.lower((tostring(str or "")):gsub("[%s_%-]", ""))
     end
 
+    -- ============================================================
+    -- Smooth Lobby Navigator (satu coroutine kontinu, tanpa patah-patah)
+    --   * Path dihitung sekali, waypoint diikuti secara kontinu: MoveTo ke waypoint
+    --     berikutnya dikirim SEBELUM karakter berhenti (look-ahead radius), sehingga
+    --     Humanoid tidak pernah mengerem di setiap waypoint.
+    --   * Deteksi stuck berbasis progres jarak -> Jump -> replan (maks. terbatas).
+    --   * Path.Blocked -> replan. Tidak bergantung pada Loop Interval / play loop.
+    -- ============================================================
+    local navToken = 0
+    local navActive = false
+    local navTarget = nil
+
+    local function stopNavigation()
+        navToken = navToken + 1
+        navActive = false
+        navTarget = nil
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hum and hrp then
+            pcall(function() hum:MoveTo(hrp.Position) end)
+        end
+    end
+    STATE.onCleanup(function()
+        navToken = navToken + 1
+        navActive = false
+    end)
+
+    local function flatDist(a, b)
+        local dx, dz = a.X - b.X, a.Z - b.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+
+    local function isQueuedNow()
+        if activeQueueId then
+            return true
+        end
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local lobbyGui = pg and pg:FindFirstChild("Lobby")
+        local qf = lobbyGui and lobbyGui:FindFirstChild("QueueFrame")
+        return qf ~= nil and qf:IsA("GuiObject") and qf.Visible == true
+    end
+
+    local function startNavigation(targetPos)
+        if navActive and navTarget and (navTarget - targetPos).Magnitude < 1 then
+            return -- sudah menuju target yang sama, jangan restart (mencegah MoveTo patah)
+        end
+        navToken = navToken + 1
+        local myToken = navToken
+        navActive = true
+        navTarget = targetPos
+
+        STATE.spawn(function()
+            local function valid()
+                return STATE.alive() and myToken == navToken and ttd.autoPlay and isInLobby() and not isQueuedNow()
+            end
+
+            local replans = 0
+            while valid() and replans < 6 do
+                local char = LocalPlayer.Character
+                local hum = char and char:FindFirstChildOfClass("Humanoid")
+                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                if not (hum and hrp) or hum.Health <= 0 then
+                    break
+                end
+                if flatDist(hrp.Position, targetPos) <= 2.5 then
+                    break
+                end
+
+                local waypoints = nil
+                local blocked = false
+                local path = nil
+                pcall(function()
+                    path = PathfindingService:CreatePath({
+                        AgentRadius = 2,
+                        AgentHeight = 5,
+                        AgentCanJump = true,
+                        WaypointSpacing = 6,
+                    })
+                    path:ComputeAsync(hrp.Position, targetPos)
+                    if path.Status == Enum.PathStatus.Success then
+                        waypoints = path:GetWaypoints()
+                    end
+                end)
+                local blockedConn = nil
+                if path then
+                    local okConn, conn = pcall(function()
+                        return path.Blocked:Connect(function() blocked = true end)
+                    end)
+                    if okConn then blockedConn = conn end
+                end
+
+                if not waypoints or #waypoints < 2 then
+                    -- Tanpa path valid: satu MoveTo langsung (Humanoid otomatis berjalan lurus)
+                    waypoints = { { Position = targetPos, Action = Enum.PathWaypointAction.Walk } }
+                end
+
+                local idx = (#waypoints >= 2) and 2 or 1
+                local lastProgressPos = hrp.Position
+                local lastProgressAt = os.clock()
+                local stuckCount = 0
+                local currentGoal = nil
+                local needReplan = false
+
+                while valid() and idx <= #waypoints do
+                    if blocked then
+                        needReplan = true
+                        break
+                    end
+                    if not (hum.Parent and hrp.Parent) or hum.Health <= 0 then
+                        break
+                    end
+
+                    -- Lewati waypoint yang sudah dekat agar tidak "mengerem" di tiap titik
+                    local isLast = idx == #waypoints
+                    local lookAhead = isLast and 1.5 or 4.0
+                    while not isLast and flatDist(hrp.Position, waypoints[idx].Position) <= lookAhead do
+                        idx = idx + 1
+                        isLast = idx == #waypoints
+                        lookAhead = isLast and 1.5 or 4.0
+                    end
+
+                    local wp = waypoints[idx]
+                    if currentGoal ~= wp.Position then
+                        currentGoal = wp.Position
+                        if wp.Action == Enum.PathWaypointAction.Jump then
+                            hum.Jump = true
+                        end
+                        hum:MoveTo(wp.Position)
+                    end
+
+                    if isLast and flatDist(hrp.Position, wp.Position) <= 1.5 then
+                        idx = idx + 1
+                        break
+                    end
+
+                    -- Deteksi stuck berbasis progres jarak (bukan MoveToFinished yang memblok)
+                    if os.clock() - lastProgressAt >= 1.0 then
+                        if (hrp.Position - lastProgressPos).Magnitude < 1.0 then
+                            stuckCount = stuckCount + 1
+                            hum.Jump = true
+                            hum:MoveTo(wp.Position)
+                            if stuckCount >= 3 then
+                                needReplan = true
+                                break
+                            end
+                        else
+                            stuckCount = 0
+                        end
+                        lastProgressPos = hrp.Position
+                        lastProgressAt = os.clock()
+                    end
+
+                    RunService.Heartbeat:Wait()
+                end
+
+                if blockedConn then
+                    pcall(function() blockedConn:Disconnect() end)
+                end
+
+                if not needReplan then
+                    break
+                end
+                replans = replans + 1
+            end
+
+            if myToken == navToken then
+                navActive = false
+                navTarget = nil
+                if not ttd.autoPlay then
+                    -- Toggle dimatikan di tengah jalan: hentikan langkah terakhir dengan bersih
+                    local c = LocalPlayer.Character
+                    local h = c and c:FindFirstChildOfClass("Humanoid")
+                    local r = c and c:FindFirstChild("HumanoidRootPart")
+                    if h and r then
+                        pcall(function() h:MoveTo(r.Position) end)
+                    end
+                end
+            end
+        end)
+    end
+
+    local function readQueueUiState(qf)
+        local st = { visible = false }
+        if not (qf and qf:IsA("GuiObject")) then
+            return st
+        end
+        st.visible = qf.Visible == true
+        local mapLbl = qf:FindFirstChild("MapName")
+        st.mapText = (mapLbl and mapLbl:IsA("TextLabel")) and mapLbl.Text or ""
+        local pa = qf:FindFirstChild("PlayerAmount")
+        local paLbl = pa and pa:FindFirstChild("PlayerAmount")
+        if paLbl and paLbl:IsA("TextLabel") then
+            st.inArea = tonumber(string.match(paLbl.Text, "^(%d+)"))
+        end
+        local readyBtn = qf:FindFirstChild("ReadyButton")
+        st.readyBtn = (readyBtn and readyBtn:IsA("GuiButton")) and readyBtn or nil
+        st.readyText = st.readyBtn and st.readyBtn.Text or ""
+        return st
+    end
+
+    local function stepPlayLobby()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local lobbyGui = pg and pg:FindFirstChild("Lobby")
+        local qf = lobbyGui and lobbyGui:FindFirstChild("QueueFrame")
+        local ui = readQueueUiState(qf)
+
+        -- 1. Sudah di dalam antrean Lift sebagai leader (QueueLeaderChanged ATAU QueueFrame tampil)
+        if activeQueueId or ui.visible then
+            if navActive then
+                stopNavigation()
+            end
+            local info = activeQueueInfo or {}
+
+            local mapMatches
+            if info.mapId then
+                mapMatches = info.mapId == ttd.selectedMap
+            else
+                mapMatches = (ui.mapText == "") or (normalizeMapKey(ui.mapText) == normalizeMapKey(ttd.selectedMap))
+            end
+            if not mapMatches then
+                setTtdStatus(string.format("In Lift for another map (%s) — leave pad to retarget %s.", tostring(info.mapId or ui.mapText), tostring(ttd.selectedMap)))
+                return
+            end
+
+            local inArea = tonumber(info.playersInArea) or ui.inArea or 1
+            local targetPlayers = math.clamp(tonumber(ttd.playerCount) or 1, 1, 5)
+
+            -- Lift queue hanya mendukung "Easy" / "Hard"; difficulty lain = biarkan default game.
+            local liftDiff = (ttd.difficulty == "Easy" or ttd.difficulty == "Hard") and ttd.difficulty or nil
+            local queueKey = tostring(activeQueueId or ui.mapText)
+            if liftDiff and lastDiffSentForQueue ~= queueKey and info.difficulty ~= nil then
+                lastDiffSentForQueue = queueKey
+                if info.difficulty ~= liftDiff then
+                    -- Utamakan tombol resmi game (jalur identik dengan klik manual;
+                    -- jangan panggil fw.Network.Fire langsung karena memicu IsVaild() -> Error 267).
+                    local diffFrame = qf and qf:FindFirstChild("DifficultySelection")
+                    local sel = diffFrame and diffFrame:FindFirstChild("Selection")
+                    local opt = sel and sel:FindFirstChild(liftDiff)
+                    local btn = opt and opt:FindFirstChild("Button")
+                    if diffFrame and diffFrame.Visible and fireGuiButton(btn) then
+                        lastStartSentAt = os.clock() -- beri jeda setelah ganti difficulty sebelum Start
+                    end
+                    return
+                end
+            end
+
+            if inArea < targetPlayers then
+                setTtdStatus(string.format("Waiting in Lift (%d/%d players)…", inArea, targetPlayers))
+                return
+            end
+
+            -- Jangan spam Start: hanya saat mode memang siap & dengan jeda aman
+            local readyMode = info.readyMode
+            if readyMode == "Waiting" or (readyMode == "Ready" and info.isReady == true) then
+                setTtdStatus("Lift ready — waiting for countdown…")
+                return
+            end
+            if os.clock() - lastStartSentAt < 5.0 then
+                return
+            end
+            lastStartSentAt = os.clock()
+            setTtdStatus(string.format("Starting Lift (%s, %d/%d players)…", tostring(info.mapId or ttd.selectedMap), inArea, targetPlayers))
+            if ui.visible and ui.readyBtn then
+                fireGuiButton(ui.readyBtn)
+            end
+            return
+        end
+
+        -- 2. Belum di antrean: jalan mulus ke Lift aktif terdekat untuk map target.
+        --    (CustomMatch_Create sengaja TIDAK dipakai: memicu Error Code 267 untuk akun biasa.)
+        local lift, targetPos = findLiftForMap(ttd.selectedMap)
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not (lift and targetPos) then
+            setTtdStatus("Lift not found for map: " .. tostring(ttd.selectedMap))
+            return
+        end
+        if not hrp then
+            return
+        end
+        local dist = flatDist(hrp.Position, targetPos)
+        if dist > 2.5 then
+            setTtdStatus(string.format("Walking to Lift: %s (%.0f studs)…", tostring(ttd.selectedMap), dist))
+            startNavigation(targetPos)
+        else
+            setTtdStatus("On Lift pad — waiting for queue (" .. tostring(ttd.selectedMap) .. ")…")
+        end
+    end
+
+    local function clickWorldPoint(worldPos, camHeight)
+        local cam = Workspace.CurrentCamera
+        if not cam then
+            return false
+        end
+        local oldType = cam.CameraType
+        local oldCF = cam.CFrame
+        local ok = pcall(function()
+            cam.CameraType = Enum.CameraType.Scriptable
+            cam.CFrame = CFrame.lookAt(worldPos + Vector3.new(0, camHeight or 16, 0.1), worldPos)
+            local vp = cam:WorldToViewportPoint(worldPos)
+            VirtualInputManager:SendMouseMoveEvent(vp.X, vp.Y, game)
+            task.wait(0.08)
+            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, true, game, 1)
+            task.wait(0.05)
+            VirtualInputManager:SendMouseButtonEvent(vp.X, vp.Y, 0, false, game, 1)
+            task.wait(0.12)
+        end)
+        cam.CameraType = oldType
+        cam.CFrame = oldCF
+        return ok
+    end
+
+    local function getHotbarSlotButton(slotIdx)
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local bb = pg and pg:FindFirstChild("MainFrames") and pg.MainFrames:FindFirstChild("BottomBar")
+        local troops = bb and bb:FindFirstChild("Troops")
+        if not troops then
+            return nil
+        end
+        local slot = troops:FindFirstChild("Troop" .. tostring(slotIdx))
+        if not slot then
+            return nil
+        end
+        -- Slot kosong hanya punya child "TroopFrame"; slot terisi punya folder/frame id unit
+        for _, ch in ipairs(slot:GetChildren()) do
+            if ch.Name ~= "TroopFrame" then
+                local btn = ch:FindFirstChild("InteractiveButton")
+                if btn and btn:IsA("GuiButton") and btn.Visible then
+                    return btn
+                end
+            end
+        end
+        return nil
+    end
+
     local function stepPlayOnce()
         if isInLobby() then
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            local lobbyGui = pg and pg:FindFirstChild("Lobby")
-            local qf = lobbyGui and lobbyGui:FindFirstChild("QueueFrame")
-            local qfVisible = qf and qf:IsA("GuiObject") and qf.Visible == true
-
-            -- 1. Jika sudah masuk antrean Lift (baik via QueueLeaderChanged maupun QueueFrame sudah tampil)
-            local mapMatches = false
-            if activeQueueId then
-                local qMap = activeQueueInfo and activeQueueInfo.mapId
-                mapMatches = (not qMap) or (qMap == ttd.selectedMap)
-            elseif qfVisible then
-                local mapLbl = qf:FindFirstChild("MapName")
-                local shownMap = (mapLbl and mapLbl:IsA("TextLabel")) and mapLbl.Text or ""
-                mapMatches = (shownMap == "") or (normalizeMapKey(shownMap) == normalizeMapKey(ttd.selectedMap))
-            end
-
-            if (activeQueueId or qfVisible) and mapMatches then
-                local info = activeQueueInfo or {}
-                local inArea = tonumber(info.playersInArea)
-                if not inArea and qf then
-                    local pa = qf:FindFirstChild("PlayerAmount")
-                    local paLbl = pa and pa:FindFirstChild("PlayerAmount")
-                    if paLbl and paLbl:IsA("TextLabel") then
-                        inArea = tonumber(string.match(paLbl.Text, "^(%d+)"))
-                    end
-                end
-                inArea = inArea or 1
-                local targetPlayers = math.clamp(tonumber(ttd.playerCount) or 1, 1, 5)
-                local liftDiff = (ttd.difficulty == "Easy") and "Easy" or "Hard"
-
-                -- Lift queue hanya mendukung "Easy" / "Hard"
-                if activeQueueId then
-                    if info.difficulty ~= nil and lastDiffSentForQueue ~= activeQueueId then
-                        if info.difficulty ~= liftDiff then
-                            fwFire("liftDiff", "SetLiftDifficulty", activeQueueId, liftDiff)
-                        end
-                        lastDiffSentForQueue = activeQueueId
-                    end
-                elseif qf then
-                    local diffFrame = qf:FindFirstChild("DifficultySelection")
-                    local sel = diffFrame and diffFrame.Visible and diffFrame:FindFirstChild("Selection")
-                    local opt = sel and sel:FindFirstChild(liftDiff)
-                    local stroke = opt and opt:FindFirstChildOfClass("UIStroke")
-                    local btn = opt and opt:FindFirstChild("Button")
-                    if btn and btn:IsA("GuiButton") and (not stroke or stroke.Enabled ~= true) then
-                        fireGuiButton(btn)
-                    end
-                end
-
-                if inArea >= targetPlayers then
-                    if os.clock() - lastStartSentAt >= 3.5 then
-                        lastStartSentAt = os.clock()
-                        setTtdStatus(string.format("Starting Lift (%s, %d/%d players)…", tostring(info.mapId or ttd.selectedMap), inArea, targetPlayers))
-                        if activeQueueId then
-                            fwFire("liftStart", "StartTeleport", activeQueueId)
-                        elseif qf then
-                            local readyBtn = qf:FindFirstChild("ReadyButton")
-                            if readyBtn and readyBtn:IsA("GuiButton") then
-                                fireGuiButton(readyBtn)
-                            end
-                        end
-                    end
-                else
-                    setTtdStatus(string.format("Waiting in Lift (%d/%d players)…", inArea, targetPlayers))
-                end
-                return
-            end
-
-            -- 2. CustomMatch_Create HANYA aman jika CustomMatchUI memang terbuka/aktif untuk akun ini.
-            -- Jika dipanggil saat CustomMatchUI nonaktif, server mendeteksinya sebagai exploit (Error 267).
-            local cmUi = pg and pg:FindFirstChild("CustomMatchUI")
-            if cmUi and cmUi.Enabled == true then
-                if not isCoolingDown("customMatch") then
-                    setTtdStatus(string.format("Creating Custom Match: %s (%s, %dP)…", ttd.selectedMap, ttd.difficulty, ttd.playerCount))
-                    local ok = fwInvoke("customMatch", "CustomMatch_Create", ttd.playerCount, ttd.difficulty, ttd.selectedMap)
-                    actionBackoff["customMatch"] = { fails = ok and 0 or 2, nextAt = os.clock() + 8 }
-                end
-                return
-            end
-
-            -- 3. Jalur resmi & aman di Lobby: berjalan ke Lift fisik map target di Workspace.NewWorlds / Lifts
-            -- Menggunakan PathfindingService + Humanoid:MoveTo agar bisa melewati rintangan Lobby.
-            local lift, targetPos = findLiftForMap(ttd.selectedMap)
-            local char = LocalPlayer.Character
-            local hrp = char and char:FindFirstChild("HumanoidRootPart")
-            local hum = char and char:FindFirstChildOfClass("Humanoid")
-            if lift and targetPos and hrp and hum then
-                local dist = (hrp.Position - targetPos).Magnitude
-                if dist > 4.5 and (os.clock() - lastLiftMoveAt >= 1.5) then
-                    lastLiftMoveAt = os.clock()
-                    setTtdStatus(string.format("Walking to Lift: %s (%.0f studs)…", tostring(ttd.selectedMap), dist))
-                    local movedViaPath = false
-                    pcall(function()
-                        local path = PathfindingService:CreatePath({ AgentRadius = 2, AgentHeight = 5, AgentCanJump = true })
-                        path:ComputeAsync(hrp.Position, targetPos)
-                        if path.Status == Enum.PathStatus.Success then
-                            local wps = path:GetWaypoints()
-                            if #wps >= 2 then
-                                movedViaPath = true
-                                for i = 2, math.min(#wps, 8) do
-                                    if not (STATE.alive() and ttd.autoPlay and not activeQueueId) then break end
-                                    if wps[i].Action == Enum.PathWaypointAction.Jump then
-                                        hum.Jump = true
-                                    end
-                                    hum:MoveTo(wps[i].Position)
-                                    local t0 = os.clock()
-                                    while STATE.alive() and ttd.autoPlay and not activeQueueId and (os.clock() - t0 < 1.5) do
-                                        if (hrp.Position - wps[i].Position).Magnitude <= 3.5 then
-                                            break
-                                        end
-                                        task.wait(0.1)
-                                    end
-                                end
-                            end
-                        end
-                    end)
-                    if not movedViaPath then
-                        pcall(function() hum:MoveTo(targetPos) end)
-                    end
-                else
-                    setTtdStatus("Waiting for Lift queue (" .. tostring(ttd.selectedMap) .. ")…")
-                end
-            else
-                setTtdStatus("Lift not found for map: " .. tostring(ttd.selectedMap))
-            end
+            stepPlayLobby()
         else
-            -- Di dalam Match: vote difficulty lewat tombol UI resmi atau remote terverifikasi
-            local wave = readMatchWave()
-            if (not wave or wave <= 1) and not isCoolingDown("voteDiff") then
-                local pg = LocalPlayer:FindFirstChild("PlayerGui")
-                local votedUi = false
-                if pg then
-                    local matchGui = pg:FindFirstChild("Match")
-                    if matchGui then
-                        local targetLower = string.lower(tostring(ttd.difficulty or "Easy"))
-                        for _, d in ipairs(matchGui:GetDescendants()) do
-                            if d:IsA("GuiButton") and d.Visible and string.lower(d.Name):find(targetLower, 1, true) then
-                                votedUi = fireGuiButton(d)
-                                if votedUi then break end
-                            end
-                        end
-                    end
+            -- Di dalam Match: vote map/difficulty hanya lewat tombol UI VotingFrame
+            -- (tidak memanggil fw.Network.Fire langsung agar bebas Error Code 267).
+            local votingFolder = ReplicatedStorage:FindFirstChild("VotingFolder")
+            if votingFolder and not isCoolingDown("voteDiff") then
+                local playersFolder = votingFolder:FindFirstChild("Players")
+                local myVote = playersFolder and playersFolder:FindFirstChild("Player_" .. tostring(LocalPlayer.UserId))
+                if myVote and myVote:IsA("StringValue") and myVote.Value == ttd.difficulty then
+                    return
                 end
-                if not votedUi then
-                    fwFireSafe("voteDiff", "VoteDifficulty", ttd.difficulty)
+                local pg = LocalPlayer:FindFirstChild("PlayerGui")
+                local votingUi = pg and pg:FindFirstChild("VotingUI")
+                local voteFrame = votingUi and votingUi:FindFirstChild("VoteFrame")
+                local mainFrame = voteFrame and voteFrame:FindFirstChild("VoteMainFrame") and voteFrame.VoteMainFrame:FindFirstChild("MainFrame")
+                if mainFrame then
+                    local cardHolder = mainFrame:FindFirstChild(tostring(ttd.difficulty))
+                    local card = cardHolder and (cardHolder:FindFirstChild("Card") or cardHolder)
+                    local voteOuter = card and card:FindFirstChild("Vote")
+                    local voteBtn = voteOuter and voteOuter:FindFirstChild("Vote")
+                    if voteBtn and voteBtn:IsA("GuiButton") then
+                        fireGuiButton(voteBtn)
+                    end
                 end
                 actionBackoff["voteDiff"] = { fails = 0, nextAt = os.clock() + 6 }
             end
@@ -1051,9 +1276,12 @@ function M.init(ctx)
     end
 
     local placeCycleIdx = 0
+    local playAgainSent = false
     local function stepPlaceOnce()
-        if isInLobby() then
-            setTtdStatus("In Lobby — waiting for match.")
+        if isInLobby() or isCoolingDown("place") then
+            if isInLobby() then
+                setTtdStatus("In Lobby — waiting for match.")
+            end
             return
         end
         local cash = readMatchCash()
@@ -1072,29 +1300,34 @@ function M.init(ctx)
             return
         end
 
+        local slotIdx = 1
         local unitArg = nil
         if ttd.unitSlot == "Auto (Equipped)" then
             placeCycleIdx = (placeCycleIdx % #equipped) + 1
+            slotIdx = placeCycleIdx
             unitArg = equipped[placeCycleIdx]
         else
-            local idx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
-            unitArg = equipped[idx] or equipped[1]
+            slotIdx = tonumber(string.match(ttd.unitSlot, "%d+")) or 1
+            unitArg = equipped[slotIdx] or equipped[1]
         end
 
-        local placeRemoteName = hasVerifiedRemote("PlaceTroop") and "PlaceTroop"
-            or (hasVerifiedRemote("PlaceUnit") and "PlaceUnit" or nil)
-        if not placeRemoteName then
-            setTtdStatus("Place remote unverified in this mode (skipped to stay safe from kick).")
+        local slotBtn = getHotbarSlotButton(slotIdx) or getHotbarSlotButton(1)
+        if not slotBtn then
+            setTtdStatus("Hotbar unit slot not ready.")
             return
         end
 
-        local cf = findBestPlaceCFrame(owned)
+        local pos = findBestPlacePos(owned)
         setTtdStatus("Best Spot Place: " .. tostring(unitArg))
-        fwFireSafe("place", placeRemoteName, unitArg, cf)
+        if fireGuiButton(slotBtn) then
+            task.wait(0.12)
+            clickWorldPoint(pos, 18)
+        end
+        actionBackoff["place"] = { fails = 0, nextAt = os.clock() + 1.4 }
     end
 
     local function stepUpgradeOnce()
-        if isInLobby() then
+        if isInLobby() or isCoolingDown("upgrade") then
             return
         end
         local cash = readMatchCash()
@@ -1103,12 +1336,6 @@ function M.init(ctx)
         end
         local wave = readMatchWave()
         if wave and wave < (tonumber(ttd.upgradeFromWave) or 1) then
-            return
-        end
-
-        local upgradeRemoteName = hasVerifiedRemote("UpgradeTroop") and "UpgradeTroop"
-            or (hasVerifiedRemote("UpgradeUnit") and "UpgradeUnit" or nil)
-        if not upgradeRemoteName then
             return
         end
 
@@ -1140,49 +1367,60 @@ function M.init(ctx)
 
         local target = eligible[1]
         if target and target.instance and target.instance.Parent then
-            setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
-            fwFireSafe("upgrade", upgradeRemoteName, target.instance)
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            local matchGui = pg and pg:FindFirstChild("Match")
+            local im = matchGui and matchGui:FindFirstChild("InspectMenu")
+            if im then
+                setTtdStatus(string.format("Upgrading %s (Lv %d)…", target.instance.Name, target.level))
+                clickWorldPoint(target.pos, 12)
+                if im.Visible then
+                    local upg = im:FindFirstChild("Upgrade")
+                    local upgBtn = upg and upg:FindFirstChild("UpgradeButton")
+                    if upgBtn and upgBtn:IsA("GuiButton") then
+                        fireGuiButton(upgBtn)
+                    end
+                end
+            end
+            actionBackoff["upgrade"] = { fails = 0, nextAt = os.clock() + 1.5 }
         end
     end
 
     local function stepNextOnce()
         if isInLobby() then
+            playAgainSent = false
             return
         end
         local pg = LocalPlayer:FindFirstChild("PlayerGui")
 
-        if ttd.autoSkip or ttd.autoFarm then
-            local clickedSkip = false
-            if pg then
-                local matchGui = pg:FindFirstChild("Match")
-                if matchGui then
-                    local skipBtn = matchGui:FindFirstChild("Skip", true)
-                    if skipBtn and skipBtn:IsA("GuiButton") then
-                        clickedSkip = fireGuiButton(skipBtn)
-                    end
+        if (ttd.autoSkip or ttd.autoFarm) and not isCoolingDown("skip") then
+            local md = ReplicatedStorage:FindFirstChild("MatchData")
+            local skipFolder = md and md:FindFirstChild("Skip")
+            local canSkip = skipFolder and skipFolder:FindFirstChild("CanSkip")
+            local votedPlayers = skipFolder and skipFolder:FindFirstChild("VotedPlayers")
+            local alreadyVoted = votedPlayers and votedPlayers:FindFirstChild(tostring(LocalPlayer.UserId)) ~= nil
+            if canSkip and canSkip:IsA("BoolValue") and canSkip.Value == true and not alreadyVoted then
+                local matchGui = pg and pg:FindFirstChild("Match")
+                local skipBtn = matchGui and matchGui:FindFirstChild("SkipButton", true)
+                if skipBtn and skipBtn:IsA("GuiButton") then
+                    fireGuiButton(skipBtn)
                 end
-            end
-            if not clickedSkip then
-                fwFireSafe("skip", "SkipWave")
+                actionBackoff["skip"] = { fails = 0, nextAt = os.clock() + 3.0 }
             end
         end
 
-        if ttd.autoNext or ttd.autoFarm then
-            local results = pg and pg:FindFirstChild("ResultsGui")
-            if results and results.Enabled ~= false then
-                setTtdStatus("Match finished — voting Next / Replay…")
-                local clickedReplay = false
-                for _, d in ipairs(results:GetDescendants()) do
-                    if d:IsA("GuiButton") and d.Visible then
-                        local lname = string.lower(d.Name)
-                        if lname:find("replay") or lname:find("again") or lname:find("next") then
-                            clickedReplay = fireGuiButton(d)
-                            if clickedReplay then break end
-                        end
-                    end
-                end
-                if not clickedReplay then
-                    fwFireSafe("replay", "VoteReplay")
+        if (ttd.autoNext or ttd.autoFarm) and not playAgainSent then
+            local finishUi = pg and pg:FindFirstChild("FinishUI")
+            local matchFinish = finishUi and finishUi:FindFirstChild("MatchFinish")
+            local mfFrame = matchFinish and matchFinish:FindFirstChild("MatchFinishFrame")
+            if mfFrame and mfFrame:IsA("GuiObject") and mfFrame.Visible == true then
+                playAgainSent = true
+                setTtdStatus("Match finished — voting Play Again…")
+                local endOpts = mfFrame:FindFirstChild("EndOptions")
+                local pa = endOpts and endOpts:FindFirstChild("PlayAgain")
+                local bf = pa and pa:FindFirstChild("ButtonFrame")
+                local paBtn = bf and bf:FindFirstChild("PlayAgainButton")
+                if paBtn and paBtn:IsA("GuiButton") then
+                    fireGuiButton(paBtn)
                 end
             end
         end
@@ -1192,7 +1430,7 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and ttd.autoPlay and token == playToken do
                 pcall(stepPlayOnce)
-                task.wait(2.0)
+                task.wait(1.0)
             end
         end)
     end
@@ -1202,7 +1440,11 @@ function M.init(ctx)
             while STATE.alive() and ttd.autoFarm and token == farmToken do
                 if isInLobby() then
                     if ttd.autoPlay then
-                        pcall(stepPlayOnce)
+                        -- Play loop sudah menangani Lobby; jangan jalankan dua kali (cegah double Start/Walk)
+                        if playToken == 0 then
+                            playToken = 1
+                            startPlayLoop(playToken)
+                        end
                     else
                         setTtdStatus("Auto Farm active (In Lobby — enable Auto Play to start match).")
                     end
@@ -1270,6 +1512,19 @@ function M.init(ctx)
         end)
     end
 
+    -- Resume loop untuk toggle yang sudah ON (state dipertahankan saat re-execute),
+    -- agar UI yang tampil ON benar-benar berjalan dan tidak "diam" tanpa loop.
+    STATE.spawn(function()
+        task.wait(1.0)
+        if not STATE.alive() then return end
+        if ttd.autoPlay then playToken = playToken + 1; startPlayLoop(playToken) end
+        if ttd.autoFarm then farmToken = farmToken + 1; startFarmLoop(farmToken) end
+        if ttd.autoPlace then placeToken = placeToken + 1; startPlaceLoop(placeToken) end
+        if ttd.autoUpgrade then upgradeToken = upgradeToken + 1; startUpgradeLoop(upgradeToken) end
+        if ttd.autoSkip or ttd.autoNext then nextToken = nextToken + 1; startNextLoop(nextToken) end
+        if ttd.autoClaim then claimToken = claimToken + 1; startClaimLoop(claimToken) end
+    end)
+
     -- ============================================================
     -- Tab 3: Changelogs
     -- ============================================================
@@ -1279,6 +1534,16 @@ function M.init(ctx)
     })
 
     local TTD_CHANGELOGS = {
+        {
+            version = "v2.1.4",
+            date = "2026-12-06",
+            items = {
+                "Smooth continuous Lobby navigator: look-ahead waypoint tracking + distance-based stuck detection eliminates stuttered walking",
+                "Prevent Error Code 267 kicks permanently: eliminated all direct MultiboxFramework.Network.Fire calls (which tripped IsVaild() stack checks) and routed all actions through official UI buttons + VirtualInputManager world clicks",
+                "Aligned all Match automation with live TTD scripts: TryPlaceTroop (Vector3 + Ground raycast), UpgradeTroop, VoteSkipWave (CanSkip check), VoteMap, and FinishUI PlayMatchAgain",
+                "Auto-resume active toggles across hub reloads",
+            },
+        },
         {
             version = "v2.1.3",
             date = "2026-12-06",
