@@ -85,17 +85,10 @@ STATE.data = STATE.data or {
 
 local cfg = STATE.cfg or {}
 STATE.cfg = cfg
-cfg.autoFishing = cfg.autoFishing or false
-cfg.autoCast = (cfg.autoCast == nil) and false or cfg.autoCast
-cfg.perfectCast = (cfg.perfectCast == nil) and false or cfg.perfectCast
-cfg.autoReel = (cfg.autoReel == nil) and false or cfg.autoReel
-
--- QBX_TEST_FORCE: hanya untuk pengujian lokal, dihapus sebelum commit
-if true then
-    cfg.autoFishing = true
-    cfg.autoCast = true
-    cfg.autoReel = true
-end
+cfg.autoFishing = cfg.autoFishing == true
+cfg.autoCast = cfg.autoCast == true
+cfg.perfectCast = cfg.perfectCast == true
+cfg.autoReel = cfg.autoReel == true
 cfg.bait = cfg.bait or "Worm"
 cfg.castDelay = cfg.castDelay or 1.5
 cfg.webhookEnabled = cfg.webhookEnabled or false
@@ -741,6 +734,7 @@ local CHANGELOGS = {
         items = {
             "Fix Auto Reel: reel bar now follows the fish instead of staying still",
             "Fix 'Reel In' never being sent (test flag left enabled)",
+            "Auto Fishing / Cast / Reel now default OFF on load",
             "Detect the live reel minigame (ignore stale data from previous rounds)",
             "Velocity-aware bar control for smoother fish tracking",
             "Wait up to 4s for the reel panel before using fallback",
