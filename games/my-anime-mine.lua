@@ -77,13 +77,13 @@ function M.init(ctx)
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
     mam.targetLabel = mam.targetLabel or "Not selected"
-    mam.selectedZoneKey = mam.selectedZoneKey or "ALL"
-    mam.selectedZoneKeys = mam.selectedZoneKeys or { ALL = true } -- Multi-select zone set
-    mam.selectedZoneLabel = mam.selectedZoneLabel or "All Zones"
+    mam.selectedZoneKey = mam.selectedZoneKey or "NONE"
+    mam.selectedZoneKeys = mam.selectedZoneKeys or {} -- Empty = No Selected Zones (default)
+    mam.selectedZoneLabel = mam.selectedZoneLabel or "No Selected Zones"
     mam.selectedRarities = mam.selectedRarities or {} -- Multi-select rarity set (empty = all rarities)
     mam.tradeIndexAmountMode = mam.tradeIndexAmountMode or "1" -- "1" (safe default) | "custom" | "all"
     mam.tradeIndexAmount = math.max(1, math.floor(tonumber(mam.tradeIndexAmount) or 1))
-    mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
+    mam.keepDuplicatesOnly = false -- Allow Count >= 1 units (Mythical, Exotic, Limited are typically Count = 1)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
 
     -- Auto Trade Item queue & multi-select state
@@ -92,10 +92,6 @@ function M.init(ctx)
     mam.configAmountTarget = mam.configAmountTarget or "ALL_SELECTED"
     mam.itemAmountInput = mam.itemAmountInput or "1"
     mam.itemStatusText = "Idle — Select items, set amounts, then enable Start Auto Trade Item."
-
-    local function isSenderActive()
-        return mam.autoTradeIndex == true or mam.autoTradeItem == true or mam.autoTradeBackIndex == true
-    end
 
     -- Background anti-spam & rate-limit guards
     local DEFAULT_BATCH_SIZE = 8
@@ -107,6 +103,10 @@ function M.init(ctx)
     mam.liveBatch = nil
     mam.tradeBackQueue = {}
     local isSendingTradeBackBatch = false
+
+    local function isSenderActive()
+        return mam.autoTradeIndex == true or mam.autoTradeItem == true or isSendingTradeBackBatch == true
+    end
 
     local function setLiveBatch(mode, data)
         if type(data) ~= "table" then
@@ -407,11 +407,12 @@ function M.init(ctx)
         Rare = 3,
         Epic = 4,
         Legendary = 5,
+        Mythical = 6,
         Mythic = 6,
-        Secret = 7,
-        Exclusive = 8,
-        Celestial = 9,
-        Divine = 10,
+        Exotic = 7,
+        Limited = 8,
+        Exclusive = 9,
+        Scaled = 10,
     }
 
     local function formatPlayerTag(player)
@@ -620,7 +621,7 @@ function M.init(ctx)
                     local untradeable = tonumber(e.Untradeable) or 0
                     local tradeable = math.max(0, totalCount - untradeable)
                     local sendMode = tostring(mam.tradeIndexAmountMode or "1")
-                    local minNeeded = (sendMode == "1" and mam.keepDuplicatesOnly) and 2 or 1
+                    local minNeeded = 1
 
                     if canStack
                         and tradeable >= minNeeded
@@ -1585,11 +1586,12 @@ function M.init(ctx)
         end
 
         if succeeded then
-            local bucket = getTargetBucket(targetPlayer.UserId)
-            for _, u in ipairs(batch) do
-                bucket[u.name] = true
+            if activeMode == "AUTO_TRADE_INDEX" then
+                local bucket = getTargetBucket(targetPlayer.UserId)
+                for _, u in ipairs(batch) do
+                    bucket[u.name] = true
+                end
             end
-            syncSentFromRecentTrades()
             recordTradeHistory(targetInfo, zoneLabel, batch, "Success", "", batchLabel)
             setTradeStatus(string.format("[%s] Traded %d units (%s) to %s!", batchLabel, #batch, zoneLabel, formatPlayerTag(targetPlayer)))
             return "success", nil
@@ -1604,9 +1606,11 @@ function M.init(ctx)
     local function getOrderedActiveZones()
         local list = {}
         local seen = {}
-        local useAll = (type(mam.selectedZoneKeys) ~= "table")
-            or (next(mam.selectedZoneKeys) == nil)
-            or (mam.selectedZoneKeys.ALL == true)
+        if mam.selectedZoneKey == "NONE" or type(mam.selectedZoneKeys) ~= "table" or next(mam.selectedZoneKeys) == nil then
+            return list
+        end
+
+        local useAll = (mam.selectedZoneKeys.ALL == true)
 
         if useAll then
             for k, info in pairs(zoneByKey) do
@@ -1642,9 +1646,6 @@ function M.init(ctx)
             return tostring(a.key) < tostring(b.key)
         end)
 
-        if #list == 0 then
-            table.insert(list, { key = "ALL", num = 0, label = "All Zones" })
-        end
         return list
     end
 
@@ -1653,17 +1654,25 @@ function M.init(ctx)
         autoTradeRunToken = autoTradeRunToken + 1
         local token = autoTradeRunToken
 
+        -- Fresh run: clear stale sent-index tracking so past trades/tests never skip valid units
+        table.clear(mam.sentIndexByTarget)
+
         STATE.spawn(function()
             local consecutiveFails = 0
             local completedBatches = 0
             local totalUnitsTradedInRun = 0
-            syncSentFromRecentTrades()
 
             while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
                 local ready, readyErr = isTradingReady()
+                local orderedZones = getOrderedActiveZones()
                 if not ready then
                     updateLiveBatchStage("AUTO_TRADE_INDEX", "Paused — " .. tostring(readyErr))
                     setTradeStatus("Paused — " .. tostring(readyErr))
+                    task.wait(2.0)
+                elseif #orderedZones == 0 then
+                    -- Explicit No Selected Zones guard: NEVER mark complete or trade all zones
+                    clearLiveBatch("AUTO_TRADE_INDEX")
+                    setTradeStatus("Waiting — No Selected Zones. Select at least 1 zone in Remote Control.")
                     task.wait(2.0)
                 elseif not mam.targetUserId then
                     clearLiveBatch("AUTO_TRADE_INDEX")
@@ -1683,7 +1692,6 @@ function M.init(ctx)
                     end
 
                     -- Strict Ascending Zone Order: process smallest zone number first until 100% finished
-                    local orderedZones = getOrderedActiveZones()
                     local zoneLabelsQueue = {}
                     for _, z in ipairs(orderedZones) do
                         table.insert(zoneLabelsQueue, z.label)
@@ -2228,7 +2236,10 @@ function M.init(ctx)
     end
 
     local function resolveZoneFromRemote(zoneLabel)
-        local clean = tostring(zoneLabel or "All Zones")
+        local clean = tostring(zoneLabel or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" or clean == "No Selected Zones" or clean == "NONE" then
+            return "NONE", "No Selected Zones"
+        end
         if clean == "All Zones" or clean == "ALL" then
             return "ALL", "All Zones"
         end
@@ -2242,7 +2253,7 @@ function M.init(ctx)
                 return zoneByKey[zKey].key, zoneByKey[zKey].label
             end
         end
-        return "ALL", "All Zones"
+        return "NONE", "No Selected Zones"
     end
 
     local autoTradeBackRunToken = 0
@@ -2560,27 +2571,35 @@ function M.init(ctx)
         mam.tradeIndexAmountMode = amtMode
         mam.tradeIndexAmount = math.max(1, math.floor(tonumber(controls.tradeIndexAmount) or 1))
 
-        -- 5. Multi-Select Zones & Auto Trade Index
+        -- 5. Multi-Select Zones & Auto Trade Index (default = No Selected Zones)
         local nextZoneSet = {}
         local zoneLabels = {}
         if type(controls.tradeIndexZones) == "table" and #controls.tradeIndexZones > 0 then
             for _, zStr in ipairs(controls.tradeIndexZones) do
                 local zk, zl = resolveZoneFromRemote(zStr)
+                if zk ~= "NONE" then
+                    nextZoneSet[zk] = true
+                    table.insert(zoneLabels, zl)
+                end
+            end
+        elseif type(controls.tradeIndexZone) == "string" and controls.tradeIndexZone ~= "" then
+            local zk, zl = resolveZoneFromRemote(controls.tradeIndexZone)
+            if zk ~= "NONE" then
                 nextZoneSet[zk] = true
                 table.insert(zoneLabels, zl)
             end
-        else
-            local zk, zl = resolveZoneFromRemote(controls.tradeIndexZone)
-            nextZoneSet[zk] = true
-            table.insert(zoneLabels, zl)
         end
-        if nextZoneSet.ALL then
+        if next(nextZoneSet) == nil then
+            mam.selectedZoneKey = "NONE"
+            mam.selectedZoneKeys = {}
+            mam.selectedZoneLabel = "No Selected Zones"
+        elseif nextZoneSet.ALL then
             mam.selectedZoneKey = "ALL"
             mam.selectedZoneKeys = { ALL = true }
             mam.selectedZoneLabel = "All Zones"
         else
             mam.selectedZoneKeys = nextZoneSet
-            mam.selectedZoneKey = next(nextZoneSet) or "ALL"
+            mam.selectedZoneKey = next(nextZoneSet) or "NONE"
             mam.selectedZoneLabel = (#zoneLabels == 1) and zoneLabels[1] or (tostring(#zoneLabels) .. " Zones")
         end
 
