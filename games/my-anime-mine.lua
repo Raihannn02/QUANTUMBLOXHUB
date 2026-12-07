@@ -2206,15 +2206,22 @@ function M.init(ctx)
             local currentZone = (mg and tonumber(mg.CurrentZone)) or 1
             local foundCount = getIndexStats()
             local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
-            local modeStr = mam.autoTradeItem and "Item Trade"
-                or (mam.autoTradeIndex and "Index Trade" or "Idle")
+            local modeStr = mam.autoTradeItem and "ITEM TRADE"
+                or (mam.autoTradeIndex and "INDEX TRADE" or "IDLE")
+            local targetStr = mam.targetUserId and tostring(mam.targetLabel) or "Not selected"
+            local flagsStr = string.format(
+                "Auto Accept: %s  •  Auto Ready: %s",
+                mam.autoAcceptTrade and "ON" or "OFF",
+                mam.autoReady and "ON" or "OFF"
+            )
 
             if hudView then
                 hudView.setStats({
-                    string.format("Cash: %s   •   Gems: %s", formatNumber(cash), formatNumber(gems)),
-                    string.format("Dice: %s   •   Scrolls: %s   •   Units: %d", formatNumber(dice), formatNumber(scrolls), totalOwnedAll),
-                    string.format("Zone %d (%d Found)   •   Trade: %s", currentZone, foundCount, modeStr),
-                })
+                    string.format("Cash: %s   •   Gems: %s   •   Units Owned: %d", formatNumber(cash), formatNumber(gems), totalOwnedAll),
+                    string.format("Enchanted Dice: %s   •   Summon Scrolls: %s", formatNumber(dice), formatNumber(scrolls)),
+                    string.format("Active Zone: Zone %d (%d Found)   •   Target: %s", currentZone, foundCount, targetStr),
+                    flagsStr,
+                }, modeStr)
             end
         end)
         pcall(updateStatusQueueCard)
