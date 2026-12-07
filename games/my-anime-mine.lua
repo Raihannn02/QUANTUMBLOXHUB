@@ -2237,12 +2237,23 @@ function M.init(ctx)
             )
 
             if hudView then
-                hudView.setStats({
-                    string.format("Cash: %s   •   Gems: %s   •   Units Owned: %d", cashStr, formatNumber(gems), totalOwnedAll),
-                    string.format("Enchanted Dice: %s   •   Summon Scrolls: %s", formatNumber(dice), formatNumber(scrolls)),
-                    string.format("Active Zone: Zone %d (%d Found)   •   Target: %s", currentZone, foundCount, targetStr),
-                    flagsStr,
-                }, modeStr)
+                if type(hudView.setStatTiles) == "function" then
+                    hudView.setStatTiles({
+                        { label = "Cash", value = cashStr, accent = "success" },
+                        { label = "Gems", value = formatNumber(gems), accent = "pink" },
+                        { label = "Units Owned", value = tostring(totalOwnedAll), accent = "blue" },
+                        { label = "Enchanted Dice", value = formatNumber(dice), accent = "cyan" },
+                        { label = "Summon Scrolls", value = formatNumber(scrolls), accent = "warn" },
+                        { label = "Active Zone", value = string.format("Zone %d (%d Found)", currentZone, foundCount), accent = "cyan" },
+                    }, modeStr, string.format("Target: %s   •   %s", targetStr, flagsStr))
+                else
+                    hudView.setStats({
+                        string.format("Cash: %s   •   Gems: %s   •   Units Owned: %d", cashStr, formatNumber(gems), totalOwnedAll),
+                        string.format("Enchanted Dice: %s   •   Summon Scrolls: %s", formatNumber(dice), formatNumber(scrolls)),
+                        string.format("Active Zone: Zone %d (%d Found)   •   Target: %s", currentZone, foundCount, targetStr),
+                        flagsStr,
+                    }, modeStr)
+                end
             end
         end)
         pcall(updateStatusQueueCard)
