@@ -12,6 +12,24 @@
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
 local HUB_VERSION = "v1.6.8"
 
+local function safeLoad(src, chunkName)
+    if type(src) ~= "string" then
+        return nil, "Source is not a string"
+    end
+    -- Strip UTF-8 BOM if present
+    src = src:gsub("^\239\187\191", "")
+    local genv = type(getgenv) == "function" and getgenv() or nil
+    local loader = loadstring
+        or (genv and genv.loadstring)
+        or _G.loadstring
+        or load
+        or (genv and genv.load)
+    if type(loader) ~= "function" then
+        return nil, "Executor does not expose loadstring/load"
+    end
+    return loader(src, chunkName)
+end
+
 local function fetchModule(relPathOrUrl)
     local url = relPathOrUrl
     if not tostring(url):match("^https?://") then
@@ -19,7 +37,7 @@ local function fetchModule(relPathOrUrl)
     end
     local sep = url:find("?", 1, true) and "&" or "?"
     local src = game:HttpGet(url .. sep .. "t=" .. tostring(os.time()))
-    local fn, compileErr = loadstring(src)
+    local fn, compileErr = safeLoad(src, "@" .. tostring(relPathOrUrl))
     if not fn then
         error("Compile error (" .. tostring(relPathOrUrl) .. "): " .. tostring(compileErr))
     end

@@ -1,4 +1,4 @@
-﻿--[[
+--[[
     QUANTUMBLOXHUB — My Anime Mine Module (v1.3.0)
     Fully isolated module for My Anime Mine (PlaceId: 79389059854988 / GameId: 10740316645).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
