@@ -68,10 +68,11 @@ function M.init(ctx)
     mam.ping = mam.ping or 0
     mam.players = mam.players or #Players:GetPlayers()
 
-    -- Auto Trade Index, Auto Trade Back Index & Auto Trade Item configuration
+    -- Auto Trade Index, Auto Trade Back Index, Auto Trade Item & Auto Claimed Rewards Index configuration
     mam.autoTradeIndex = false
     mam.autoTradeBackIndex = false
     mam.autoTradeItem = false
+    mam.autoClaimIndexRewards = false
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -80,6 +81,8 @@ function M.init(ctx)
     mam.selectedZoneKeys = mam.selectedZoneKeys or { ALL = true } -- Multi-select zone set
     mam.selectedZoneLabel = mam.selectedZoneLabel or "All Zones"
     mam.selectedRarities = mam.selectedRarities or {} -- Multi-select rarity set (empty = all rarities)
+    mam.tradeIndexAmountMode = mam.tradeIndexAmountMode or "1" -- "1" (safe default) | "custom" | "all"
+    mam.tradeIndexAmount = math.max(1, math.floor(tonumber(mam.tradeIndexAmount) or 1))
     mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
 
@@ -593,6 +596,9 @@ function M.init(ctx)
                 end
 
                 local unitRarityLow = string.lower(tostring(e.Rarity or "Common"))
+                if unitRarityLow == "mythic" then
+                    unitRarityLow = "mythical"
+                end
                 local matchesRarity = true
                 if type(mam.selectedRarities) == "table" and next(mam.selectedRarities) ~= nil then
                     matchesRarity = mam.selectedRarities[unitRarityLow] == true
@@ -613,13 +619,25 @@ function M.init(ctx)
                     local totalCount = tonumber(e.Count) or 0
                     local untradeable = tonumber(e.Untradeable) or 0
                     local tradeable = math.max(0, totalCount - untradeable)
-                    local minNeeded = mam.keepDuplicatesOnly and 2 or 1
+                    local sendMode = tostring(mam.tradeIndexAmountMode or "1")
+                    local minNeeded = (sendMode == "1" and mam.keepDuplicatesOnly) and 2 or 1
 
                     if canStack
                         and tradeable >= minNeeded
                         and not equippedSet[e.Key]
                         and not sentBucket[unitName]
                     then
+                        local maxPerTrade = (cfg and tonumber(cfg.TradeMaxCount)) or 999
+                        local sendQty = 1
+                        if sendMode == "all" then
+                            sendQty = math.max(1, math.min(tradeable, maxPerTrade))
+                        elseif sendMode == "custom" then
+                            local want = math.max(1, math.floor(tonumber(mam.tradeIndexAmount) or 1))
+                            sendQty = math.max(1, math.min(want, tradeable, maxPerTrade))
+                        else
+                            sendQty = 1
+                        end
+
                         local existing = byUnitName[unitName]
                         local isPlain = (e.Key == unitName)
                         if not existing
@@ -633,6 +651,7 @@ function M.init(ctx)
                                 rarity = tostring(e.Rarity or "Common"),
                                 rarityRank = RARITY_ORDER[tostring(e.Rarity or "Common")] or 1,
                                 tradeable = tradeable,
+                                count = sendQty,
                                 zone = tonumber(e.Zone) or 0,
                                 zoneKey = entryZoneKey,
                                 isPlain = isPlain,
@@ -2386,6 +2405,91 @@ function M.init(ctx)
         end)
     end
 
+    local autoClaimIndexRunToken = 0
+
+    local function stopAutoClaimIndexRewards(reason)
+        autoClaimIndexRunToken = autoClaimIndexRunToken + 1
+        mam.autoClaimIndexRewards = false
+        if reason then
+            setTradeStatus("Auto Claimed Rewards Index — " .. tostring(reason))
+        end
+    end
+
+    local function startAutoClaimIndexRewardsLoop()
+        autoClaimIndexRunToken = autoClaimIndexRunToken + 1
+        local token = autoClaimIndexRunToken
+
+        STATE.spawn(function()
+            local totalClaimed = 0
+            local claimPasses = 0
+
+            while STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token do
+                claimPasses = claimPasses + 1
+                local mirc = getModule("MineIndexRewardsConfig")
+                local mg = getMineData()
+
+                if type(mirc) ~= "table" or not mg or type(mirc.Keys) ~= "function" or type(mirc.State) ~= "function" then
+                    setTradeStatus("Auto Claimed Rewards Index — Waiting for Index Rewards module...")
+                    task.wait(2.0)
+                    if claimPasses >= 5 then
+                        stopAutoClaimIndexRewards("Index Rewards module unavailable")
+                        notifyFeatureAllComplete("autoClaimIndexRewards", "Auto Claimed Rewards Index", "Index Rewards module unavailable.")
+                        break
+                    end
+                else
+                    local claimEventName = (type(mirc.Events) == "table" and mirc.Events.Claim) or "MineIndexClaim"
+                    local okKeys, categories = pcall(mirc.Keys)
+                    local claimedThisPass = 0
+
+                    if okKeys and type(categories) == "table" then
+                        for _, catKey in ipairs(categories) do
+                            if not (STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token) then
+                                break
+                            end
+                            local okState, st = pcall(mirc.State, mg, catKey)
+                            if okState and type(st) == "table" and type(st.Track) == "table" then
+                                for _, tier in ipairs(st.Track) do
+                                    if type(tier) == "table" and tier.Reached == true and tier.Claimed ~= true then
+                                        local rewards = type(tier.Rewards) == "table" and tier.Rewards or {}
+                                        local claimedFlags = type(tier.ClaimedRewards) == "table" and tier.ClaimedRewards or {}
+                                        for rIdx = 1, #rewards do
+                                            if not (STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token) then
+                                                break
+                                            end
+                                            if claimedFlags[rIdx] ~= true then
+                                                local okSend = sendGameEvent(claimEventName, catKey, tier.Key, rIdx)
+                                                if okSend then
+                                                    claimedThisPass = claimedThisPass + 1
+                                                    totalClaimed = totalClaimed + 1
+                                                    setTradeStatus(string.format("Claimed Index Reward %s (Tier %s #%d)", tostring(catKey), tostring(tier.Key), rIdx))
+                                                end
+                                                task.wait(0.28)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+
+                    if claimedThisPass == 0 then
+                        local doneMsg = totalClaimed > 0
+                            and string.format("All Complete! Claimed %d unlocked Index Reward%s.", totalClaimed, totalClaimed == 1 and "" or "s")
+                            or "All Complete! No claimable Index Rewards available."
+                        setTradeStatus(doneMsg)
+                        STATE.notify("Auto Claimed Rewards Index", doneMsg, 4)
+                        stopAutoClaimIndexRewards("All claimable rewards collected")
+                        notifyFeatureAllComplete("autoClaimIndexRewards", "Auto Claimed Rewards Index", doneMsg)
+                        break
+                    else
+                        -- Brief settle before verifying if any newly unlocked rewards remain
+                        task.wait(1.0)
+                    end
+                end
+            end
+        end)
+    end
+
     local function applyRemoteControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
@@ -2433,16 +2537,28 @@ function M.init(ctx)
             end
         end
 
-        -- 4. Multi-Select Rarity Filters (empty = all rarities)
+        -- 4. Multi-Select Rarity Filters (empty = all rarities; normalize Mythic <-> Mythical)
         local nextRarities = {}
         if type(controls.rarityFilters) == "table" then
             for _, r in ipairs(controls.rarityFilters) do
                 if type(r) == "string" and r ~= "" then
-                    nextRarities[string.lower(r)] = true
+                    local low = string.lower(r:gsub("^%s+", ""):gsub("%s+$", ""))
+                    if low == "mythic" then
+                        low = "mythical"
+                    end
+                    nextRarities[low] = true
                 end
             end
         end
         mam.selectedRarities = nextRarities
+
+        -- 4b. Unit Send Quantity Per Unit ("1" safe default | "custom" | "all")
+        local amtMode = type(controls.tradeIndexAmountMode) == "string" and string.lower(controls.tradeIndexAmountMode) or "1"
+        if amtMode ~= "1" and amtMode ~= "custom" and amtMode ~= "all" then
+            amtMode = "1"
+        end
+        mam.tradeIndexAmountMode = amtMode
+        mam.tradeIndexAmount = math.max(1, math.floor(tonumber(controls.tradeIndexAmount) or 1))
 
         -- 5. Multi-Select Zones & Auto Trade Index
         local nextZoneSet = {}
@@ -2483,6 +2599,15 @@ function M.init(ctx)
             startAutoTradeBackLoop()
         elseif not nextTradeBack and mam.autoTradeBackIndex then
             stopAutoTradeBack("Disabled via Web Remote Control")
+        end
+
+        -- 7. Auto Claimed Rewards Index
+        local nextClaimIndex = controls.autoClaimIndexRewards == true
+        if nextClaimIndex and not mam.autoClaimIndexRewards then
+            mam.autoClaimIndexRewards = true
+            startAutoClaimIndexRewardsLoop()
+        elseif not nextClaimIndex and mam.autoClaimIndexRewards then
+            stopAutoClaimIndexRewards("Disabled via Web Remote Control")
         end
 
         -- 5. Multi-Select Auto Trade Items
@@ -2763,6 +2888,7 @@ function M.init(ctx)
         stopAutoTrade("Module cleanup")
         stopAutoTradeBack("Module cleanup")
         stopAutoTradeItem("Module cleanup")
+        stopAutoClaimIndexRewards("Module cleanup")
         stopAutoReadyLoop()
         currentSession = nil
         pendingRequest = nil
