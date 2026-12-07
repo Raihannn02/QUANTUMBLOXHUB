@@ -100,8 +100,10 @@ function M.init(ctx)
     local DEFAULT_REQUEST_TIMEOUT = 25
     local MAX_CONSECUTIVE_FAILS = 5
 
-    -- Isolated per-account Live Batch state (max 8 slots per trade batch; nil = Hide mode)
+    -- Isolated per-account Live Batch / Live Trade Back state (max 8 slots per trade batch; nil = Hide mode)
     mam.liveBatch = nil
+    mam.tradeBackQueue = {}
+    local isSendingTradeBackBatch = false
 
     local function setLiveBatch(mode, data)
         if type(data) ~= "table" then
@@ -128,8 +130,8 @@ function M.init(ctx)
             zoneQueue = type(data.zoneQueue) == "table" and data.zoneQueue or nil,
             zoneIndex = tonumber(data.zoneIndex) or nil,
             totalZones = tonumber(data.totalZones) or nil,
-            currentBatch = math.max(1, math.floor(tonumber(data.currentBatch) or 1)),
-            totalBatches = math.max(1, math.floor(tonumber(data.totalBatches) or 1)),
+            currentBatch = math.max(0, math.floor(tonumber(data.currentBatch) or 0)),
+            totalBatches = math.max(0, math.floor(tonumber(data.totalBatches) or 0)),
             maxSlots = DEFAULT_BATCH_SIZE,
             stage = tostring(data.stage or "Active"),
             items = itemsOut,
@@ -1081,14 +1083,16 @@ function M.init(ctx)
             sessionReachedSaving = true
         end
 
-        -- Save lightweight snapshot for passive receiver history logging
-        if not isSenderActive() then
+        -- Save live incoming offer snapshot for passive receiver logging & Live Trade Back
+        local isActivelySending = (mam.autoTradeIndex == true) or (mam.autoTradeItem == true) or isSendingTradeBackBatch
+        if not isActivelySending then
             local gotUnits = {}
             if type(session.Get) == "table" then
                 for k, cnt in pairs(session.Get) do
-                    if (tonumber(cnt) or 0) > 0 then
+                    local qty = math.floor(tonumber(cnt) or 0)
+                    if qty > 0 then
                         local name = tostring(k):match("^([^|]+)") or tostring(k)
-                        table.insert(gotUnits, { key = k, name = name, display = name, count = tonumber(cnt) or 1 })
+                        table.insert(gotUnits, { key = k, name = name, display = name, count = qty })
                     end
                 end
             end
@@ -1098,6 +1102,20 @@ function M.init(ctx)
                 partnerName = tostring(session.PartnerName or "Partner"),
                 gotUnits = gotUnits,
             }
+            if mam.autoTradeBackIndex and #gotUnits > 0 then
+                local matchesTarget = (not mam.targetUserId) or (tonumber(session.PartnerUserId) == tonumber(mam.targetUserId))
+                if matchesTarget then
+                    setLiveBatch("AUTO_TRADE_BACK_INDEX", {
+                        targetPlayer = tostring(session.PartnerName or mam.remoteTargetName or ""),
+                        currentZone = "Live Incoming Trade",
+                        currentBatch = 0,
+                        totalBatches = math.max(1, math.ceil(#gotUnits / DEFAULT_BATCH_SIZE)),
+                        stage = string.format("Receiving live trade (%d slot%s)", #gotUnits, #gotUnits == 1 and "" or "s"),
+                        items = gotUnits,
+                        remainingCount = #gotUnits,
+                    })
+                end
+            end
         end
     end)
 
@@ -1112,11 +1130,18 @@ function M.init(ctx)
             currentSession = nil
         end
 
-        -- If passive receiver mode completed a trade, record it in History
-        if not isSenderActive() and lastSessionSnapshot and lastSessionSnapshot.sessionId == sessionId then
+        local reasonLow = type(reason) == "string" and string.lower(reason) or ""
+        local closedOk = wasSaving
+            or reasonLow:find("complete", 1, true) ~= nil
+            or reasonLow:find("success", 1, true) ~= nil
+            or reasonLow:find("done", 1, true) ~= nil
+
+        -- If passive receiver or Live Trade Back completed an incoming live trade
+        local isActivelySending = (mam.autoTradeIndex == true) or (mam.autoTradeItem == true) or isSendingTradeBackBatch
+        if not isActivelySending and lastSessionSnapshot and lastSessionSnapshot.sessionId == sessionId then
             local snap = lastSessionSnapshot
             lastSessionSnapshot = nil
-            if wasSaving and #snap.gotUnits > 0 then
+            if closedOk and #snap.gotUnits > 0 then
                 local partnerPlr = findPlayerByUserId(snap.partnerUserId)
                 recordTradeHistory(
                     {
@@ -1131,7 +1156,36 @@ function M.init(ctx)
                     "Received"
                 )
                 if setTradeStatus then
-                    setTradeStatus(string.format("Received %d unit stacks from @%s.", #snap.gotUnits, snap.partnerName))
+                    setTradeStatus(string.format("Received %d live stack%s from @%s.", #snap.gotUnits, #snap.gotUnits == 1 and "" or "s", snap.partnerName))
+                end
+
+                -- Enqueue ONLY newly received live trade items for Live Trade Back (ignores all old history)
+                if mam.autoTradeBackIndex then
+                    local matchesTarget = (not mam.targetUserId) or (tonumber(snap.partnerUserId) == tonumber(mam.targetUserId))
+                    if matchesTarget then
+                        if not mam.targetUserId and partnerPlr then
+                            mam.targetUserId = partnerPlr.UserId
+                            mam.targetLabel = formatPlayerOption(partnerPlr)
+                        end
+                        for _, u in ipairs(snap.gotUnits) do
+                            local merged = false
+                            for _, existing in ipairs(mam.tradeBackQueue) do
+                                if existing.key == u.key then
+                                    existing.count = (tonumber(existing.count) or 1) + (tonumber(u.count) or 1)
+                                    merged = true
+                                    break
+                                end
+                            end
+                            if not merged then
+                                table.insert(mam.tradeBackQueue, {
+                                    key = u.key,
+                                    name = u.name,
+                                    display = u.display,
+                                    count = math.max(1, math.floor(tonumber(u.count) or 1)),
+                                })
+                            end
+                        end
+                    end
                 end
             end
         end
@@ -1429,7 +1483,8 @@ function M.init(ctx)
             editSeq = editSeq + 1
             lastSentEditId = editSeq
             lastBatchSentEditId = editSeq
-            sendGameEvent("MineTradeSetItem", unit.key, 1, activeSessionId, editSeq)
+            local sendQty = math.max(1, math.floor(tonumber(unit.count) or 1))
+            sendGameEvent("MineTradeSetItem", unit.key, sendQty, activeSessionId, editSeq)
             updateLiveBatchStage(activeMode, string.format("Staging %d/%d slots", idx, #batch))
             setTradeStatus(string.format("[%s] Adding unit %d/%d: %s", batchLabel, idx, #batch, unit.display))
             task.wait(0.2)
@@ -2175,139 +2230,117 @@ function M.init(ctx)
     local function stopAutoTradeBack(reason)
         autoTradeBackRunToken = autoTradeBackRunToken + 1
         mam.autoTradeBackIndex = false
+        isSendingTradeBackBatch = false
+        table.clear(mam.tradeBackQueue)
         clearLiveBatch("AUTO_TRADE_BACK_INDEX")
         if reason then
-            setTradeStatus("Trade Back stopped — " .. tostring(reason))
+            setTradeStatus("Live Trade Back stopped — " .. tostring(reason))
         end
-    end
-
-    local function collectTradeBackUnits(targetUserId, zoneKeyFilter)
-        local mg = getMineData()
-        local inv = getModule("MineInventory")
-        if not mg or not inv or type(inv.Collect) ~= "function" or not targetUserId then
-            return {}
-        end
-        local receivedFromTarget = {}
-        local recent = mg.RecentTrades
-        if type(recent) == "table" then
-            for _, rec in ipairs(recent) do
-                if type(rec) == "table" and tonumber(rec.PartnerUserId) == tonumber(targetUserId) then
-                    local recList = rec.ReceivedItems or rec.PartnerItems or rec.Received
-                    if type(recList) == "table" then
-                        for _, it in ipairs(recList) do
-                            local nm = type(it) == "table" and tostring(it.Name or it.Key or it.Display or "") or tostring(it)
-                            if nm ~= "" then
-                                receivedFromTarget[string.lower(nm)] = true
-                            end
-                        end
-                    end
-                end
-            end
-        end
-        local allEligible = collectTradeableUnits(nil, zoneKeyFilter or mam.selectedZoneKeys)
-        local out = {}
-        for _, u in ipairs(allEligible) do
-            local nLow = string.lower(tostring(u.name or ""))
-            local kLow = string.lower(tostring(u.key or ""))
-            if next(receivedFromTarget) == nil or receivedFromTarget[nLow] or receivedFromTarget[kLow] then
-                table.insert(out, u)
-            end
-        end
-        return out
     end
 
     local function startAutoTradeBackLoop()
         autoTradeBackRunToken = autoTradeBackRunToken + 1
         local token = autoTradeBackRunToken
+        -- Strictly clear any previous queue: ONLY monitor live trades received after toggle ON
+        table.clear(mam.tradeBackQueue)
+        isSendingTradeBackBatch = false
+
         STATE.spawn(function()
             local completedBatches = 0
-            local totalReturnedUnits = 0
+            local totalReturnedStacks = 0
             local consecutiveFails = 0
+
             while STATE.alive() and mam.autoTradeBackIndex and autoTradeBackRunToken == token do
                 local ready, readyErr = isTradingReady()
                 if not ready then
-                    updateLiveBatchStage("AUTO_TRADE_BACK_INDEX", "Paused — " .. tostring(readyErr))
-                    setTradeStatus("Trade Back paused — " .. tostring(readyErr))
+                    setLiveBatch("AUTO_TRADE_BACK_INDEX", {
+                        targetPlayer = mam.remoteTargetName or "",
+                        currentZone = "Live Trade Back",
+                        currentBatch = completedBatches,
+                        totalBatches = completedBatches,
+                        stage = "Paused — " .. tostring(readyErr),
+                        items = {},
+                        remainingCount = #mam.tradeBackQueue,
+                    })
+                    setTradeStatus("Live Trade Back paused — " .. tostring(readyErr))
                     task.wait(2.0)
-                elseif not mam.targetUserId then
-                    clearLiveBatch("AUTO_TRADE_BACK_INDEX")
-                    setTradeStatus("Trade Back waiting — Select Target Player.")
-                    task.wait(1.5)
-                else
-                    local targetPlayer = findPlayerByUserId(mam.targetUserId)
-                    if not targetPlayer then
-                        clearLiveBatch("AUTO_TRADE_BACK_INDEX")
-                        stopAutoTradeBack("Target left server")
+                elseif #mam.tradeBackQueue == 0 then
+                    -- If we already finished returning all live-received items and no incoming trade is open -> All Complete!
+                    if completedBatches > 0 and not currentSession then
+                        local doneMsg = string.format(
+                            "All Complete! Returned %d live-received stack%s across %d batch%s.",
+                            totalReturnedStacks,
+                            totalReturnedStacks == 1 and "" or "s",
+                            completedBatches,
+                            completedBatches == 1 and "" or "es"
+                        )
+                        setTradeStatus(doneMsg)
+                        STATE.notify("Live Trade Back", doneMsg, 4)
+                        stopAutoTradeBack("All live items returned")
+                        notifyFeatureAllComplete("autoTradeBackIndex", "Live Trade Back", doneMsg)
                         break
                     end
 
-                    -- Strict Ascending Zone Order for Auto Trade Back Index
-                    local orderedZones = getOrderedActiveZones()
-                    local zoneLabelsQueue = {}
-                    for _, z in ipairs(orderedZones) do
-                        table.insert(zoneLabelsQueue, z.label)
+                    -- Otherwise stay in Live Listening mode (no old history read)
+                    if not currentSession then
+                        local targetHint = mam.targetUserId and (findPlayerByUserId(mam.targetUserId) and findPlayerByUserId(mam.targetUserId).Name or mam.remoteTargetName) or mam.remoteTargetName or ""
+                        setLiveBatch("AUTO_TRADE_BACK_INDEX", {
+                            targetPlayer = targetHint,
+                            currentZone = "Live Incoming Trade",
+                            currentBatch = 0,
+                            totalBatches = 0,
+                            stage = targetHint ~= ""
+                                and ("Listening for live trade from @" .. targetHint)
+                                or "Listening for live incoming trade...",
+                            items = {},
+                            remainingCount = 0,
+                        })
+                        setTradeStatus("Live Trade Back active — Waiting for live incoming trade...")
                     end
-
-                    local activeZone = nil
-                    local activeZoneIdx = 1
-                    local eligible = {}
-                    for zIdx, zInfo in ipairs(orderedZones) do
-                        local zEligible = collectTradeBackUnits(targetPlayer.UserId, zInfo.key)
-                        if #zEligible > 0 then
-                            activeZone = zInfo
-                            activeZoneIdx = zIdx
-                            eligible = zEligible
-                            break
-                        end
-                    end
-
-                    if not activeZone or #eligible == 0 then
-                        if completedBatches > 0 then
-                            local doneMsg = string.format(
-                                "All Complete! Returned %d index units across %d batch%s.",
-                                totalReturnedUnits, completedBatches, completedBatches == 1 and "" or "es"
-                            )
-                            setTradeStatus(doneMsg)
-                            STATE.notify("Auto Trade Back Index", doneMsg, 4)
-                            stopAutoTradeBack("All trade-back zones completed")
-                            notifyFeatureAllComplete("autoTradeBackIndex", "Auto Trade Back Index", doneMsg)
-                            break
-                        else
-                            clearLiveBatch("AUTO_TRADE_BACK_INDEX")
-                            setTradeStatus("Trade Back idle — Waiting for received index units...")
-                            task.wait(3.0)
-                        end
+                    task.wait(1.0)
+                else
+                    local targetPlayer = mam.targetUserId and findPlayerByUserId(mam.targetUserId) or nil
+                    if not targetPlayer then
+                        setLiveBatch("AUTO_TRADE_BACK_INDEX", {
+                            targetPlayer = mam.remoteTargetName or "",
+                            currentZone = "Live Trade Back",
+                            currentBatch = completedBatches,
+                            totalBatches = completedBatches + 1,
+                            stage = "Waiting for Target Player in server",
+                            items = mam.tradeBackQueue,
+                            remainingCount = #mam.tradeBackQueue,
+                        })
+                        setTradeStatus("Live Trade Back waiting — Target Player not in server.")
+                        task.wait(2.0)
                     else
                         local maxStacks = math.min(DEFAULT_BATCH_SIZE, math.max(1, getTradeMaxStacks()))
-                        local remainingBatchesInZone = math.ceil(#eligible / maxStacks)
+                        local remainingBatches = math.max(1, math.ceil(#mam.tradeBackQueue / maxStacks))
                         local currentBatchNum = completedBatches + 1
-                        local totalPlannedBatches = completedBatches + remainingBatchesInZone
+                        local totalPlannedBatches = completedBatches + remainingBatches
 
                         local batch = {}
-                        for i = 1, math.min(maxStacks, #eligible) do
-                            table.insert(batch, eligible[i])
+                        for i = 1, math.min(maxStacks, #mam.tradeBackQueue) do
+                            table.insert(batch, mam.tradeBackQueue[i])
                         end
 
                         setLiveBatch("AUTO_TRADE_BACK_INDEX", {
                             targetPlayer = targetPlayer.Name,
-                            currentZone = activeZone.label,
-                            zoneQueue = zoneLabelsQueue,
-                            zoneIndex = activeZoneIdx,
-                            totalZones = #orderedZones,
+                            currentZone = "Live Trade Back",
                             currentBatch = currentBatchNum,
                             totalBatches = totalPlannedBatches,
-                            stage = "Starting return batch",
+                            stage = "Returning received items",
                             items = batch,
-                            remainingCount = #eligible,
+                            remainingCount = #mam.tradeBackQueue,
                         })
 
                         local isBackValid = function()
                             return STATE.alive() and mam.autoTradeBackIndex and autoTradeBackRunToken == token and targetPlayer.Parent ~= nil
                         end
 
+                        isSendingTradeBackBatch = true
                         local outcome = executeOneTradeBatch(
                             targetPlayer,
-                            "Trade Back • " .. activeZone.label,
+                            "Live Trade Back",
                             batch,
                             currentBatchNum,
                             totalPlannedBatches,
@@ -2315,11 +2348,19 @@ function M.init(ctx)
                             isBackValid,
                             "AUTO_TRADE_BACK_INDEX"
                         )
+                        isSendingTradeBackBatch = false
+
                         if outcome == "success" then
                             consecutiveFails = 0
                             completedBatches = completedBatches + 1
-                            totalReturnedUnits = totalReturnedUnits + #batch
-                            updateLiveBatchStage("AUTO_TRADE_BACK_INDEX", "Settling before next return batch")
+                            totalReturnedStacks = totalReturnedStacks + #batch
+                            -- Remove returned batch entries from front of live queue
+                            for _ = 1, #batch do
+                                if #mam.tradeBackQueue > 0 then
+                                    table.remove(mam.tradeBackQueue, 1)
+                                end
+                            end
+                            updateLiveBatchStage("AUTO_TRADE_BACK_INDEX", #mam.tradeBackQueue > 0 and "Settling before next return batch" or "Finalizing return...")
                             waitForSettleBetweenBatches(targetPlayer, function()
                                 return mam.autoTradeBackIndex and autoTradeBackRunToken == token
                             end, 10)
@@ -2339,6 +2380,7 @@ function M.init(ctx)
                     end
                 end
             end
+            isSendingTradeBackBatch = false
             clearLiveBatch("AUTO_TRADE_BACK_INDEX")
         end)
     end
