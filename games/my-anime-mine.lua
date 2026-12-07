@@ -2190,19 +2190,40 @@ function M.init(ctx)
         pcall(function()
             local mg = getMineData()
             local cfg = getModule("MineConfig")
+            local cashStr = "$0"
+            local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+            local cashVal = ls and (ls:FindFirstChild("Cash") or ls:FindFirstChild("Money"))
+            if cashVal and cashVal.Value ~= nil then
+                if type(cashVal.Value) == "number" then
+                    cashStr = "$" .. formatNumber(cashVal.Value)
+                else
+                    local s = tostring(cashVal.Value)
+                    cashStr = (s ~= "" and s) or "$0"
+                end
+            elseif mg and tonumber(mg.Cash or mg.Money) then
+                cashStr = "$" .. formatNumber(tonumber(mg.Cash or mg.Money))
+            end
+
             local gems = (mg and cfg and type(cfg.GetGemCount) == "function" and select(2, pcall(cfg.GetGemCount, mg)))
                 or (mg and tonumber(mg.Gems))
                 or 0
-            local cash = (mg and tonumber(mg.Cash or mg.Money)) or 0
-            if cash == 0 then
-                local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
-                local cashVal = ls and (ls:FindFirstChild("Cash") or ls:FindFirstChild("Money"))
-                if cashVal and tonumber(cashVal.Value) then
-                    cash = tonumber(cashVal.Value)
-                end
-            end
             local dice = (mg and tonumber(mg.EnchantDice)) or 0
             local scrolls = (mg and tonumber(mg.SummonScrolls)) or 0
+
+            -- Supplement Gems / Dice / Scrolls from live tradeable items scanner
+            local tradeableItems = collectTradeableItems()
+            for _, item in ipairs(tradeableItems) do
+                local disp = string.lower(tostring(item.display or ""))
+                local st = tonumber(item.stock) or 0
+                if disp == "gems" and st > gems then
+                    gems = st
+                elseif disp:find("enchanted dice", 1, true) and st > dice then
+                    dice = st
+                elseif disp:find("summon scroll", 1, true) and st > scrolls then
+                    scrolls = st
+                end
+            end
+
             local currentZone = (mg and tonumber(mg.CurrentZone)) or 1
             local foundCount = getIndexStats()
             local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
@@ -2217,7 +2238,7 @@ function M.init(ctx)
 
             if hudView then
                 hudView.setStats({
-                    string.format("Cash: %s   •   Gems: %s   •   Units Owned: %d", formatNumber(cash), formatNumber(gems), totalOwnedAll),
+                    string.format("Cash: %s   •   Gems: %s   •   Units Owned: %d", cashStr, formatNumber(gems), totalOwnedAll),
                     string.format("Enchanted Dice: %s   •   Summon Scrolls: %s", formatNumber(dice), formatNumber(scrolls)),
                     string.format("Active Zone: Zone %d (%d Found)   •   Target: %s", currentZone, foundCount, targetStr),
                     flagsStr,
