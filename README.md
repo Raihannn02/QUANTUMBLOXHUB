@@ -54,7 +54,7 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 | Game | Version | PlaceId | GameId | Architecture |
 | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.3.0` | `79389059854988` | `10740316645` | Web-Controlled Collapsible `AUTO TRADE`, Unit Send Qty, Auto Claim Index Rewards, Live Batch & Live Trade Back (Adonis-safe) |
+| **My Anime Mine** | `v2.3.1` | `79389059854988` | `10740316645` | Web-Controlled Collapsible `AUTO TRADE`, Unit Send Qty, Auto Claim Index Rewards, Live Batch & Live Trade Back (Adonis-safe) |
 | **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Isolated Auto Play, Best Spot Placement, Auto Upgrade, Auto Skip & Telemetry |
 | **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation & Telemetry |
 
