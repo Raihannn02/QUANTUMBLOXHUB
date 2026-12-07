@@ -103,9 +103,17 @@ local function clearSavedKey()
     end
 end
 
+local function normalizeKey(s)
+    local clean = trim(s)
+    if clean:sub(1, 4):lower() == "qbh-" then
+        clean = clean:upper()
+    end
+    return clean
+end
+
 function License.readProvidedKey()
     local genv = type(getgenv) == "function" and getgenv() or _G
-    local candidates = {
+    local globalCandidates = {
         _G.qbh_key,
         genv.qbh_key,
         _G.QBH_KEY,
@@ -114,15 +122,18 @@ function License.readProvidedKey()
         type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG.ApiKey or nil,
         type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG.LicenseKey or nil,
         type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG.ApiKey or nil,
-        readSavedKey(),
     }
-    for _, c in ipairs(candidates) do
-        local clean = trim(c)
+    for _, c in ipairs(globalCandidates) do
+        local clean = normalizeKey(c)
         if not isPlaceholderKey(clean) then
-            return clean
+            return clean, "global"
         end
     end
-    return ""
+    local saved = normalizeKey(readSavedKey())
+    if not isPlaceholderKey(saved) then
+        return saved, "saved"
+    end
+    return "", "none"
 end
 
 function License.applyVerifiedKey(validKey, gameId)
@@ -140,7 +151,7 @@ function License.applyVerifiedKey(validKey, gameId)
 end
 
 function License.verify(rawKey)
-    local key = trim(rawKey)
+    local key = normalizeKey(rawKey)
     if isPlaceholderKey(key) then
         return false, "MISSING_KEY", "No license key provided. Enter your license key below to continue."
     end
@@ -760,7 +771,7 @@ end
 -- 3. Mandatory Verification Entrypoint
 -- ============================================================================
 function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
-    local initialKey = License.readProvidedKey()
+    local initialKey, keySource = License.readProvidedKey()
     if initialKey ~= "" then
         local ok, reason, metaOrMsg = License.verify(initialKey)
         if ok then
@@ -768,10 +779,11 @@ function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
             onSuccess(initialKey, metaOrMsg)
             return
         end
-        if reason == "REVOKED" or reason == "INVALID_KEY" then
+        if keySource == "saved" and (reason == "REVOKED" or reason == "INVALID_KEY") then
             clearSavedKey()
         end
-        License.showGateUI(STATE, UI, WindUI, gameEntry, tostring(metaOrMsg), "", onSuccess)
+        local prefill = (keySource == "global") and initialKey or ""
+        License.showGateUI(STATE, UI, WindUI, gameEntry, tostring(metaOrMsg), prefill, onSuccess)
         return
     end
 
