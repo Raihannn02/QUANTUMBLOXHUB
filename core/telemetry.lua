@@ -185,6 +185,7 @@ local function createTelemetry(STATE, defaultGameId)
             progress = tostring(metrics.progress or "Active"),
             activity = tostring(metrics.activity or "Connected"),
             uptimeSeconds = math.floor(os.clock() - startClock),
+            appliedRemoteRevision = tonumber(telemetry.remoteRevision) or 0,
         }
 
         if type(eventItem) == "table" then
@@ -234,6 +235,15 @@ local function createTelemetry(STATE, defaultGameId)
                                 pcall(listener, rc.controls or {}, rc)
                             end)
                         end
+                        -- Send one lightweight ack heartbeat ~3s later so dashboard shows APPLIED promptly
+                        task.delay(3, function()
+                            if STATE.alive() and telemetry.remoteRevision == rev then
+                                local liveCfg = readConfig()
+                                if liveCfg then
+                                    sendPayload(liveCfg, collectMetrics(), nil)
+                                end
+                            end
+                        end)
                     end
                 end
             end
