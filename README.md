@@ -38,14 +38,15 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 ### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
 - **Home Hub Landing:** Default overview with role badge (`OWNER / DEV` vs `USER`), license status, live account totals, and supported games showcase.
-- **Per-Map Navigation (`Active Accounts`):** Clean 3-tab structure per map: **`TRACKER`**, **`REMOTE CONTROL`**, and **`HISTORY`**.
-- **Unified `AUTO TRADE` Panel (My Anime Mine):**
-  - **Target Player** auto-populated dropdown from live `serverPlayers` (with manual fallback).
-  - **Auto Accept Trade**, **Auto Ready & Confirm**, **Auto Trade Index**, **Auto Trade Back Index**, and **Anti-AFK Protection**.
-  - **Filter Rarity Units (Multi-Select)** (`Common` → `Secret`).
-  - **Auto Trade Index Zones (Multi-Select)** with all 16 official named zones (`Zone 1 — The Underground` through `Zone 16 — Glasslake`).
-  - **`AUTO TRADE ITEM`** integrated inside `AUTO TRADE` with **real-time owned inventory stocks**, stock clamping, `MAX` shortcut, and official item PNG icons from the Centralized Asset Registry.
-- **Card Line `HISTORY`:** Unified trade & activity cards with official item/unit icons and global/per-card **`SHOW ALL` / `OFF ALL`** toggles.
+- **Per-Map Navigation (`Active Accounts`):** Clean 4-tab structure per map: **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`**, and **`CHANGELOGS`**.
+- **Collapsible `AUTO TRADE` Panel (My Anime Mine):**
+  - Compact accordion/dropdown sections with live active summary pills and **`Expand All` / `Collapse All`**:
+    - **Target Player & Trade Modes:** Auto-populated `Target Player` dropdown from live `serverPlayers` (with manual fallback), `Auto Accept Trade`, `Auto Ready & Confirm`, `Auto Trade Index`, `Auto Trade Back Index`, and `Anti-AFK Protection`.
+    - **Filter Rarity Units:** Multi-select rarity filter (`Common` → `Secret`).
+    - **Auto Trade Index Zones:** Multi-select across all 16 official named zones (`Zone 1 — The Underground` through `Zone 16 — Glasslake`).
+    - **`AUTO TRADE ITEM`:** Real-time owned inventory stocks, live search filter, stock clamping, `MAX` shortcut, and official item/potion/elixir/charm icons.
+- **Complete Official Item & Unit Icon Registry:** 835 official *My Anime Mine* item and unit assets resolved automatically via centralized registry + edge-cached Roblox thumbnails (`/api/roblox/asset-icon`) with automatic mutation/tier normalization and thematic SVG fallbacks.
+- **Card Line `HISTORY` & Synchronized `CHANGELOGS`:** Chronological trade & activity cards with `SHOW ALL` / `OFF ALL`, plus per-map **`CHANGELOGS`** whose latest release version (`v2.0.0`, etc.) syncs automatically to the Roblox in-game HUD topbar.
 
 ---
 

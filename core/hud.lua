@@ -1054,6 +1054,8 @@ function HUD.create(STATE, UI, opts)
     local tilesDirty = false
     local pendingStatsText = nil
     local appliedStatsText = nil
+    local pendingVersion = nil
+    local appliedVersion = versionStr
 
     -- Real-time FPS, Ping, Runtime, Player Count & Pure-Executor Flush Loop
     local frames = 0
@@ -1066,6 +1068,11 @@ function HUD.create(STATE, UI, opts)
         end
         frames = frames + 1
         local now = os.clock()
+
+        if pendingVersion ~= nil and pendingVersion ~= appliedVersion then
+            appliedVersion = pendingVersion
+            topGameLbl.Text = gameName .. "  |  " .. appliedVersion
+        end
 
         if tilesDirty and type(pendingTiles) == "table" then
             tilesDirty = false
@@ -1174,6 +1181,19 @@ function HUD.create(STATE, UI, opts)
 
     -- Kept as clean no-op for module compatibility (HUD shows clean CONNECTED badge)
     function api.setWebStatus()
+    end
+
+    -- Auto-sync latest release version from Website Changelogs (Pure-Executor safe)
+    function api.setVersion(ver)
+        if type(ver) == "string" and ver ~= "" then
+            local clean = ver:gsub("^%s+", ""):gsub("%s+$", "")
+            if clean ~= "" then
+                if not clean:match("^[vV]") then
+                    clean = "v" .. clean
+                end
+                pendingVersion = clean
+            end
+        end
     end
 
     function api.setMinimized(flag)

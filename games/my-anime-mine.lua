@@ -2484,7 +2484,15 @@ function M.init(ctx)
         table.clear(cachedModules)
     end)
 
-    -- Register isolated telemetry provider for My Anime Mine
+    -- Register isolated telemetry provider & automatic Changelogs version sync for My Anime Mine
+    if Telemetry and type(Telemetry.onVersionSync) == "function" then
+        Telemetry.onVersionSync(function(ver)
+            if hudView and type(hudView.setVersion) == "function" then
+                hudView.setVersion(ver)
+            end
+        end)
+    end
+
     if Telemetry and type(Telemetry.registerProvider) == "function" then
         Telemetry.registerProvider("my-anime-mine", function()
             local mg = getMineData()

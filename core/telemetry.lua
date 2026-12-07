@@ -39,9 +39,11 @@ local function createTelemetry(STATE, defaultGameId)
         pushCount = 0,
         remoteRevision = 0,
         remoteConfig = nil,
+        latestVersion = nil,
     }
 
     local remoteListeners = {}
+    local versionListeners = {}
 
     local startClock = os.clock()
     local currentFps = 60
@@ -251,30 +253,43 @@ local function createTelemetry(STATE, defaultGameId)
             telemetry.lastError = nil
             telemetry.pushCount = telemetry.pushCount + 1
 
-            -- Parse piggybacked Remote Control Config (zero extra polling requests!)
+            -- Parse piggybacked Remote Control Config & latest Changelogs version (zero extra polling requests!)
             local rawBody = (type(res) == "table") and (res.Body or res.body) or nil
             if type(rawBody) == "string" and #rawBody > 2 then
                 local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
-                if okDec and type(parsed) == "table" and type(parsed.remoteConfig) == "table" then
-                    local rc = parsed.remoteConfig
-                    local rev = tonumber(rc.revision) or 0
-                    if rev > 0 and rev ~= telemetry.remoteRevision then
-                        telemetry.remoteRevision = rev
-                        telemetry.remoteConfig = rc
-                        for _, listener in ipairs(remoteListeners) do
-                            task.spawn(function()
-                                pcall(listener, rc.controls or {}, rc)
+                if okDec and type(parsed) == "table" then
+                    if type(parsed.latestVersion) == "string" and parsed.latestVersion ~= "" then
+                        local ver = parsed.latestVersion
+                        if ver ~= telemetry.latestVersion then
+                            telemetry.latestVersion = ver
+                            for _, vListener in ipairs(versionListeners) do
+                                task.spawn(function()
+                                    pcall(vListener, ver)
+                                end)
+                            end
+                        end
+                    end
+                    if type(parsed.remoteConfig) == "table" then
+                        local rc = parsed.remoteConfig
+                        local rev = tonumber(rc.revision) or 0
+                        if rev > 0 and rev ~= telemetry.remoteRevision then
+                            telemetry.remoteRevision = rev
+                            telemetry.remoteConfig = rc
+                            for _, listener in ipairs(remoteListeners) do
+                                task.spawn(function()
+                                    pcall(listener, rc.controls or {}, rc)
+                                end)
+                            end
+                            -- Send one lightweight ack heartbeat ~3s later so dashboard shows APPLIED promptly
+                            task.delay(3, function()
+                                if STATE.alive() and telemetry.remoteRevision == rev then
+                                    local liveCfg = readConfig()
+                                    if liveCfg then
+                                        sendPayload(liveCfg, collectMetrics(), nil)
+                                    end
+                                end
                             end)
                         end
-                        -- Send one lightweight ack heartbeat ~3s later so dashboard shows APPLIED promptly
-                        task.delay(3, function()
-                            if STATE.alive() and telemetry.remoteRevision == rev then
-                                local liveCfg = readConfig()
-                                if liveCfg then
-                                    sendPayload(liveCfg, collectMetrics(), nil)
-                                end
-                            end
-                        end)
                     end
                 end
             end
@@ -316,6 +331,17 @@ local function createTelemetry(STATE, defaultGameId)
             if type(telemetry.remoteConfig) == "table" then
                 task.spawn(function()
                     pcall(fn, telemetry.remoteConfig.controls or {}, telemetry.remoteConfig)
+                end)
+            end
+        end
+    end
+
+    function telemetry.onVersionSync(fn)
+        if type(fn) == "function" then
+            table.insert(versionListeners, fn)
+            if type(telemetry.latestVersion) == "string" and telemetry.latestVersion ~= "" then
+                task.spawn(function()
+                    pcall(fn, telemetry.latestVersion)
                 end)
             end
         end
