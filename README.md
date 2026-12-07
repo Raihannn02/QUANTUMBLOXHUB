@@ -54,7 +54,7 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 | Game | Version | PlaceId | GameId | Architecture |
 | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.0.0` | `79389059854988` | `10740316645` | Web-Controlled Unified `AUTO TRADE` + Wide Minimalist HUD (zero `__namecall` hook, Adonis-safe) |
+| **My Anime Mine** | `v2.1.0` | `79389059854988` | `10740316645` | Web-Controlled Collapsible `AUTO TRADE`, 8-Slot Live Batch, Ascending Zones & Wide Minimalist HUD (Adonis-safe) |
 | **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Isolated Auto Play, Best Spot Placement, Auto Upgrade, Auto Skip & Telemetry |
 | **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation & Telemetry |
 

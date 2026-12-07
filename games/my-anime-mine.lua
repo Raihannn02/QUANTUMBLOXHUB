@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.0.0"
+    local HUB_VERSION = ctx.version or "v2.1.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}

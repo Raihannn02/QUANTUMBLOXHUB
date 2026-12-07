@@ -15,7 +15,7 @@ QUANTUMBLOXHUB/
 ├── games/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0)
-│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.0.0 — Web-Controlled AUTO TRADE + Workspace HUD)
+│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.1.0 — Web-Controlled AUTO TRADE + 8-Slot Live Batch)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, isolation, security & verification rules
