@@ -117,11 +117,17 @@ local function launchVerifiedGame()
         return
     end
 
-    -- Shared Telemetry Sender (adaptive 30s/60s, dedup, backoff)
+    -- Shared Telemetry Sender (adaptive heartbeat + piggybacked Remote Config sync)
     local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
     if okTel and type(createTelemetry) == "function" then
         STATE.telemetry = createTelemetry(STATE, entry.id)
         STATE.telemetry.start()
+    end
+
+    -- Minimalist 4-Metric In-Game HUD
+    local okHud, HUD = pcall(fetchModule, "core/hud.lua")
+    if not okHud then
+        HUD = nil
     end
 
     -- Muat & Inisialisasi Modul Map Terisolasi
@@ -141,6 +147,7 @@ local function launchVerifiedGame()
             UI = UI,
             WindUI = WindUI,
             Telemetry = STATE.telemetry,
+            HUD = HUD,
             version = entry.version or HUB_VERSION,
             gameEntry = entry,
             debug = true,

@@ -17,9 +17,9 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 30
-local DEFAULT_IDLE_INTERVAL = 60
-local MIN_INTERVAL = 20
+local DEFAULT_ACTIVE_INTERVAL = 15
+local DEFAULT_IDLE_INTERVAL = 35
+local MIN_INTERVAL = 8
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
@@ -37,7 +37,11 @@ local function createTelemetry(STATE, defaultGameId)
         lastPushAt = 0,
         lastError = nil,
         pushCount = 0,
+        remoteRevision = 0,
+        remoteConfig = nil,
     }
+
+    local remoteListeners = {}
 
     local startClock = os.clock()
     local currentFps = 60
@@ -214,6 +218,25 @@ local function createTelemetry(STATE, defaultGameId)
             telemetry.lastPushAt = os.clock()
             telemetry.lastError = nil
             telemetry.pushCount = telemetry.pushCount + 1
+
+            -- Parse piggybacked Remote Control Config (zero extra polling requests!)
+            local rawBody = (type(res) == "table") and (res.Body or res.body) or nil
+            if type(rawBody) == "string" and #rawBody > 2 then
+                local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
+                if okDec and type(parsed) == "table" and type(parsed.remoteConfig) == "table" then
+                    local rc = parsed.remoteConfig
+                    local rev = tonumber(rc.revision) or 0
+                    if rev > 0 and rev ~= telemetry.remoteRevision then
+                        telemetry.remoteRevision = rev
+                        telemetry.remoteConfig = rc
+                        for _, listener in ipairs(remoteListeners) do
+                            task.spawn(function()
+                                pcall(listener, rc.controls or {}, rc)
+                            end)
+                        end
+                    end
+                end
+            end
             return true
         end
 
@@ -236,6 +259,29 @@ local function createTelemetry(STATE, defaultGameId)
         if type(providerFn) == "function" then
             telemetry.provider = providerFn
         end
+    end
+
+    function telemetry.onRemoteConfig(fn)
+        if type(fn) == "function" then
+            table.insert(remoteListeners, fn)
+            if type(telemetry.remoteConfig) == "table" then
+                task.spawn(function()
+                    pcall(fn, telemetry.remoteConfig.controls or {}, telemetry.remoteConfig)
+                end)
+            end
+        end
+    end
+
+    function telemetry.getRemoteConfig()
+        return telemetry.remoteConfig
+    end
+
+    function telemetry.getFps()
+        return currentFps
+    end
+
+    function telemetry.getPing()
+        return readPingMs()
     end
 
     function telemetry.pushEvent(level, message, trade)

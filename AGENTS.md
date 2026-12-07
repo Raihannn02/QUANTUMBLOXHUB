@@ -8,13 +8,14 @@ QUANTUMBLOXHUB/
 ├── core/
 │   ├── lifecycle.lua               # Reload-safe STATE, event cleanup, __namecall hook, anti-duplicate
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, topbar logo, common Settings tab
+│   ├── hud.lua                     # Minimalist 4-Metric In-Game Telemetry HUD (Username, FPS, Ping, Stats)
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
 │   ├── license.lua                 # Mandatory license verification & in-game Get/Input License Gate UI
-│   └── telemetry.lua               # Shared adaptive telemetry sender (QBH_CONFIG, dedup, backoff, zero secrets)
+│   └── telemetry.lua               # Shared adaptive telemetry sender + piggybacked Web Remote Config sync
 ├── games/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0)
-│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v1.4.0)
+│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.0.0 — Web-Controlled + Minimal HUD)
 ├── assets/
 │   └── logo.png
 ├── AGENTS.md                       # Architecture, isolation & verification rules

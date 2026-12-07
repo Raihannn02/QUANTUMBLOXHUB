@@ -145,8 +145,8 @@ function License.applyVerifiedKey(validKey, gameId)
     existing.ApiKey = validKey
     existing.Endpoint = existing.Endpoint or TELEMETRY_ENDPOINT
     existing.GameId = gameId or existing.GameId
-    existing.HeartbeatInterval = math.max(20, tonumber(existing.HeartbeatInterval) or 30)
-    existing.IdleInterval = math.max(existing.HeartbeatInterval, tonumber(existing.IdleInterval) or 60)
+    existing.HeartbeatInterval = math.max(8, tonumber(existing.HeartbeatInterval) or 15)
+    existing.IdleInterval = math.max(existing.HeartbeatInterval, tonumber(existing.IdleInterval) or 35)
     genv.QBH_CONFIG = existing
 end
 
@@ -161,7 +161,11 @@ function License.verify(rawKey)
         return false, "NO_HTTP", "Your executor does not support HTTP requests required for license verification."
     end
 
-    local okEncode, body = pcall(HttpService.JSONEncode, HttpService, { key = key })
+    local lpName = Players.LocalPlayer and Players.LocalPlayer.Name or nil
+    local okEncode, body = pcall(HttpService.JSONEncode, HttpService, {
+        key = key,
+        username = lpName,
+    })
     if not okEncode then
         return false, "ENCODE_ERROR", "Failed to encode verification request."
     end
