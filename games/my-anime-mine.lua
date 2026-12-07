@@ -1073,6 +1073,7 @@ function M.init(ctx)
             editSeq = tonumber(session.LastEditId) or 0
             sessionReachedSaving = false
             pendingRequest = nil
+            lastSessionSnapshot = nil
         else
             editSeq = math.max(editSeq, tonumber(session.LastEditId) or 0)
         end
