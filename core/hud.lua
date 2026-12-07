@@ -1,22 +1,18 @@
 --[[
-    QUANTUMBLOXHUB — Wide Workspace HUD & Top-Center Runtime Pill (v4.0.0)
-    Modern, spacious, responsive Midnight Navy + Sky Cyan overlay using assets/logo.png.
+    QUANTUMBLOXHUB — Clean Workspace HUD & Top-Center Runtime Pill (v4.1.0)
+    Modern, clean, responsive Midnight Navy + Sky Cyan overlay using assets/logo.png.
 
     Features:
-      - Wide Proportional Default Workspace (base 860x520, auto-scaled via UIScale
-        to fit both Fullscreen and Windowed / Non-Fullscreen Roblox viewports cleanly).
-      - Left Sidebar (196px): assets/logo.png brand header, clean view switcher
-        (Home, Player Stats, Web Sync), and live Roblox Avatar + Username profile card.
-      - Main Workspace:
-          * Official Game Banner (rbxthumb GameIcon + Game Name + live server player count)
-          * 3-Column Hero Metric Row: FRAME RATE (FPS), LATENCY (ms), SESSION (real-time runtime)
-          * 6-Tile Structured Player Statistics Grid + Web Control Status Bar
-      - Pure-Executor HUD Bridge: all stats/status queued in plain Lua variables and
-        flushed strictly on pure executor RenderStepped thread (immune to identity drop).
-      - Minimize to Top-Center Pill with Live Runtime & Quick-Peek Dropdown:
-          * Horizontally centered at top of screen with assets/logo.png + live runtime.
-          * Clicking the pill toggles a sleek Quick Telemetry Dropdown (FPS, Latency,
-            RUNNING status, and "Back to workspace ↗" restore button).
+      - Unified GothamSSm Typography across all headings, labels, metrics, and stats.
+      - Pure Geometric Vector Icons (zero Unicode box/missing-glyph artifacts).
+      - Single-Item Sidebar: focused "Dashboard" item + live Roblox Headshot Avatar card.
+      - Clean Content Hierarchy:
+          * Official Game Banner (Game Icon + Name + Server Players + clean "CONNECTED" badge)
+          * 3-Column Core Metric Cards: FRAME RATE (FPS), LATENCY (ms), SESSION (real-time)
+          * Spacious 3x2 Player Statistics Grid (game-specific live metrics, zero trade clutter)
+      - Pure-Executor HUD Bridge: stats flushed strictly on executor RenderStepped thread.
+      - Responsive UIScale adapting smoothly to Fullscreen & Windowed / Non-Fullscreen.
+      - Minimize to Top-Center Pill with Live Total Runtime + Quick-Peek Dropdown.
       - Full STATE.connect & STATE.onCleanup teardown (0 zombie threads, 0 console errors).
 ]]
 
@@ -37,7 +33,6 @@ local COLORS = {
     CardHover = Color3.fromHex("#13203B"),
     Inset = Color3.fromHex("#0B1324"),
     Border = Color3.fromHex("#1E293B"),
-    BorderSoft = Color3.fromHex("#17233B"),
     AccentCyan = Color3.fromHex("#38BDF8"),
     PrimaryBlue = Color3.fromHex("#2563EB"),
     TextPrimary = Color3.fromHex("#F8FAFC"),
@@ -60,6 +55,15 @@ local ACCENT_MAP = {
     pink = COLORS.Pink,
     blue = COLORS.Blue,
     default = COLORS.TextPrimary,
+}
+
+-- Unified modern typography (GothamSSm family with clean weight hierarchy)
+local FONT_FAMILY = "rbxasset://fonts/families/GothamSSm.json"
+local FONTS = {
+    Bold = Font.new(FONT_FAMILY, Enum.FontWeight.Bold),
+    SemiBold = Font.new(FONT_FAMILY, Enum.FontWeight.SemiBold),
+    Medium = Font.new(FONT_FAMILY, Enum.FontWeight.Medium),
+    Regular = Font.new(FONT_FAMILY, Enum.FontWeight.Regular),
 }
 
 local HUD = {}
@@ -89,6 +93,12 @@ local function addStroke(inst, color, thickness, transparency)
     s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     s.Parent = inst
     return s
+end
+
+local function applyFont(lbl, weightFont, size, color)
+    lbl.FontFace = weightFont or FONTS.Medium
+    lbl.TextSize = size or 12
+    lbl.TextColor3 = color or COLORS.TextPrimary
 end
 
 local function formatRuntime(seconds)
@@ -152,10 +162,100 @@ local function buildLogoBadge(parent, sizePx, cornerRadius, logoAsset)
         qb.Size = UDim2.fromScale(1, 1)
         qb.BackgroundTransparency = 1
         qb.Text = "QB"
-        qb.Font = Enum.Font.GothamBlack
-        qb.TextSize = math.max(10, math.floor(sizePx * 0.42))
-        qb.TextColor3 = COLORS.TextPrimary
+        applyFont(qb, FONTS.Bold, math.max(10, math.floor(sizePx * 0.42)), COLORS.TextPrimary)
         qb.Parent = holder
+    end
+    return holder
+end
+
+-- ============================================================================
+-- Pure Geometric Vector Icons (zero Unicode missing-glyph box artifacts)
+-- ============================================================================
+local function buildMinimizeIcon(parent, color)
+    local bar = Instance.new("Frame")
+    bar.AnchorPoint = Vector2.new(0.5, 0.5)
+    bar.Position = UDim2.fromScale(0.5, 0.52)
+    bar.Size = UDim2.fromOffset(10, 2)
+    bar.BackgroundColor3 = color or COLORS.TextSecondary
+    bar.BorderSizePixel = 0
+    bar.Parent = parent
+    addCorner(bar, 1)
+    return bar
+end
+
+local function buildCloseIcon(parent, color)
+    local holder = Instance.new("Frame")
+    holder.AnchorPoint = Vector2.new(0.5, 0.5)
+    holder.Position = UDim2.fromScale(0.5, 0.5)
+    holder.Size = UDim2.fromOffset(12, 12)
+    holder.BackgroundTransparency = 1
+    holder.Parent = parent
+
+    for _, rot in ipairs({ 45, -45 }) do
+        local line = Instance.new("Frame")
+        line.AnchorPoint = Vector2.new(0.5, 0.5)
+        line.Position = UDim2.fromScale(0.5, 0.5)
+        line.Size = UDim2.fromOffset(12, 2)
+        line.Rotation = rot
+        line.BackgroundColor3 = color or COLORS.TextMuted
+        line.BorderSizePixel = 0
+        line.Parent = holder
+        addCorner(line, 1)
+    end
+    return holder
+end
+
+local function buildChevronIcon(parent, color)
+    local holder = Instance.new("Frame")
+    holder.AnchorPoint = Vector2.new(0.5, 0.5)
+    holder.Position = UDim2.fromScale(0.5, 0.5)
+    holder.Size = UDim2.fromOffset(12, 12)
+    holder.BackgroundTransparency = 1
+    holder.Parent = parent
+
+    local left = Instance.new("Frame")
+    left.AnchorPoint = Vector2.new(0.5, 0.5)
+    left.Position = UDim2.new(0.5, -2, 0.5, 0)
+    left.Size = UDim2.fromOffset(7, 2)
+    left.Rotation = 45
+    left.BackgroundColor3 = color or COLORS.TextMuted
+    left.BorderSizePixel = 0
+    left.Parent = holder
+    addCorner(left, 1)
+
+    local right = Instance.new("Frame")
+    right.AnchorPoint = Vector2.new(0.5, 0.5)
+    right.Position = UDim2.new(0.5, 2, 0.5, 0)
+    right.Size = UDim2.fromOffset(7, 2)
+    right.Rotation = -45
+    right.BackgroundColor3 = color or COLORS.TextMuted
+    right.BorderSizePixel = 0
+    right.Parent = holder
+    addCorner(right, 1)
+
+    return holder
+end
+
+local function buildDashboardGridIcon(parent, color)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.fromOffset(14, 14)
+    holder.BackgroundTransparency = 1
+    holder.Parent = parent
+
+    local coords = {
+        { 0, 0 },
+        { 8, 0 },
+        { 0, 8 },
+        { 8, 8 },
+    }
+    for _, c in ipairs(coords) do
+        local sq = Instance.new("Frame")
+        sq.Size = UDim2.fromOffset(6, 6)
+        sq.Position = UDim2.fromOffset(c[1], c[2])
+        sq.BackgroundColor3 = color or COLORS.AccentCyan
+        sq.BorderSizePixel = 0
+        sq.Parent = holder
+        addCorner(sq, 2)
     end
     return holder
 end
@@ -200,9 +300,9 @@ function HUD.create(STATE, UI, opts)
     screenGui.Parent = parent
 
     -- =========================================================================
-    -- 1. WIDE WORKSPACE WINDOW (Base 860 x 520, dynamically scaled to Viewport)
+    -- 1. WIDE WORKSPACE WINDOW (Base 860 x 476, dynamically scaled to Viewport)
     -- =========================================================================
-    local BASE_W, BASE_H = 860, 520
+    local BASE_W, BASE_H = 860, 476
     local SIDEBAR_W = 200
     local TOPBAR_H = 48
 
@@ -231,7 +331,7 @@ function HUD.create(STATE, UI, opts)
     accentBar.Parent = card
 
     -- =========================================================================
-    -- TOPBAR (Draggable, Game Pill, Live FPS, Minimize & Close)
+    -- TOPBAR (Draggable, Brand, Game Pill, Live FPS, Clean Vector Window Buttons)
     -- =========================================================================
     local header = Instance.new("Frame")
     header.Name = "Topbar"
@@ -256,16 +356,14 @@ function HUD.create(STATE, UI, opts)
     topBrand.Position = UDim2.fromOffset(50, 10)
     topBrand.BackgroundTransparency = 1
     topBrand.Text = "QUANTUMBLOXHUB"
-    topBrand.Font = Enum.Font.GothamBlack
-    topBrand.TextSize = 13
-    topBrand.TextColor3 = COLORS.TextPrimary
+    applyFont(topBrand, FONTS.Bold, 13, COLORS.TextPrimary)
     topBrand.TextXAlignment = Enum.TextXAlignment.Left
     topBrand.Parent = header
 
     -- Game Name pill in Topbar
     local topGamePill = Instance.new("Frame")
-    topGamePill.Size = UDim2.fromOffset(156, 26)
-    topGamePill.Position = UDim2.fromOffset(SIDEBAR_W + 16, 11)
+    topGamePill.Size = UDim2.fromOffset(168, 26)
+    topGamePill.Position = UDim2.fromOffset(SIDEBAR_W + 18, 11)
     topGamePill.BackgroundColor3 = COLORS.Inset
     topGamePill.BorderSizePixel = 0
     topGamePill.Parent = header
@@ -273,59 +371,51 @@ function HUD.create(STATE, UI, opts)
     addStroke(topGamePill, COLORS.Border, 1, 0.25)
 
     local topGameLbl = Instance.new("TextLabel")
-    topGameLbl.Size = UDim2.new(1, -16, 1, 0)
-    topGameLbl.Position = UDim2.fromOffset(8, 0)
+    topGameLbl.Size = UDim2.new(1, -18, 1, 0)
+    topGameLbl.Position = UDim2.fromOffset(9, 0)
     topGameLbl.BackgroundTransparency = 1
-    topGameLbl.Text = gameName .. "  •  " .. versionStr
-    topGameLbl.Font = Enum.Font.GothamSemibold
-    topGameLbl.TextSize = 11
-    topGameLbl.TextColor3 = COLORS.TextSecondary
+    topGameLbl.Text = gameName .. "  |  " .. versionStr
+    applyFont(topGameLbl, FONTS.SemiBold, 11, COLORS.TextSecondary)
     topGameLbl.TextXAlignment = Enum.TextXAlignment.Left
     topGameLbl.TextTruncate = Enum.TextTruncate.AtEnd
     topGameLbl.Parent = topGamePill
 
-    -- Live Topbar FPS indicator
+    -- Live Topbar FPS readout
     local topFpsLbl = Instance.new("TextLabel")
     topFpsLbl.Size = UDim2.fromOffset(72, 26)
-    topFpsLbl.Position = UDim2.new(1, -158, 0, 11)
+    topFpsLbl.Position = UDim2.new(1, -162, 0, 11)
     topFpsLbl.BackgroundTransparency = 1
     topFpsLbl.Text = "60 FPS"
-    topFpsLbl.Font = Enum.Font.RobotoMono
-    topFpsLbl.TextSize = 11
-    topFpsLbl.TextColor3 = COLORS.TextMuted
+    applyFont(topFpsLbl, FONTS.SemiBold, 11, COLORS.TextMuted)
     topFpsLbl.TextXAlignment = Enum.TextXAlignment.Right
     topFpsLbl.Parent = header
 
-    -- Minimize Button (Collapses to Top-Center Pill)
+    -- Minimize Button (Pure geometric minus bar)
     local minBtn = Instance.new("TextButton")
     minBtn.Size = UDim2.fromOffset(30, 28)
-    minBtn.Position = UDim2.new(1, -76, 0, 10)
+    minBtn.Position = UDim2.new(1, -78, 0, 10)
     minBtn.BackgroundColor3 = COLORS.Inset
-    minBtn.Text = "–"
-    minBtn.Font = Enum.Font.GothamBold
-    minBtn.TextSize = 16
-    minBtn.TextColor3 = COLORS.TextSecondary
+    minBtn.Text = ""
     minBtn.AutoButtonColor = false
     minBtn.Parent = header
     addCorner(minBtn, 7)
     addStroke(minBtn, COLORS.Border, 1, 0.2)
+    buildMinimizeIcon(minBtn, COLORS.TextSecondary)
 
-    -- Close / Minimize-to-Pill Button (never loses access; collapses to Top-Center Pill)
+    -- Close-to-Pill Button (Pure geometric X)
     local closeBtn = Instance.new("TextButton")
     closeBtn.Size = UDim2.fromOffset(30, 28)
-    closeBtn.Position = UDim2.new(1, -40, 0, 10)
+    closeBtn.Position = UDim2.new(1, -42, 0, 10)
     closeBtn.BackgroundColor3 = COLORS.Inset
-    closeBtn.Text = "×"
-    closeBtn.Font = Enum.Font.GothamBold
-    closeBtn.TextSize = 16
-    closeBtn.TextColor3 = COLORS.TextMuted
+    closeBtn.Text = ""
     closeBtn.AutoButtonColor = false
     closeBtn.Parent = header
     addCorner(closeBtn, 7)
     addStroke(closeBtn, COLORS.Border, 1, 0.2)
+    buildCloseIcon(closeBtn, COLORS.TextMuted)
 
     -- =========================================================================
-    -- LEFT SIDEBAR (Navigation + Bottom Roblox Player Profile Card)
+    -- LEFT SIDEBAR (Single "Dashboard" Menu Item + Roblox Avatar Profile Card)
     -- =========================================================================
     local sidebar = Instance.new("Frame")
     sidebar.Name = "Sidebar"
@@ -346,66 +436,50 @@ function HUD.create(STATE, UI, opts)
     navHeading.Size = UDim2.new(1, -24, 0, 16)
     navHeading.Position = UDim2.fromOffset(14, 16)
     navHeading.BackgroundTransparency = 1
-    navHeading.Text = "WORKSPACE"
-    navHeading.Font = Enum.Font.GothamBold
-    navHeading.TextSize = 10
-    navHeading.TextColor3 = COLORS.TextDim
+    navHeading.Text = "NAVIGATION"
+    applyFont(navHeading, FONTS.Bold, 10, COLORS.TextDim)
     navHeading.TextXAlignment = Enum.TextXAlignment.Left
     navHeading.Parent = sidebar
 
-    local navItems = {
-        { id = "home", label = "Home", sub = "Live Overview" },
-        { id = "stats", label = "Player Stats", sub = "Map Metrics" },
-        { id = "websync", label = "Web Control", sub = "Dashboard Sync" },
-    }
-    local navButtons = {}
-    local activeNav = "home"
+    -- Single Menu Item: Dashboard
+    local dashNavBtn = Instance.new("Frame")
+    dashNavBtn.Name = "DashboardNavItem"
+    dashNavBtn.Size = UDim2.new(1, -24, 0, 44)
+    dashNavBtn.Position = UDim2.fromOffset(12, 38)
+    dashNavBtn.BackgroundColor3 = COLORS.CardHover
+    dashNavBtn.BorderSizePixel = 0
+    dashNavBtn.Parent = sidebar
+    addCorner(dashNavBtn, 10)
+    addStroke(dashNavBtn, COLORS.AccentCyan, 1, 0.45)
 
-    for i, item in ipairs(navItems) do
-        local btn = Instance.new("TextButton")
-        btn.Size = UDim2.new(1, -24, 0, 42)
-        btn.Position = UDim2.fromOffset(12, 38 + (i - 1) * 48)
-        btn.BackgroundColor3 = (item.id == activeNav) and COLORS.CardHover or COLORS.Sidebar
-        btn.BorderSizePixel = 0
-        btn.Text = ""
-        btn.AutoButtonColor = false
-        btn.Parent = sidebar
-        addCorner(btn, 9)
-        local stroke = addStroke(btn, COLORS.AccentCyan, 1, (item.id == activeNav) and 0.45 or 1)
+    local navAccent = Instance.new("Frame")
+    navAccent.Size = UDim2.new(0, 3, 0, 22)
+    navAccent.Position = UDim2.fromOffset(0, 11)
+    navAccent.BackgroundColor3 = COLORS.AccentCyan
+    navAccent.BorderSizePixel = 0
+    navAccent.Parent = dashNavBtn
+    addCorner(navAccent, 2)
 
-        local indicator = Instance.new("Frame")
-        indicator.Size = UDim2.new(0, 3, 0, 20)
-        indicator.Position = UDim2.fromOffset(0, 11)
-        indicator.BackgroundColor3 = COLORS.AccentCyan
-        indicator.BorderSizePixel = 0
-        indicator.Visible = (item.id == activeNav)
-        indicator.Parent = btn
-        addCorner(indicator, 2)
+    local dashIcon = buildDashboardGridIcon(dashNavBtn, COLORS.AccentCyan)
+    dashIcon.Position = UDim2.fromOffset(14, 15)
 
-        local lbl = Instance.new("TextLabel")
-        lbl.Size = UDim2.new(1, -22, 0, 17)
-        lbl.Position = UDim2.fromOffset(14, 5)
-        lbl.BackgroundTransparency = 1
-        lbl.Text = item.label
-        lbl.Font = Enum.Font.GothamBold
-        lbl.TextSize = 12
-        lbl.TextColor3 = (item.id == activeNav) and COLORS.TextPrimary or COLORS.TextMuted
-        lbl.TextXAlignment = Enum.TextXAlignment.Left
-        lbl.Parent = btn
+    local dashLbl = Instance.new("TextLabel")
+    dashLbl.Size = UDim2.new(1, -44, 0, 18)
+    dashLbl.Position = UDim2.fromOffset(36, 7)
+    dashLbl.BackgroundTransparency = 1
+    dashLbl.Text = "Dashboard"
+    applyFont(dashLbl, FONTS.Bold, 13, COLORS.TextPrimary)
+    dashLbl.TextXAlignment = Enum.TextXAlignment.Left
+    dashLbl.Parent = dashNavBtn
 
-        local sub = Instance.new("TextLabel")
-        sub.Size = UDim2.new(1, -22, 0, 13)
-        sub.Position = UDim2.fromOffset(14, 23)
-        sub.BackgroundTransparency = 1
-        sub.Text = item.sub
-        sub.Font = Enum.Font.GothamMedium
-        sub.TextSize = 10
-        sub.TextColor3 = COLORS.TextDim
-        sub.TextXAlignment = Enum.TextXAlignment.Left
-        sub.Parent = btn
-
-        navButtons[item.id] = { btn = btn, stroke = stroke, indicator = indicator, lbl = lbl }
-    end
+    local dashSub = Instance.new("TextLabel")
+    dashSub.Size = UDim2.new(1, -44, 0, 13)
+    dashSub.Position = UDim2.fromOffset(36, 25)
+    dashSub.BackgroundTransparency = 1
+    dashSub.Text = "Live Overview"
+    applyFont(dashSub, FONTS.Medium, 10, COLORS.TextMuted)
+    dashSub.TextXAlignment = Enum.TextXAlignment.Left
+    dashSub.Parent = dashNavBtn
 
     -- Sidebar Bottom User Profile Card (Real Roblox Headshot + Username)
     local profileCard = Instance.new("Frame")
@@ -427,7 +501,6 @@ function HUD.create(STATE, UI, opts)
     addCorner(avatarImg, 19)
     addStroke(avatarImg, COLORS.AccentCyan, 1, 0.5)
 
-    -- Fetch official Roblox player headshot asynchronously
     if LocalPlayer then
         STATE.spawn(function()
             local okThumb, content = pcall(function()
@@ -448,72 +521,50 @@ function HUD.create(STATE, UI, opts)
     profDisp.Position = UDim2.fromOffset(56, 11)
     profDisp.BackgroundTransparency = 1
     profDisp.Text = LocalPlayer and LocalPlayer.DisplayName or "Player"
-    profDisp.Font = Enum.Font.GothamBold
-    profDisp.TextSize = 12
-    profDisp.TextColor3 = COLORS.TextPrimary
+    applyFont(profDisp, FONTS.Bold, 12, COLORS.TextPrimary)
     profDisp.TextXAlignment = Enum.TextXAlignment.Left
     profDisp.TextTruncate = Enum.TextTruncate.AtEnd
     profDisp.Parent = profileCard
 
     local profUser = Instance.new("TextLabel")
     profUser.Size = UDim2.new(1, -62, 0, 14)
-    profUser.Position = UDim2.fromOffset(56, 29)
+    profUser.Position = UDim2.fromOffset(56, 30)
     profUser.BackgroundTransparency = 1
     profUser.Text = LocalPlayer and ("@" .. LocalPlayer.Name) or "@Player"
-    profUser.Font = Enum.Font.RobotoMono
-    profUser.TextSize = 10
-    profUser.TextColor3 = COLORS.AccentCyan
+    applyFont(profUser, FONTS.Medium, 10, COLORS.AccentCyan)
     profUser.TextXAlignment = Enum.TextXAlignment.Left
     profUser.TextTruncate = Enum.TextTruncate.AtEnd
     profUser.Parent = profileCard
 
     -- =========================================================================
-    -- MAIN CONTENT WORKSPACE (Right Pane)
+    -- MAIN CONTENT WORKSPACE (Clean, Focused, Zero Trade Clutter)
     -- =========================================================================
     local content = Instance.new("Frame")
     content.Name = "MainContent"
-    content.Size = UDim2.new(1, -(SIDEBAR_W + 32), 1, -(TOPBAR_H + 34))
-    content.Position = UDim2.fromOffset(SIDEBAR_W + 16, TOPBAR_H + 16)
+    content.Size = UDim2.new(1, -(SIDEBAR_W + 36), 1, -(TOPBAR_H + 34))
+    content.Position = UDim2.fromOffset(SIDEBAR_W + 18, TOPBAR_H + 16)
     content.BackgroundTransparency = 1
     content.Parent = card
 
-    -- Section Heading
     local pageTitle = Instance.new("TextLabel")
-    pageTitle.Size = UDim2.new(1, -150, 0, 24)
+    pageTitle.Size = UDim2.new(1, 0, 0, 24)
     pageTitle.Position = UDim2.fromOffset(0, 0)
     pageTitle.BackgroundTransparency = 1
-    pageTitle.Text = "Home"
-    pageTitle.Font = Enum.Font.GothamBlack
-    pageTitle.TextSize = 20
-    pageTitle.TextColor3 = COLORS.TextPrimary
+    pageTitle.Text = "Dashboard"
+    applyFont(pageTitle, FONTS.Bold, 20, COLORS.TextPrimary)
     pageTitle.TextXAlignment = Enum.TextXAlignment.Left
     pageTitle.Parent = content
 
     local pageSub = Instance.new("TextLabel")
-    pageSub.Size = UDim2.new(1, -150, 0, 16)
-    pageSub.Position = UDim2.fromOffset(0, 25)
+    pageSub.Size = UDim2.new(1, 0, 0, 16)
+    pageSub.Position = UDim2.fromOffset(0, 26)
     pageSub.BackgroundTransparency = 1
-    pageSub.Text = "Session activity, live performance, and map telemetry"
-    pageSub.Font = Enum.Font.GothamMedium
-    pageSub.TextSize = 11
-    pageSub.TextColor3 = COLORS.TextMuted
+    pageSub.Text = "Live session metrics and player statistics"
+    applyFont(pageSub, FONTS.Medium, 11, COLORS.TextMuted)
     pageSub.TextXAlignment = Enum.TextXAlignment.Left
     pageSub.Parent = content
 
-    -- Mode Badge Top-Right of Content
-    local modeBadge = Instance.new("TextLabel")
-    modeBadge.Size = UDim2.fromOffset(132, 26)
-    modeBadge.Position = UDim2.new(1, -132, 0, 8)
-    modeBadge.BackgroundColor3 = COLORS.Card
-    modeBadge.Text = "IDLE"
-    modeBadge.Font = Enum.Font.GothamBold
-    modeBadge.TextSize = 10
-    modeBadge.TextColor3 = COLORS.TextMuted
-    modeBadge.Parent = content
-    addCorner(modeBadge, 7)
-    addStroke(modeBadge, COLORS.Border, 1, 0.25)
-
-    -- GAME HERO BANNER CARD (Official Game Icon + Game Name + Player Count)
+    -- GAME HERO BANNER CARD (Official Game Icon + Game Name + Clean CONNECTED Badge)
     local gameBanner = Instance.new("Frame")
     gameBanner.Size = UDim2.new(1, 0, 0, 74)
     gameBanner.Position = UDim2.fromOffset(0, 52)
@@ -532,62 +583,59 @@ function HUD.create(STATE, UI, opts)
     gameIconImg.ScaleType = Enum.ScaleType.Crop
     gameIconImg.Parent = gameBanner
     addCorner(gameIconImg, 10)
-    addStroke(gameIconImg, COLORS.AccentCyan, 1, 0.55)
+    addStroke(gameIconImg, COLORS.AccentCyan, 1, 0.5)
 
     local bannerTitle = Instance.new("TextLabel")
     bannerTitle.Size = UDim2.new(1, -210, 0, 22)
-    bannerTitle.Position = UDim2.fromOffset(74, 14)
+    bannerTitle.Position = UDim2.fromOffset(74, 15)
     bannerTitle.BackgroundTransparency = 1
     bannerTitle.Text = gameName
-    bannerTitle.Font = Enum.Font.GothamBlack
-    bannerTitle.TextSize = 16
-    bannerTitle.TextColor3 = COLORS.TextPrimary
+    applyFont(bannerTitle, FONTS.Bold, 16, COLORS.TextPrimary)
     bannerTitle.TextXAlignment = Enum.TextXAlignment.Left
     bannerTitle.Parent = gameBanner
 
     local bannerMeta = Instance.new("TextLabel")
     bannerMeta.Size = UDim2.new(1, -210, 0, 16)
-    bannerMeta.Position = UDim2.fromOffset(74, 38)
+    bannerMeta.Position = UDim2.fromOffset(74, 39)
     bannerMeta.BackgroundTransparency = 1
-    bannerMeta.Text = string.format("%d / %d players  •  PlaceId %s", #Players:GetPlayers(), Players.MaxPlayers or 12, tostring(game.PlaceId))
-    bannerMeta.Font = Enum.Font.GothamMedium
-    bannerMeta.TextSize = 11
-    bannerMeta.TextColor3 = COLORS.TextMuted
+    bannerMeta.Text = string.format("%d / %d players  |  PlaceId %s", #Players:GetPlayers(), Players.MaxPlayers or 12, tostring(game.PlaceId))
+    applyFont(bannerMeta, FONTS.Medium, 11, COLORS.TextMuted)
     bannerMeta.TextXAlignment = Enum.TextXAlignment.Left
     bannerMeta.Parent = gameBanner
 
-    local webPill = Instance.new("Frame")
-    webPill.Size = UDim2.fromOffset(122, 26)
-    webPill.Position = UDim2.new(1, -136, 0, 24)
-    webPill.BackgroundColor3 = COLORS.Inset
-    webPill.BorderSizePixel = 0
-    webPill.Parent = gameBanner
-    addCorner(webPill, 13)
-    addStroke(webPill, COLORS.AccentCyan, 1, 0.5)
+    -- Clean CONNECTED Badge (replaces WEB SYNCING)
+    local connectedPill = Instance.new("Frame")
+    connectedPill.Name = "ConnectedBadge"
+    connectedPill.Size = UDim2.fromOffset(114, 28)
+    connectedPill.Position = UDim2.new(1, -128, 0, 23)
+    connectedPill.BackgroundColor3 = COLORS.SuccessBg
+    connectedPill.BackgroundTransparency = 0.25
+    connectedPill.BorderSizePixel = 0
+    connectedPill.Parent = gameBanner
+    addCorner(connectedPill, 14)
+    addStroke(connectedPill, COLORS.Success, 1, 0.45)
 
-    local webDot = Instance.new("Frame")
-    webDot.Size = UDim2.fromOffset(7, 7)
-    webDot.Position = UDim2.fromOffset(10, 9)
-    webDot.BackgroundColor3 = COLORS.AccentCyan
-    webDot.BorderSizePixel = 0
-    webDot.Parent = webPill
-    addCorner(webDot, 99)
+    local connectedDot = Instance.new("Frame")
+    connectedDot.Size = UDim2.fromOffset(7, 7)
+    connectedDot.Position = UDim2.fromOffset(12, 10)
+    connectedDot.BackgroundColor3 = COLORS.Success
+    connectedDot.BorderSizePixel = 0
+    connectedDot.Parent = connectedPill
+    addCorner(connectedDot, 99)
 
-    local webPillLbl = Instance.new("TextLabel")
-    webPillLbl.Size = UDim2.new(1, -24, 1, 0)
-    webPillLbl.Position = UDim2.fromOffset(22, 0)
-    webPillLbl.BackgroundTransparency = 1
-    webPillLbl.Text = "WEB SYNCING"
-    webPillLbl.Font = Enum.Font.GothamBold
-    webPillLbl.TextSize = 10
-    webPillLbl.TextColor3 = COLORS.AccentCyan
-    webPillLbl.TextXAlignment = Enum.TextXAlignment.Left
-    webPillLbl.Parent = webPill
+    local connectedLbl = Instance.new("TextLabel")
+    connectedLbl.Size = UDim2.new(1, -26, 1, 0)
+    connectedLbl.Position = UDim2.fromOffset(24, 0)
+    connectedLbl.BackgroundTransparency = 1
+    connectedLbl.Text = "CONNECTED"
+    applyFont(connectedLbl, FONTS.Bold, 10, COLORS.Success)
+    connectedLbl.TextXAlignment = Enum.TextXAlignment.Left
+    connectedLbl.Parent = connectedPill
 
     -- 3-COLUMN HERO METRIC CARDS (FRAME RATE | LATENCY | SESSION)
     local metricsRow = Instance.new("Frame")
-    metricsRow.Size = UDim2.new(1, 0, 0, 82)
-    metricsRow.Position = UDim2.fromOffset(0, 136)
+    metricsRow.Size = UDim2.new(1, 0, 0, 86)
+    metricsRow.Position = UDim2.fromOffset(0, 138)
     metricsRow.BackgroundTransparency = 1
     metricsRow.Parent = content
 
@@ -603,34 +651,28 @@ function HUD.create(STATE, UI, opts)
 
         local tag = Instance.new("TextLabel")
         tag.Size = UDim2.new(1, -24, 0, 14)
-        tag.Position = UDim2.fromOffset(14, 11)
+        tag.Position = UDim2.fromOffset(14, 12)
         tag.BackgroundTransparency = 1
         tag.Text = labelText
-        tag.Font = Enum.Font.GothamBold
-        tag.TextSize = 10
-        tag.TextColor3 = COLORS.TextDim
+        applyFont(tag, FONTS.Bold, 10, COLORS.TextDim)
         tag.TextXAlignment = Enum.TextXAlignment.Left
         tag.Parent = c
 
         local val = Instance.new("TextLabel")
         val.Size = UDim2.new(1, -24, 0, 28)
-        val.Position = UDim2.fromOffset(14, 27)
+        val.Position = UDim2.fromOffset(14, 29)
         val.BackgroundTransparency = 1
         val.Text = initialValue
-        val.Font = Enum.Font.GothamBlack
-        val.TextSize = 22
-        val.TextColor3 = accentColor
+        applyFont(val, FONTS.Bold, 22, accentColor)
         val.TextXAlignment = Enum.TextXAlignment.Left
         val.Parent = c
 
         local sub = Instance.new("TextLabel")
         sub.Size = UDim2.new(1, -24, 0, 14)
-        sub.Position = UDim2.fromOffset(14, 58)
+        sub.Position = UDim2.fromOffset(14, 60)
         sub.BackgroundTransparency = 1
         sub.Text = initialSub
-        sub.Font = Enum.Font.GothamMedium
-        sub.TextSize = 10
-        sub.TextColor3 = COLORS.TextMuted
+        applyFont(sub, FONTS.Medium, 10, COLORS.TextMuted)
         sub.TextXAlignment = Enum.TextXAlignment.Left
         sub.Parent = c
 
@@ -641,21 +683,19 @@ function HUD.create(STATE, UI, opts)
     local pingVal, pingSub = createMetricCard(1, "LATENCY", "0 ms", "Optimal", COLORS.AccentCyan)
     local sessionVal, _ = createMetricCard(2, "SESSION", "00:00", "Active Runtime", COLORS.TextPrimary)
 
-    -- PLAYER STATISTICS 3x2 GRID PANEL
+    -- PLAYER STATISTICS 3x2 GRID PANEL (Spacious, Zero Trade/Target Clutter)
     local statsHeading = Instance.new("TextLabel")
     statsHeading.Size = UDim2.new(1, 0, 0, 18)
-    statsHeading.Position = UDim2.fromOffset(0, 230)
+    statsHeading.Position = UDim2.fromOffset(0, 238)
     statsHeading.BackgroundTransparency = 1
     statsHeading.Text = "Player Statistics"
-    statsHeading.Font = Enum.Font.GothamBold
-    statsHeading.TextSize = 13
-    statsHeading.TextColor3 = COLORS.TextPrimary
+    applyFont(statsHeading, FONTS.Bold, 13, COLORS.TextPrimary)
     statsHeading.TextXAlignment = Enum.TextXAlignment.Left
     statsHeading.Parent = content
 
     local tileGrid = Instance.new("Frame")
-    tileGrid.Size = UDim2.new(1, 0, 0, 126)
-    tileGrid.Position = UDim2.fromOffset(0, 254)
+    tileGrid.Size = UDim2.new(1, 0, 0, 138)
+    tileGrid.Position = UDim2.fromOffset(0, 264)
     tileGrid.BackgroundTransparency = 1
     tileGrid.Parent = content
 
@@ -664,8 +704,8 @@ function HUD.create(STATE, UI, opts)
         local row = math.floor((idx - 1) / 3)
         local col = (idx - 1) % 3
         local tile = Instance.new("Frame")
-        tile.Size = UDim2.new(1 / 3, -7, 0, 58)
-        tile.Position = UDim2.new(col / 3, col == 0 and 0 or (col == 1 and 3 or 7), 0, row * 66)
+        tile.Size = UDim2.new(1 / 3, -7, 0, 64)
+        tile.Position = UDim2.new(col / 3, col == 0 and 0 or (col == 1 and 3 or 7), 0, row * 72)
         tile.BackgroundColor3 = COLORS.Card
         tile.BorderSizePixel = 0
         tile.Parent = tileGrid
@@ -673,25 +713,21 @@ function HUD.create(STATE, UI, opts)
         addStroke(tile, COLORS.Border, 1, 0.25)
 
         local tLabel = Instance.new("TextLabel")
-        tLabel.Size = UDim2.new(1, -20, 0, 14)
-        tLabel.Position = UDim2.fromOffset(12, 9)
+        tLabel.Size = UDim2.new(1, -24, 0, 14)
+        tLabel.Position = UDim2.fromOffset(12, 10)
         tLabel.BackgroundTransparency = 1
-        tLabel.Text = "METRIC " .. tostring(idx)
-        tLabel.Font = Enum.Font.GothamBold
-        tLabel.TextSize = 9
-        tLabel.TextColor3 = COLORS.TextDim
+        tLabel.Text = "STATISTIC " .. tostring(idx)
+        applyFont(tLabel, FONTS.Bold, 9, COLORS.TextDim)
         tLabel.TextXAlignment = Enum.TextXAlignment.Left
         tLabel.TextTruncate = Enum.TextTruncate.AtEnd
         tLabel.Parent = tile
 
         local tValue = Instance.new("TextLabel")
-        tValue.Size = UDim2.new(1, -20, 0, 24)
-        tValue.Position = UDim2.fromOffset(12, 26)
+        tValue.Size = UDim2.new(1, -24, 0, 26)
+        tValue.Position = UDim2.fromOffset(12, 28)
         tValue.BackgroundTransparency = 1
-        tValue.Text = "Syncing..."
-        tValue.Font = Enum.Font.GothamBlack
-        tValue.TextSize = 16
-        tValue.TextColor3 = COLORS.TextPrimary
+        tValue.Text = "—"
+        applyFont(tValue, FONTS.Bold, 16, COLORS.TextPrimary)
         tValue.TextXAlignment = Enum.TextXAlignment.Left
         tValue.TextTruncate = Enum.TextTruncate.AtEnd
         tValue.Parent = tile
@@ -701,81 +737,17 @@ function HUD.create(STATE, UI, opts)
 
     -- Fallback multi-line label for legacy api.setStats
     local statsFallbackVal = Instance.new("TextLabel")
-    statsFallbackVal.Size = UDim2.new(1, 0, 0, 126)
-    statsFallbackVal.Position = UDim2.fromOffset(0, 254)
+    statsFallbackVal.Size = UDim2.new(1, 0, 0, 138)
+    statsFallbackVal.Position = UDim2.fromOffset(0, 264)
     statsFallbackVal.BackgroundColor3 = COLORS.Card
     statsFallbackVal.Text = ""
-    statsFallbackVal.Font = Enum.Font.GothamMedium
-    statsFallbackVal.TextSize = 13
-    statsFallbackVal.TextColor3 = COLORS.TextPrimary
+    applyFont(statsFallbackVal, FONTS.Medium, 13, COLORS.TextPrimary)
     statsFallbackVal.TextXAlignment = Enum.TextXAlignment.Left
     statsFallbackVal.TextYAlignment = Enum.TextYAlignment.Top
     statsFallbackVal.TextWrapped = true
     statsFallbackVal.Visible = false
     statsFallbackVal.Parent = content
     addCorner(statsFallbackVal, 10)
-
-    -- Bottom Automation & Web Sync Bar
-    local bottomBar = Instance.new("Frame")
-    bottomBar.Size = UDim2.new(1, 0, 0, 44)
-    bottomBar.Position = UDim2.new(0, 0, 1, -44)
-    bottomBar.BackgroundColor3 = COLORS.Inset
-    bottomBar.BorderSizePixel = 0
-    bottomBar.Parent = content
-    addCorner(bottomBar, 10)
-    addStroke(bottomBar, COLORS.Border, 1, 0.25)
-
-    local subStatsLbl = Instance.new("TextLabel")
-    subStatsLbl.Size = UDim2.new(1, -24, 0, 18)
-    subStatsLbl.Position = UDim2.fromOffset(12, 5)
-    subStatsLbl.BackgroundTransparency = 1
-    subStatsLbl.Text = "Target: Not selected  •  Auto Accept: OFF  •  Auto Ready: ON"
-    subStatsLbl.Font = Enum.Font.GothamSemibold
-    subStatsLbl.TextSize = 11
-    subStatsLbl.TextColor3 = COLORS.TextSecondary
-    subStatsLbl.TextXAlignment = Enum.TextXAlignment.Left
-    subStatsLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    subStatsLbl.Parent = bottomBar
-
-    local footerLbl = Instance.new("TextLabel")
-    footerLbl.Size = UDim2.new(1, -24, 0, 14)
-    footerLbl.Position = UDim2.fromOffset(12, 24)
-    footerLbl.BackgroundTransparency = 1
-    footerLbl.Text = "Web Control: Syncing with quantumbloxhub-dashboard.vercel.app"
-    footerLbl.Font = Enum.Font.RobotoMono
-    footerLbl.TextSize = 10
-    footerLbl.TextColor3 = COLORS.TextDim
-    footerLbl.TextXAlignment = Enum.TextXAlignment.Left
-    footerLbl.TextTruncate = Enum.TextTruncate.AtEnd
-    footerLbl.Parent = bottomBar
-
-    -- Sidebar Navigation Switching (changes emphasis / view cleanly)
-    local function setNav(id)
-        activeNav = id
-        for k, entry in pairs(navButtons) do
-            local on = (k == id)
-            entry.btn.BackgroundColor3 = on and COLORS.CardHover or COLORS.Sidebar
-            entry.stroke.Transparency = on and 0.45 or 1
-            entry.indicator.Visible = on
-            entry.lbl.TextColor3 = on and COLORS.TextPrimary or COLORS.TextMuted
-        end
-        if id == "home" then
-            pageTitle.Text = "Home"
-            pageSub.Text = "Session activity, live performance, and map telemetry"
-        elseif id == "stats" then
-            pageTitle.Text = "Player Statistics"
-            pageSub.Text = "Real-time inventory, currencies, and progression for " .. gameName
-        else
-            pageTitle.Text = "Web Remote Control"
-            pageSub.Text = "Live bidirectional sync with quantumbloxhub-dashboard.vercel.app"
-        end
-    end
-
-    for k, entry in pairs(navButtons) do
-        STATE.connect(entry.btn.MouseButton1Click, function()
-            setNav(k)
-        end)
-    end
 
     -- =========================================================================
     -- 2. TOP-CENTER MINIMIZED PILL + QUICK-PEEK TELEMETRY DROPDOWN
@@ -810,44 +782,35 @@ function HUD.create(STATE, UI, opts)
     miniTitle.Position = UDim2.fromOffset(44, 6)
     miniTitle.BackgroundTransparency = 1
     miniTitle.Text = "QUANTUMBLOXHUB"
-    miniTitle.Font = Enum.Font.GothamBlack
-    miniTitle.TextSize = 11
-    miniTitle.TextColor3 = COLORS.TextPrimary
+    applyFont(miniTitle, FONTS.Bold, 11, COLORS.TextPrimary)
     miniTitle.TextXAlignment = Enum.TextXAlignment.Left
     miniTitle.Parent = miniPill
 
     local miniSub = Instance.new("TextLabel")
     miniSub.Size = UDim2.fromOffset(136, 13)
-    miniSub.Position = UDim2.fromOffset(44, 22)
+    miniSub.Position = UDim2.fromOffset(44, 23)
     miniSub.BackgroundTransparency = 1
     miniSub.Text = gameName
-    miniSub.Font = Enum.Font.GothamMedium
-    miniSub.TextSize = 9
-    miniSub.TextColor3 = COLORS.TextMuted
+    applyFont(miniSub, FONTS.Medium, 9, COLORS.TextMuted)
     miniSub.TextXAlignment = Enum.TextXAlignment.Left
     miniSub.TextTruncate = Enum.TextTruncate.AtEnd
     miniSub.Parent = miniPill
 
     local miniRuntime = Instance.new("TextLabel")
-    miniRuntime.Size = UDim2.fromOffset(70, 42)
-    miniRuntime.Position = UDim2.new(1, -104, 0, 0)
+    miniRuntime.Size = UDim2.fromOffset(68, 42)
+    miniRuntime.Position = UDim2.new(1, -102, 0, 0)
     miniRuntime.BackgroundTransparency = 1
     miniRuntime.Text = "00:00"
-    miniRuntime.Font = Enum.Font.RobotoMono
-    miniRuntime.TextSize = 13
-    miniRuntime.TextColor3 = COLORS.AccentCyan
+    applyFont(miniRuntime, FONTS.Bold, 12, COLORS.AccentCyan)
     miniRuntime.TextXAlignment = Enum.TextXAlignment.Right
     miniRuntime.Parent = miniPill
 
-    local miniChevron = Instance.new("TextLabel")
-    miniChevron.Size = UDim2.fromOffset(26, 42)
-    miniChevron.Position = UDim2.new(1, -30, 0, 0)
-    miniChevron.BackgroundTransparency = 1
-    miniChevron.Text = "▾"
-    miniChevron.Font = Enum.Font.GothamBold
-    miniChevron.TextSize = 15
-    miniChevron.TextColor3 = COLORS.TextMuted
-    miniChevron.Parent = miniPill
+    local miniChevronSlot = Instance.new("Frame")
+    miniChevronSlot.Size = UDim2.fromOffset(26, 42)
+    miniChevronSlot.Position = UDim2.new(1, -30, 0, 0)
+    miniChevronSlot.BackgroundTransparency = 1
+    miniChevronSlot.Parent = miniPill
+    local miniChevron = buildChevronIcon(miniChevronSlot, COLORS.TextMuted)
 
     -- Expandable Quick-Peek Dropdown below the Top-Center Pill
     local peekCard = Instance.new("Frame")
@@ -877,9 +840,7 @@ function HUD.create(STATE, UI, opts)
     peekFpsTag.Position = UDim2.fromOffset(10, 8)
     peekFpsTag.BackgroundTransparency = 1
     peekFpsTag.Text = "FRAME RATE"
-    peekFpsTag.Font = Enum.Font.GothamBold
-    peekFpsTag.TextSize = 9
-    peekFpsTag.TextColor3 = COLORS.TextDim
+    applyFont(peekFpsTag, FONTS.Bold, 9, COLORS.TextDim)
     peekFpsTag.TextXAlignment = Enum.TextXAlignment.Left
     peekFpsTag.Parent = peekFpsBox
 
@@ -888,9 +849,7 @@ function HUD.create(STATE, UI, opts)
     peekFpsVal.Position = UDim2.fromOffset(10, 24)
     peekFpsVal.BackgroundTransparency = 1
     peekFpsVal.Text = "60"
-    peekFpsVal.Font = Enum.Font.GothamBlack
-    peekFpsVal.TextSize = 18
-    peekFpsVal.TextColor3 = COLORS.Success
+    applyFont(peekFpsVal, FONTS.Bold, 18, COLORS.Success)
     peekFpsVal.TextXAlignment = Enum.TextXAlignment.Left
     peekFpsVal.Parent = peekFpsBox
 
@@ -908,9 +867,7 @@ function HUD.create(STATE, UI, opts)
     peekPingTag.Position = UDim2.fromOffset(10, 8)
     peekPingTag.BackgroundTransparency = 1
     peekPingTag.Text = "LATENCY"
-    peekPingTag.Font = Enum.Font.GothamBold
-    peekPingTag.TextSize = 9
-    peekPingTag.TextColor3 = COLORS.TextDim
+    applyFont(peekPingTag, FONTS.Bold, 9, COLORS.TextDim)
     peekPingTag.TextXAlignment = Enum.TextXAlignment.Left
     peekPingTag.Parent = peekPingBox
 
@@ -919,13 +876,11 @@ function HUD.create(STATE, UI, opts)
     peekPingVal.Position = UDim2.fromOffset(10, 24)
     peekPingVal.BackgroundTransparency = 1
     peekPingVal.Text = "0ms"
-    peekPingVal.Font = Enum.Font.GothamBlack
-    peekPingVal.TextSize = 18
-    peekPingVal.TextColor3 = COLORS.AccentCyan
+    applyFont(peekPingVal, FONTS.Bold, 18, COLORS.AccentCyan)
     peekPingVal.TextXAlignment = Enum.TextXAlignment.Left
     peekPingVal.Parent = peekPingBox
 
-    -- RUNNING status pill row inside Peek Dropdown
+    -- CONNECTED status row inside Peek Dropdown
     local peekStatusRow = Instance.new("Frame")
     peekStatusRow.Size = UDim2.new(1, -20, 0, 26)
     peekStatusRow.Position = UDim2.fromOffset(10, 74)
@@ -935,37 +890,31 @@ function HUD.create(STATE, UI, opts)
     addCorner(peekStatusRow, 7)
 
     local peekBadge = Instance.new("TextLabel")
-    peekBadge.Size = UDim2.fromOffset(64, 18)
+    peekBadge.Size = UDim2.fromOffset(82, 18)
     peekBadge.Position = UDim2.fromOffset(5, 4)
     peekBadge.BackgroundColor3 = COLORS.SuccessBg
-    peekBadge.Text = "RUNNING"
-    peekBadge.Font = Enum.Font.GothamBold
-    peekBadge.TextSize = 9
-    peekBadge.TextColor3 = COLORS.Success
+    peekBadge.Text = "CONNECTED"
+    applyFont(peekBadge, FONTS.Bold, 9, COLORS.Success)
     peekBadge.Parent = peekStatusRow
     addCorner(peekBadge, 5)
 
     local peekStatusTxt = Instance.new("TextLabel")
-    peekStatusTxt.Size = UDim2.new(1, -80, 1, 0)
-    peekStatusTxt.Position = UDim2.fromOffset(75, 0)
+    peekStatusTxt.Size = UDim2.new(1, -96, 1, 0)
+    peekStatusTxt.Position = UDim2.fromOffset(92, 0)
     peekStatusTxt.BackgroundTransparency = 1
-    peekStatusTxt.Text = "Web Control Connected"
-    peekStatusTxt.Font = Enum.Font.GothamMedium
-    peekStatusTxt.TextSize = 10
-    peekStatusTxt.TextColor3 = COLORS.TextSecondary
+    peekStatusTxt.Text = "Dashboard Active"
+    applyFont(peekStatusTxt, FONTS.Medium, 10, COLORS.TextSecondary)
     peekStatusTxt.TextXAlignment = Enum.TextXAlignment.Left
     peekStatusTxt.TextTruncate = Enum.TextTruncate.AtEnd
     peekStatusTxt.Parent = peekStatusRow
 
-    -- "Back to workspace ↗" restore button
+    -- Clean Restore Button (zero Unicode arrow boxes)
     local restoreBtn = Instance.new("TextButton")
     restoreBtn.Size = UDim2.new(1, -20, 0, 32)
     restoreBtn.Position = UDim2.fromOffset(10, 106)
     restoreBtn.BackgroundColor3 = COLORS.Surface
-    restoreBtn.Text = "Back to workspace   ↗"
-    restoreBtn.Font = Enum.Font.GothamBold
-    restoreBtn.TextSize = 11
-    restoreBtn.TextColor3 = COLORS.AccentCyan
+    restoreBtn.Text = "Back to Dashboard"
+    applyFont(restoreBtn, FONTS.Bold, 11, COLORS.AccentCyan)
     restoreBtn.AutoButtonColor = false
     restoreBtn.Parent = peekCard
     addCorner(restoreBtn, 8)
@@ -983,10 +932,9 @@ function HUD.create(STATE, UI, opts)
         if vp.X <= 0 or vp.Y <= 0 then
             return
         end
-        -- Targets ~68% viewport width and ~70% viewport height across Fullscreen & Windowed
         local maxScaleW = (vp.X * 0.74) / BASE_W
-        local maxScaleH = (vp.Y * 0.72) / BASE_H
-        local targetScale = math.clamp(math.min(maxScaleW, maxScaleH), 0.58, 1.25)
+        local maxScaleH = (vp.Y * 0.70) / BASE_H
+        local targetScale = math.clamp(math.min(maxScaleW, maxScaleH), 0.58, 1.24)
         cardScale.Scale = targetScale
     end
 
@@ -1016,7 +964,7 @@ function HUD.create(STATE, UI, opts)
     local function setPeekOpen(flag)
         peekOpen = flag == true
         peekCard.Visible = peekOpen
-        miniChevron.Text = peekOpen and "▴" or "▾"
+        miniChevron.Rotation = peekOpen and 180 or 0
         miniContainer.Size = peekOpen and UDim2.fromOffset(296, 198) or UDim2.fromOffset(296, 42)
     end
 
@@ -1101,18 +1049,11 @@ function HUD.create(STATE, UI, opts)
         end
     end)
 
-    -- Pure-Executor HUD Bridge State (flushed strictly on pure executor RenderStepped)
+    -- Pure-Executor HUD Bridge State (flushed strictly on executor RenderStepped)
     local pendingTiles = nil
     local tilesDirty = false
-    local pendingSubBar = nil
-    local appliedSubBar = nil
     local pendingStatsText = nil
     local appliedStatsText = nil
-    local pendingModeLabel = nil
-    local appliedModeLabel = nil
-    local pendingWebText = nil
-    local pendingWebActive = false
-    local appliedWebText = nil
 
     -- Real-time FPS, Ping, Runtime, Player Count & Pure-Executor Flush Loop
     local frames = 0
@@ -1149,27 +1090,6 @@ function HUD.create(STATE, UI, opts)
             statsFallbackVal.Text = appliedStatsText
         end
 
-        if pendingSubBar ~= nil and pendingSubBar ~= appliedSubBar then
-            appliedSubBar = pendingSubBar
-            subStatsLbl.Text = appliedSubBar
-        end
-
-        if pendingModeLabel ~= nil and pendingModeLabel ~= appliedModeLabel then
-            appliedModeLabel = pendingModeLabel
-            modeBadge.Text = appliedModeLabel
-            modeBadge.TextColor3 = (appliedModeLabel == "IDLE") and COLORS.TextMuted or COLORS.Success
-        end
-
-        if pendingWebText ~= nil and pendingWebText ~= appliedWebText then
-            appliedWebText = pendingWebText
-            footerLbl.Text = appliedWebText .. "  •  quantumbloxhub-dashboard.vercel.app"
-            footerLbl.TextColor3 = pendingWebActive and COLORS.Success or COLORS.TextDim
-            webDot.BackgroundColor3 = pendingWebActive and COLORS.Success or COLORS.AccentCyan
-            webPillLbl.Text = pendingWebActive and "WEB ACTIVE" or "WEB SYNCED"
-            webPillLbl.TextColor3 = pendingWebActive and COLORS.Success or COLORS.AccentCyan
-            peekStatusTxt.Text = appliedWebText
-        end
-
         -- Update Runtime & Player Count every 1s
         if now - lastRuntimeCheck >= 1 then
             lastRuntimeCheck = now
@@ -1177,7 +1097,7 @@ function HUD.create(STATE, UI, opts)
             sessionVal.Text = rt
             miniRuntime.Text = rt
             bannerMeta.Text = string.format(
-                "%d / %d players  •  PlaceId %s",
+                "%d / %d players  |  PlaceId %s",
                 #Players:GetPlayers(),
                 Players.MaxPlayers or 12,
                 tostring(game.PlaceId)
@@ -1237,33 +1157,23 @@ function HUD.create(STATE, UI, opts)
 
     local api = {}
 
-    function api.setStatTiles(tiles, modeLabel, subBarText)
+    function api.setStatTiles(tiles)
         if type(tiles) == "table" then
             pendingTiles = tiles
             tilesDirty = true
         end
-        if type(modeLabel) == "string" and modeLabel ~= "" then
-            pendingModeLabel = string.upper(modeLabel)
-        end
-        if type(subBarText) == "string" then
-            pendingSubBar = subBarText
-        end
     end
 
-    function api.setStats(lines, modeLabel)
+    function api.setStats(lines)
         if type(lines) == "table" then
             pendingStatsText = table.concat(lines, "\n")
         elseif type(lines) == "string" then
             pendingStatsText = lines
         end
-        if type(modeLabel) == "string" and modeLabel ~= "" then
-            pendingModeLabel = string.upper(modeLabel)
-        end
     end
 
-    function api.setWebStatus(text, isActive)
-        pendingWebText = tostring(text or "Web Control: Connected")
-        pendingWebActive = isActive == true
+    -- Kept as clean no-op for module compatibility (HUD shows clean CONNECTED badge)
+    function api.setWebStatus()
     end
 
     function api.setMinimized(flag)
