@@ -2497,9 +2497,35 @@ function M.init(ctx)
             local foundCount = getIndexStats()
             local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
             local tradeableItems = collectTradeableItems()
+            local invCounts = {
+                Units = totalOwnedAll,
+                Artifacts = #tradeableItems,
+            }
+            local addedInv = 0
+            for _, item in ipairs(tradeableItems) do
+                local disp = tostring(item.display or item.key or "")
+                local dispLow = string.lower(disp)
+                local st = math.max(0, math.floor(tonumber(item.stock) or 0))
+                if dispLow == "gems" and st > gems then
+                    gems = st
+                elseif dispLow:find("enchanted dice", 1, true) and st > dice then
+                    dice = st
+                elseif dispLow:find("summon scroll", 1, true) and st > scrolls then
+                    scrolls = st
+                end
+                if disp ~= "" and #disp <= 38 and addedInv < 20 then
+                    invCounts[disp] = st
+                    addedInv = addedInv + 1
+                end
+            end
+            invCounts["Gems"] = tonumber(gems) or 0
+            invCounts["Enchanted Dice"] = tonumber(dice) or 0
+            invCounts["Summon Scroll"] = tonumber(scrolls) or 0
+
             local currentZone = (mg and tonumber(mg.CurrentZone)) or 1
             local modeStr = mam.autoTradeItem and "Auto Trade Item"
-                or (mam.autoTradeIndex and "Auto Trade Index" or "Idle")
+                or (mam.autoTradeBackIndex and "Auto Trade Back Index"
+                or (mam.autoTradeIndex and "Auto Trade Index" or "Idle"))
             return {
                 currency = tonumber(gems) or 0,
                 specialCurrencies = {
@@ -2508,10 +2534,7 @@ function M.init(ctx)
                     summonScroll = scrolls,
                     units = totalOwnedAll,
                 },
-                inventoryCounts = {
-                    Units = totalOwnedAll,
-                    Artifacts = #tradeableItems,
-                },
+                inventoryCounts = invCounts,
                 progress = string.format("Zone %d • %d Found", currentZone, foundCount),
                 activity = string.format("%s (%s)", modeStr, tostring(mam.selectedZoneLabel)),
             }

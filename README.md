@@ -1,75 +1,82 @@
 # QUANTUMBLOXHUB
 
-Modular multi-map Roblox script hub built on **WindUI** (`QuantumBlue` theme, Toggle Key: `RightShift`).  
-Each supported game runs inside its own isolated module under `games/` with reload-safe lifecycle cleanup and zero cross-map contamination.
+Web-controlled modular multi-map Roblox automation suite featuring a **Minimalist Workspace In-Game HUD** (`Midnight Navy + Sky Cyan`, official `assets/logo.png`) and a full **Control Dashboard** at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
 
-## Quick Loader (License Required)
+---
 
-QUANTUMBLOXHUB supports **two loader modes** per map (both validate `PlaceId` automatically and display an English `Wrong Loader` alert if executed in the wrong map):
+## Quick Loader (License & Redeem Required)
 
-- **Option 1 — 1-Line Loader (In-Game License Gate UI):**
+1. Obtain a license key (`QBH-XXXX-XXXX-XXXX`) from the **QUANTUMBLOXHUB Owner / Developer**.
+2. Sign in at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys** → **Redeem License** to bind the key to your account.
+3. Execute one of the two loader modes in Roblox (both validate `PlaceId` automatically and show a `Wrong Loader` modal if run in the wrong map):
+
+- **Option 1 — 1-Line Loader (Opens In-Game License Gate UI):**
 ```lua
 loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
 
-- **Option 2 — With `_G.qbh_key` (Auto-Verify on Execute):**
+- **Option 2 — Pre-Keyed Loader (`_G.qbh_key` Optional):**
 ```lua
 _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
 loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
 
-Dedicated per-map endpoints:
+### Dedicated Per-Map Endpoints
 - **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
 - **Toilet Tower Defense:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/toilet-tower-defense`
 - **Own A World:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/own-a-world`
 
-## Supported Games & Standalone Endpoints
+---
 
-| Game | Version | PlaceId | GameId | Key Features |
+## Key Capabilities
+
+### 1. Minimalist In-Game Workspace HUD (`core/hud.lua`)
+- **Wide Responsive Layout:** Auto-scales smoothly for both **Fullscreen** and **Windowed** Roblox clients via `UIScale` + `ViewportSize`.
+- **Clean Focus:** Single `Dashboard` sidebar item, unified `GothamSSm` typography, pure geometric icons, real Roblox player avatar, official game icon, and a clean **`CONNECTED`** badge.
+- **Core Metrics:** Displays live **Username**, **FPS**, **Latency (`ms`)**, **Session Runtime**, and a **6-Tile Player Statistics Grid** updated via a Pure-Executor HUD Bridge (Adonis-safe).
+- **Top-Center Minimize Pill:** Minimizes cleanly to a centered top bar displaying `assets/logo.png` + real-time **Total Runtime** with a **Quick-Peek Telemetry Dropdown** and 1-click **Back to Dashboard** restore.
+
+### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
+- **Home Hub Landing:** Default overview with role badge (`OWNER / DEV` vs `USER`), license status, live account totals, and supported games showcase.
+- **Per-Map Navigation (`Active Accounts`):** Clean 3-tab structure per map: **`TRACKER`**, **`REMOTE CONTROL`**, and **`HISTORY`**.
+- **Unified `AUTO TRADE` Panel (My Anime Mine):**
+  - **Target Player** auto-populated dropdown from live `serverPlayers` (with manual fallback).
+  - **Auto Accept Trade**, **Auto Ready & Confirm**, **Auto Trade Index**, **Auto Trade Back Index**, and **Anti-AFK Protection**.
+  - **Filter Rarity Units (Multi-Select)** (`Common` → `Secret`).
+  - **Auto Trade Index Zones (Multi-Select)** with all 16 official named zones (`Zone 1 — The Underground` through `Zone 16 — Glasslake`).
+  - **`AUTO TRADE ITEM`** integrated inside `AUTO TRADE` with **real-time owned inventory stocks**, stock clamping, `MAX` shortcut, and official item PNG icons from the Centralized Asset Registry.
+- **Card Line `HISTORY`:** Unified trade & activity cards with official item/unit icons and global/per-card **`SHOW ALL` / `OFF ALL`** toggles.
+
+---
+
+## Supported Games
+
+| Game | Version | PlaceId | GameId | Architecture |
 | :--- | :--- | :--- | :--- | :--- |
-| **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation, live dashboard & common settings |
-| **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Auto Play / Difficulty Vote, Auto Place Best Spot (tiered unit selection & wave-based Auto Sell), Auto Upgrade, Auto Skip Wave, Auto Next & Replay Match |
-| **My Anime Mine** | `v1.4.0` | `79389059854988` | `10740316645` | Modern compact Dashboard, unified **Auto Trade** hub combining **Auto Trade Index** (official Zone Filter `Z1`–`Z16` & Multi-Batch `> 8` units) and **Auto Trade Item** (Multi-Select inventory items with custom per-item/bulk amounts for Gems, Enchanted Dice, Summon Scroll, Potions, Pickaxes, etc.), Auto Accept Trade, Auto Ready & structured Trade History + server `RecentTrades` sync |
+| **My Anime Mine** | `v2.0.0` | `79389059854988` | `10740316645` | Web-Controlled Unified `AUTO TRADE` + Wide Minimalist HUD (zero `__namecall` hook, Adonis-safe) |
+| **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Isolated Auto Play, Best Spot Placement, Auto Upgrade, Auto Skip & Telemetry |
+| **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation & Telemetry |
 
-### Per-Map Standalone Loaders
-
-- **Own A World**:
-```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/own-a-world.lua?t=" .. tostring(os.time())))()
-```
-
-- **Toilet Tower Defense**:
-```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/toilet-tower-defense.lua?t=" .. tostring(os.time())))()
-```
-
-- **My Anime Mine**:
-```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/games/my-anime-mine.lua?t=" .. tostring(os.time())))()
-```
+---
 
 ## Project Structure
 
 ```text
 QUANTUMBLOXHUB/
-├── main.lua                        # Central router (PlaceId / GameId detection + fallback)
+├── main.lua                        # Central router, PlaceId check, License Gate, BOM-safe safeLoad
 ├── core/
-│   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager, __namecall hook
-│   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme, logo & common Settings tab
-│   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path/URL)
-│   └── telemetry.lua               # Adaptive dashboard telemetry sender (dedup, debounce, backoff)
+│   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager
+│   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme & logo loader
+│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.1.0) + Top-Center Runtime Pill
+│   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
+│   ├── license.lua                 # Mandatory License Gate & Wrong Loader modal UI
+│   └── telemetry.lua               # Adaptive heartbeat + piggybacked Remote Config + serverPlayers
 ├── games/
-│   ├── own-a-world.lua             # Isolated module for Own A World
-│   ├── toilet-tower-defense.lua    # Isolated module for Toilet Tower Defense
-│   └── my-anime-mine.lua           # Isolated module for My Anime Mine
+│   ├── own-a-world.lua             # Isolated module: Own A World
+│   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense
+│   └── my-anime-mine.lua           # Isolated module: My Anime Mine
 ├── assets/
-│   └── logo.png                    # Hub topbar logo
-├── AGENTS.md                       # Architecture, isolation & development rules
-└── README.md                       # Documentation & loader endpoints
+│   └── logo.png                    # Official QB logo
+├── AGENTS.md                       # Architecture, isolation & verification rules
+└── README.md                       # Documentation & loader guide
 ```
-
-## Adding a New Game Module
-
-1. Create an isolated module at `games/<slug>.lua` exporting `M.init(ctx)` and a standalone guard (`if not genv.__QBX_ROUTER_LOADING then M.init() end`).
-2. Register its `id`, `name`, `version`, `placeIds`, `gameIds`, and `path` in `core/registry.lua`.
-3. Follow all isolation, cleanup, and English UI conventions documented in `AGENTS.md`.
