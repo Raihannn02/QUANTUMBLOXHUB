@@ -140,6 +140,12 @@ local function createTelemetry(STATE, defaultGameId)
                 table.insert(parts, "inv:" .. k .. "=" .. tostring(math.floor(tonumber(metrics.inventoryCounts[k]) or 0)))
             end
         end
+        if type(metrics.liveBatch) == "table" and metrics.liveBatch.active then
+            local lb = metrics.liveBatch
+            table.insert(parts, "lb:" .. tostring(lb.mode or "") .. ":" .. tostring(lb.currentZone or "") .. ":" .. tostring(lb.currentBatch or 0) .. "/" .. tostring(lb.totalBatches or 0) .. ":" .. tostring(lb.stage or ""))
+        else
+            table.insert(parts, "lb:hidden")
+        end
         return table.concat(parts, "|")
     end
 
@@ -219,12 +225,16 @@ local function createTelemetry(STATE, defaultGameId)
             uptimeSeconds = math.floor(os.clock() - startClock),
             appliedRemoteRevision = tonumber(telemetry.remoteRevision) or 0,
             serverPlayers = serverPlayers,
+            liveBatch = (type(metrics.liveBatch) == "table" and metrics.liveBatch.active) and metrics.liveBatch or nil,
         }
 
         if type(eventItem) == "table" then
             payload.eventMessage = eventItem.eventMessage
             payload.eventLevel = eventItem.eventLevel
             payload.trade = eventItem.trade
+            if type(eventItem.autoCompletedControls) == "table" then
+                payload.autoCompletedControls = eventItem.autoCompletedControls
+            end
         elseif metrics.eventMessage or metrics.trade then
             payload.eventMessage = metrics.eventMessage
             payload.eventLevel = metrics.eventLevel
@@ -359,16 +369,20 @@ local function createTelemetry(STATE, defaultGameId)
         return readPingMs()
     end
 
-    function telemetry.pushEvent(level, message, trade)
+    function telemetry.pushEvent(level, message, trade, extra)
         local cfg = readConfig()
         if not cfg or not requestFn then
             return
         end
-        table.insert(pendingEvents, {
+        local item = {
             eventLevel = level or "INFO",
             eventMessage = message,
             trade = trade,
-        })
+        }
+        if type(extra) == "table" and type(extra.autoCompletedControls) == "table" then
+            item.autoCompletedControls = extra.autoCompletedControls
+        end
+        table.insert(pendingEvents, item)
         while #pendingEvents > 12 do
             table.remove(pendingEvents, 1)
         end
