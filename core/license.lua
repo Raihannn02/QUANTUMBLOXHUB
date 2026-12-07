@@ -146,7 +146,7 @@ function License.applyVerifiedKey(validKey, gameId)
     existing.Endpoint = existing.Endpoint or TELEMETRY_ENDPOINT
     existing.GameId = gameId or existing.GameId
     existing.HeartbeatInterval = math.max(8, tonumber(existing.HeartbeatInterval) or 15)
-    existing.IdleInterval = math.max(existing.HeartbeatInterval, tonumber(existing.IdleInterval) or 35)
+    existing.IdleInterval = math.max(existing.HeartbeatInterval, math.min(25, tonumber(existing.IdleInterval) or 25))
     genv.QBH_CONFIG = existing
 end
 

@@ -18,7 +18,7 @@ local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
 local DEFAULT_ACTIVE_INTERVAL = 15
-local DEFAULT_IDLE_INTERVAL = 35
+local DEFAULT_IDLE_INTERVAL = 25
 local MIN_INTERVAL = 8
 
 local function createTelemetry(STATE, defaultGameId)
@@ -114,6 +114,7 @@ local function createTelemetry(STATE, defaultGameId)
     local function buildFingerprint(metrics)
         local parts = {
             tostring(math.floor(tonumber(metrics.currency) or 0)),
+            tostring(metrics.currencyFormatted or ""),
             tostring(metrics.progress or ""),
             tostring(metrics.activity or ""),
         }
@@ -143,8 +144,20 @@ local function createTelemetry(STATE, defaultGameId)
     local function collectMetrics(overrideMetrics)
         local metrics = {}
         if type(telemetry.provider) == "function" then
-            local ok, provided = pcall(telemetry.provider)
-            if ok and type(provided) == "table" then
+            -- Run provider in an isolated child thread so requiring game ModuleScripts
+            -- never lowers the Luau thread identity of the HTTP heartbeat coroutine.
+            local done = false
+            local okProvider = false
+            local provided = nil
+            task.spawn(function()
+                okProvider, provided = pcall(telemetry.provider)
+                done = true
+            end)
+            local deadline = os.clock() + 3
+            while not done and os.clock() < deadline do
+                task.wait(0.05)
+            end
+            if okProvider and type(provided) == "table" then
                 for k, v in pairs(provided) do
                     metrics[k] = v
                 end
@@ -156,7 +169,7 @@ local function createTelemetry(STATE, defaultGameId)
             end
         end
         if metrics.currency == nil then
-            metrics.currency = readLeaderstatNumber({ "Gems", "Cash", "Coins", "Money" })
+            metrics.currency = readLeaderstatNumber({ "Cash", "Money", "Coins", "Gems" })
         end
         return metrics
     end
@@ -181,6 +194,11 @@ local function createTelemetry(STATE, defaultGameId)
             end
         end
 
+        local numericCurrency = tonumber(metrics.currency) or 0
+        if numericCurrency ~= numericCurrency or numericCurrency == math.huge or numericCurrency == -math.huge or numericCurrency < 0 then
+            numericCurrency = 0
+        end
+
         local payload = {
             gameId = cfg.gameId or telemetry.gameId,
             placeId = game.PlaceId,
@@ -188,7 +206,8 @@ local function createTelemetry(STATE, defaultGameId)
             displayName = LocalPlayer.DisplayName,
             robloxUserId = LocalPlayer.UserId,
             jobId = game.JobId,
-            currency = tonumber(metrics.currency) or 0,
+            currency = numericCurrency,
+            currencyFormatted = (type(metrics.currencyFormatted) == "string" and metrics.currencyFormatted ~= "") and metrics.currencyFormatted or nil,
             specialCurrencies = type(metrics.specialCurrencies) == "table" and metrics.specialCurrencies or {},
             inventoryCounts = type(metrics.inventoryCounts) == "table" and metrics.inventoryCounts or {},
             fps = currentFps,
@@ -262,13 +281,13 @@ local function createTelemetry(STATE, defaultGameId)
             return true
         end
 
-        -- Exponential backoff on 429 / 5xx / transient network errors
-        consecutiveErrors = math.min(consecutiveErrors + 1, 6)
+        -- Bounded exponential backoff on 429 / 5xx / transient network errors (10s -> 20s -> 40s -> 60s max)
+        consecutiveErrors = math.min(consecutiveErrors + 1, 5)
         local retryAfter = 0
         if okReq and type(res) == "table" and type(res.Headers) == "table" then
             retryAfter = tonumber(res.Headers["Retry-After"] or res.Headers["retry-after"]) or 0
         end
-        local backoff = math.max(retryAfter, math.min(240, 30 * (2 ^ (consecutiveErrors - 1))))
+        local backoff = math.max(retryAfter, math.min(60, 10 * (2 ^ (consecutiveErrors - 1))))
         nextAllowedPushAt = os.clock() + backoff
         telemetry.lastError = statusCode > 0 and ("HTTP " .. tostring(statusCode)) or tostring(res)
         return false
@@ -280,6 +299,14 @@ local function createTelemetry(STATE, defaultGameId)
         end
         if type(providerFn) == "function" then
             telemetry.provider = providerFn
+            if started and STATE.alive() then
+                task.spawn(function()
+                    task.wait(0.25)
+                    if STATE.alive() and (telemetry.lastPushAt == 0 or (os.clock() - telemetry.lastPushAt) >= 3) then
+                        telemetry.pushNow()
+                    end
+                end)
+            end
         end
     end
 
@@ -374,9 +401,9 @@ local function createTelemetry(STATE, defaultGameId)
             end
         end)
 
-        -- Adaptive heartbeat loop (30s active, 60s idle keepalive when unchanged)
+        -- Adaptive heartbeat loop (15s active when metrics change, 25s idle keepalive when unchanged)
         STATE.spawn(function()
-            task.wait(2)
+            task.wait(1)
             while STATE.alive() and genv.__QBH_TELEMETRY_TOKEN__ == runToken do
                 local cfg = readConfig()
                 if cfg and requestFn then
@@ -398,10 +425,10 @@ local function createTelemetry(STATE, defaultGameId)
                             lastFingerprint = fp
                         end
                     end
-                    task.wait(5)
+                    task.wait(2)
                 else
                     -- Standby mode when QBH_CONFIG.ApiKey is not set (0 HTTP requests)
-                    task.wait(10)
+                    task.wait(5)
                 end
             end
         end)

@@ -2489,6 +2489,33 @@ function M.init(ctx)
         Telemetry.registerProvider("my-anime-mine", function()
             local mg = getMineData()
             local cfg = getModule("MineConfig")
+
+            -- Strictly read Cash / Money ($) separately from Gems
+            local cashStr = "$0"
+            local cashNum = 0
+            local ls = LocalPlayer and LocalPlayer:FindFirstChild("leaderstats")
+            local cashVal = ls and (ls:FindFirstChild("Cash") or ls:FindFirstChild("Money"))
+            if cashVal and cashVal.Value ~= nil then
+                if type(cashVal.Value) == "number" then
+                    cashNum = cashVal.Value
+                    cashStr = "$" .. formatNumber(cashVal.Value)
+                else
+                    local s = tostring(cashVal.Value)
+                    if s ~= "" then
+                        cashStr = s
+                    end
+                end
+            end
+            local rawMgCash = mg and tonumber(mg.Cash or mg.Money)
+            if rawMgCash and rawMgCash == rawMgCash and rawMgCash ~= math.huge and rawMgCash >= 0 then
+                if cashNum == 0 then
+                    cashNum = rawMgCash
+                end
+                if cashStr == "$0" and rawMgCash > 0 then
+                    cashStr = "$" .. formatNumber(rawMgCash)
+                end
+            end
+
             local gems = (mg and cfg and type(cfg.GetGemCount) == "function" and select(2, pcall(cfg.GetGemCount, mg)))
                 or (mg and tonumber(mg.Gems))
                 or 0
@@ -2527,7 +2554,8 @@ function M.init(ctx)
                 or (mam.autoTradeBackIndex and "Auto Trade Back Index"
                 or (mam.autoTradeIndex and "Auto Trade Index" or "Idle"))
             return {
-                currency = tonumber(gems) or 0,
+                currency = cashNum,
+                currencyFormatted = cashStr,
                 specialCurrencies = {
                     gems = tonumber(gems) or 0,
                     enchantedDice = dice,
