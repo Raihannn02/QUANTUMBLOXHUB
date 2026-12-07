@@ -170,6 +170,17 @@ local function createTelemetry(STATE, defaultGameId)
             return false
         end
 
+        local serverPlayers = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p ~= LocalPlayer then
+                table.insert(serverPlayers, {
+                    username = p.Name,
+                    displayName = p.DisplayName,
+                    userId = p.UserId,
+                })
+            end
+        end
+
         local payload = {
             gameId = cfg.gameId or telemetry.gameId,
             placeId = game.PlaceId,
@@ -186,6 +197,7 @@ local function createTelemetry(STATE, defaultGameId)
             activity = tostring(metrics.activity or "Connected"),
             uptimeSeconds = math.floor(os.clock() - startClock),
             appliedRemoteRevision = tonumber(telemetry.remoteRevision) or 0,
+            serverPlayers = serverPlayers,
         }
 
         if type(eventItem) == "table" then

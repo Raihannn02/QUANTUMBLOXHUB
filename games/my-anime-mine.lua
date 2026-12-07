@@ -68,15 +68,18 @@ function M.init(ctx)
     mam.ping = mam.ping or 0
     mam.players = mam.players or #Players:GetPlayers()
 
-    -- Auto Trade Index & Auto Trade Item configuration (streamlined & safe defaults)
+    -- Auto Trade Index, Auto Trade Back Index & Auto Trade Item configuration
     mam.autoTradeIndex = false
+    mam.autoTradeBackIndex = false
     mam.autoTradeItem = false
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
     mam.targetLabel = mam.targetLabel or "Not selected"
     mam.selectedZoneKey = mam.selectedZoneKey or "ALL"
+    mam.selectedZoneKeys = mam.selectedZoneKeys or { ALL = true } -- Multi-select zone set
     mam.selectedZoneLabel = mam.selectedZoneLabel or "All Zones"
+    mam.selectedRarities = mam.selectedRarities or {} -- Multi-select rarity set (empty = all rarities)
     mam.keepDuplicatesOnly = (mam.keepDuplicatesOnly == nil) and true or (mam.keepDuplicatesOnly == true)
     mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
 
@@ -88,7 +91,7 @@ function M.init(ctx)
     mam.itemStatusText = "Idle — Select items, set amounts, then enable Start Auto Trade Item."
 
     local function isSenderActive()
-        return mam.autoTradeIndex == true or mam.autoTradeItem == true
+        return mam.autoTradeIndex == true or mam.autoTradeItem == true or mam.autoTradeBackIndex == true
     end
 
     -- Background anti-spam & rate-limit guards
@@ -514,8 +517,24 @@ function M.init(ctx)
                     totalOwnedAll = totalOwnedAll + 1
                 end
 
-                local matchesZone = (zoneKeyFilter == "ALL") or (entryZoneKey == zoneKeyFilter)
-                if matchesZone then
+                local matchesZone = false
+                if type(zoneKeyFilter) == "table" then
+                    matchesZone = (zoneKeyFilter.ALL == true) or (zoneKeyFilter[entryZoneKey] == true)
+                elseif zoneKeyFilter == "ALL" then
+                    matchesZone = true
+                elseif type(mam.selectedZoneKeys) == "table" and next(mam.selectedZoneKeys) ~= nil and zoneKeyFilter == mam.selectedZoneKey then
+                    matchesZone = (mam.selectedZoneKeys.ALL == true) or (mam.selectedZoneKeys[entryZoneKey] == true)
+                else
+                    matchesZone = (entryZoneKey == zoneKeyFilter)
+                end
+
+                local unitRarityLow = string.lower(tostring(e.Rarity or "Common"))
+                local matchesRarity = true
+                if type(mam.selectedRarities) == "table" and next(mam.selectedRarities) ~= nil then
+                    matchesRarity = mam.selectedRarities[unitRarityLow] == true
+                end
+
+                if matchesZone and matchesRarity then
                     if not seenOwnedInZone[unitName] then
                         seenOwnedInZone[unitName] = true
                         totalOwnedInZone = totalOwnedInZone + 1
@@ -859,19 +878,27 @@ function M.init(ctx)
             local summaryItems = formatUnitSummary(units)
             local partnerTag = "@" .. tostring(entry.targetName or "Unknown")
             local totalQty = 0
+            local structuredItems = {}
             for _, u in ipairs(entry.units) do
-                totalQty = totalQty + math.max(1, tonumber(u.count) or 1)
+                local q = math.max(1, tonumber(u.count) or 1)
+                totalQty = totalQty + q
+                table.insert(structuredItems, {
+                    name = tostring(u.display or u.name or u.key or "Unit"),
+                    quantity = q,
+                    rarity = tostring(u.rarity or (entry.zoneLabel == "Item Trade" and "ITEM" or "UNIT")),
+                })
             end
             Telemetry.pushEvent(
                 "TRADE",
                 string.format("[%s] %s -> %s (%s)", tostring(entry.zoneLabel), summaryItems, partnerTag, tostring(entry.batchLabel ~= "" and entry.batchLabel or "Trade")),
                 {
                     itemName = summaryItems,
-                    rarity = entry.zoneLabel == "Item Trade" and "ITEM" or "INDEX",
+                    rarity = entry.zoneLabel == "Item Trade" and "ITEM" or (entry.zoneLabel == "Trade Back Index" and "TRADE BACK" or "INDEX"),
                     action = entry.batchLabel == "Received" and "BUY" or "TRADE",
                     price = 0,
                     quantity = math.max(1, totalQty),
                     counterparty = partnerTag,
+                    items = structuredItems,
                 }
             )
         end
@@ -1961,6 +1988,108 @@ function M.init(ctx)
         return "ALL", "All Zones"
     end
 
+    local autoTradeBackRunToken = 0
+
+    local function stopAutoTradeBack(reason)
+        autoTradeBackRunToken = autoTradeBackRunToken + 1
+        mam.autoTradeBackIndex = false
+        if reason then
+            setTradeStatus("Trade Back stopped — " .. tostring(reason))
+        end
+    end
+
+    local function collectTradeBackUnits(targetUserId)
+        local mg = getMineData()
+        local inv = getModule("MineInventory")
+        if not mg or not inv or type(inv.Collect) ~= "function" or not targetUserId then
+            return {}
+        end
+        local receivedFromTarget = {}
+        local recent = mg.RecentTrades
+        if type(recent) == "table" then
+            for _, rec in ipairs(recent) do
+                if type(rec) == "table" and tonumber(rec.PartnerUserId) == tonumber(targetUserId) then
+                    local recList = rec.ReceivedItems or rec.PartnerItems or rec.Received
+                    if type(recList) == "table" then
+                        for _, it in ipairs(recList) do
+                            local nm = type(it) == "table" and tostring(it.Name or it.Key or it.Display or "") or tostring(it)
+                            if nm ~= "" then
+                                receivedFromTarget[string.lower(nm)] = true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        local allEligible = collectTradeableUnits(nil, mam.selectedZoneKeys)
+        local out = {}
+        for _, u in ipairs(allEligible) do
+            local nLow = string.lower(tostring(u.name or ""))
+            local kLow = string.lower(tostring(u.key or ""))
+            if next(receivedFromTarget) == nil or receivedFromTarget[nLow] or receivedFromTarget[kLow] then
+                table.insert(out, u)
+            end
+        end
+        return out
+    end
+
+    local function startAutoTradeBackLoop()
+        autoTradeBackRunToken = autoTradeBackRunToken + 1
+        local token = autoTradeBackRunToken
+        STATE.spawn(function()
+            local completedBatches = 0
+            local consecutiveFails = 0
+            while STATE.alive() and mam.autoTradeBackIndex and autoTradeBackRunToken == token do
+                local ready, readyErr = isTradingReady()
+                if not ready then
+                    setTradeStatus("Trade Back paused — " .. tostring(readyErr))
+                    task.wait(2.0)
+                elseif not mam.targetUserId then
+                    setTradeStatus("Trade Back waiting — Select Target Player.")
+                    task.wait(1.5)
+                else
+                    local targetPlayer = findPlayerByUserId(mam.targetUserId)
+                    if not targetPlayer then
+                        stopAutoTradeBack("Target left server")
+                        break
+                    end
+                    local eligible = collectTradeBackUnits(targetPlayer.UserId)
+                    if #eligible == 0 then
+                        setTradeStatus("Trade Back idle — Waiting for received index units...")
+                        task.wait(3.0)
+                    else
+                        local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
+                        local batch = {}
+                        for i = 1, math.min(maxStacks, #eligible) do
+                            table.insert(batch, eligible[i])
+                        end
+                        local prevIdxFlag = mam.autoTradeIndex
+                        mam.autoTradeIndex = true
+                        local outcome = executeOneTradeBatch(targetPlayer, "Trade Back Index", batch, completedBatches + 1, math.ceil(#eligible / maxStacks), autoTradeRunToken)
+                        mam.autoTradeIndex = prevIdxFlag
+                        if outcome == "success" then
+                            consecutiveFails = 0
+                            completedBatches = completedBatches + 1
+                            waitForSettleBetweenBatches(targetPlayer, function()
+                                return mam.autoTradeBackIndex and autoTradeBackRunToken == token
+                            end, 10)
+                            task.wait(DEFAULT_TRADE_DELAY)
+                        elseif outcome == "stopped" then
+                            break
+                        else
+                            consecutiveFails = consecutiveFails + 1
+                            if consecutiveFails >= MAX_CONSECUTIVE_FAILS then
+                                stopAutoTradeBack("Too many failed attempts")
+                                break
+                            end
+                            task.wait(math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5))
+                        end
+                    end
+                end
+            end
+        end)
+    end
+
     local function applyRemoteControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
@@ -2008,10 +2137,40 @@ function M.init(ctx)
             end
         end
 
-        -- 4. Zone & Auto Trade Index
-        local zKey, zLabel = resolveZoneFromRemote(controls.tradeIndexZone)
-        mam.selectedZoneKey = zKey
-        mam.selectedZoneLabel = zLabel
+        -- 4. Multi-Select Rarity Filters (empty = all rarities)
+        local nextRarities = {}
+        if type(controls.rarityFilters) == "table" then
+            for _, r in ipairs(controls.rarityFilters) do
+                if type(r) == "string" and r ~= "" then
+                    nextRarities[string.lower(r)] = true
+                end
+            end
+        end
+        mam.selectedRarities = nextRarities
+
+        -- 5. Multi-Select Zones & Auto Trade Index
+        local nextZoneSet = {}
+        local zoneLabels = {}
+        if type(controls.tradeIndexZones) == "table" and #controls.tradeIndexZones > 0 then
+            for _, zStr in ipairs(controls.tradeIndexZones) do
+                local zk, zl = resolveZoneFromRemote(zStr)
+                nextZoneSet[zk] = true
+                table.insert(zoneLabels, zl)
+            end
+        else
+            local zk, zl = resolveZoneFromRemote(controls.tradeIndexZone)
+            nextZoneSet[zk] = true
+            table.insert(zoneLabels, zl)
+        end
+        if nextZoneSet.ALL then
+            mam.selectedZoneKey = "ALL"
+            mam.selectedZoneKeys = { ALL = true }
+            mam.selectedZoneLabel = "All Zones"
+        else
+            mam.selectedZoneKeys = nextZoneSet
+            mam.selectedZoneKey = next(nextZoneSet) or "ALL"
+            mam.selectedZoneLabel = (#zoneLabels == 1) and zoneLabels[1] or (tostring(#zoneLabels) .. " Zones")
+        end
 
         local nextIndex = controls.autoTradeIndex == true
         if nextIndex and not mam.autoTradeIndex then
@@ -2019,6 +2178,15 @@ function M.init(ctx)
             startAutoTradeLoop()
         elseif not nextIndex and mam.autoTradeIndex then
             stopAutoTrade("Disabled via Web Remote Control")
+        end
+
+        -- 6. Auto Trade Back Index
+        local nextTradeBack = controls.autoTradeBackIndex == true
+        if nextTradeBack and not mam.autoTradeBackIndex then
+            mam.autoTradeBackIndex = true
+            startAutoTradeBackLoop()
+        elseif not nextTradeBack and mam.autoTradeBackIndex then
+            stopAutoTradeBack("Disabled via Web Remote Control")
         end
 
         -- 5. Multi-Select Auto Trade Items
@@ -2297,6 +2465,7 @@ function M.init(ctx)
 
     STATE.onCleanup(function()
         stopAutoTrade("Module cleanup")
+        stopAutoTradeBack("Module cleanup")
         stopAutoTradeItem("Module cleanup")
         stopAutoReadyLoop()
         currentSession = nil
