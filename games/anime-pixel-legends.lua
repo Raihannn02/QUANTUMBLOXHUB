@@ -1,11 +1,11 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.1.0 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.0 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
     Architecture & Safety:
       - Zero hookmetamethod / __namecall hooks.
-      - Uses official game modules (ReplicatedStorage.Client.UI, Shared.Net) and Remotes safely via pcall.
+      - Uses official game modules (ReplicatedStorage.Client.UI, StoryUI, Shared.Net, Story, Defs, Equip, Pets, Tavern, Balance).
       - Shared Battle Mode Coordinator (activeBattleOwner) prevents Story / Boss Rush / Raid / World Boss collisions.
       - Check Availability First (Zero Spam) with per-action cooldown backoff, cancellation tokens & full cleanup.
       - Rich live telemetry synced to Tracker (Gems, Team Power, Wave, Fighters, Gear, Pets, Scrolls, Crests, Ore, Bags, Summons, Trades).
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.1.0"
+    local HUB_VERSION = ctx.version or "v1.2.0"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -305,7 +305,8 @@ function M.init(ctx)
                         setCooldown("wave_reset", 15)
                         safeInvoke("Story", "leave")
                     end
-                    -- Auto Story (official Story:InvokeServer("run", stageNum, diffId) + StoryUI.SetAuto)
+                    -- Auto Story (official Story:InvokeServer("start", stageNum, diffId) + StoryUI.SetAuto)
+                    -- Respects Story Power Gate, Fallback to Infinite Waves, World 2 stages, and Mode Priority.
                     local resting = c.restAfterRepeatedLosses and os.clock() < apl.restUntil
                     local eventPriorityBusy = (c.modePriority == "Event First") and (apl.activeBattleOwner == "EVENT")
                     if c.autoStory and not resting and not eventPriorityBusy and not isCoolingDown("auto_story") then
@@ -326,28 +327,75 @@ function M.init(ctx)
                         end
 
                         local inStory = storyUI and type(storyUI.InStory) == "function" and select(2, pcall(storyUI.InStory)) == true
-                        if not inStory then
-                            local targetStage = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
-                            if not c.replaySameStage and storyMod and type(storyMod.Prog) == "function" and type(storyMod.Unlocked) == "function" then
-                                local okP, prog = pcall(storyMod.Prog, d, diffId)
-                                if okP and type(prog) == "table" then
-                                    local maxStage = tonumber(storyMod.Count1) or 45
-                                    local found = nil
-                                    for i = 1, maxStage do
-                                        if storyMod.Unlocked(prog, i) and (prog[i] or 0) == 0 then
+                        local targetStage = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
+                        if not c.replaySameStage and storyMod and type(storyMod.Prog) == "function" and type(storyMod.Unlocked) == "function" then
+                            local okP, prog = pcall(storyMod.Prog, d, diffId)
+                            if okP and type(prog) == "table" then
+                                local w2Open = type(storyMod.World2Open) == "function" and select(2, pcall(storyMod.World2Open, d)) == true
+                                local maxStage = (w2Open and tonumber(storyMod.Count)) or tonumber(storyMod.Count1) or 45
+                                local found = nil
+                                for i = 1, maxStage do
+                                    if storyMod.Unlocked(prog, i) and (prog[i] or 0) == 0 then
+                                        found = i
+                                        break
+                                    end
+                                end
+                                -- If all unlocked stages cleared, pick last unlocked stage or stage 1
+                                if not found then
+                                    for i = maxStage, 1, -1 do
+                                        if storyMod.Unlocked(prog, i) then
                                             found = i
                                             break
                                         end
                                     end
-                                    targetStage = found or 1
+                                end
+                                targetStage = found or 1
+                            end
+                        end
+
+                        -- Story Power Gate check (prevents looping into unwinnable stages)
+                        local powerGateBlocked = false
+                        if c.storyPowerGate and storyMod and type(storyMod.RecPower) == "function" then
+                            local okRec, recPow = pcall(storyMod.RecPower, targetStage, diffId)
+                            local curPow = tonumber(LocalPlayer:GetAttribute("Power")) or 0
+                            local minPct = math.max(10, math.min(300, tonumber(c.storyRecommendedPowerPct) or 95))
+                            if okRec and type(recPow) == "number" and recPow > 0 and curPow > 0 then
+                                if curPow < (recPow * (minPct / 100)) then
+                                    powerGateBlocked = true
                                 end
                             end
+                        end
+
+                        if powerGateBlocked then
+                            if inStory and c.fallbackInfiniteWaves then
+                                setCooldown("auto_story", 10)
+                                safeInvoke("Story", "leave")
+                                apl.activeBattleOwner = nil
+                                apl.activeModeLabel = "Infinite Waves (Power Gate)"
+                            elseif not inStory then
+                                apl.activeBattleOwner = nil
+                                apl.activeModeLabel = c.fallbackInfiniteWaves
+                                    and ("Infinite Waves (Power Gate S" .. tostring(targetStage) .. ")")
+                                    or ("Story Standby (Power Gate S" .. tostring(targetStage) .. ")")
+                                setCooldown("auto_story", 8)
+                            end
+                        elseif not inStory then
                             apl.activeBattleOwner = "STORY"
                             apl.activeModeLabel = c.replaySameStage
                                 and ("Story Replay S" .. tostring(targetStage))
                                 or ("Auto Story S" .. tostring(targetStage))
                             setCooldown("auto_story", 6)
-                            safeInvoke("Story", "run", targetStage, diffId)
+                            local okS, resS = safeInvoke("Story", "start", targetStage, diffId)
+                            if okS and type(resS) == "table" and resS.ok == false then
+                                -- Server rejected start (e.g. locked or busy); backoff cleanly
+                                setCooldown("auto_story", 10)
+                                apl.activeBattleOwner = nil
+                            end
+                        else
+                            apl.activeBattleOwner = "STORY"
+                            apl.activeModeLabel = c.replaySameStage
+                                and ("In Story Replay S" .. tostring(targetStage))
+                                or ("In Story S" .. tostring(targetStage))
                         end
                     end
                 end
@@ -409,10 +457,14 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Claim Quests, Achievements & Rewards (throttled)
+                    -- Auto Claim Quests, Achievements, Daily & Offline Rewards (throttled)
                     if c.autoClaimRewards and not isCoolingDown("claim_all") then
-                        setCooldown("claim_all", 15)
+                        setCooldown("claim_all", 20)
                         safeInvoke("Claim", "all")
+                        task.wait(0.25)
+                        safeInvoke("Claim", "daily")
+                        task.wait(0.25)
+                        safeInvoke("Claim", "offline")
                     end
                     -- Auto Claim Codes (deduplicated per session)
                     if c.autoClaimCodes and type(c.extraCodes) == "string" and c.extraCodes ~= "" then
@@ -496,8 +548,40 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- 4. HEROES Engine (Dupes, Scrolls, Crests, Pets, Smart Team/Gear/Sell)
+    -- 4. HEROES Engine (Dupes, Scrolls, Awaken, Crests, Pets, Smart Team/Gear/Sell)
     -- =========================================================================
+    local function listContainsIgnoreCase(list, value)
+        if type(list) ~= "table" or not value then return false end
+        local q = string.lower(tostring(value))
+        for _, v in ipairs(list) do
+            if string.lower(tostring(v)) == q then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function getFighterScore(d, fid)
+        local defs = getShared("Defs")
+        if not defs then return 0 end
+        local lv = 1
+        if type(defs.LevelOf) == "function" then
+            local okL, l = pcall(defs.LevelOf, d, fid)
+            if okL and type(l) == "number" then lv = l end
+        end
+        local rarityScore = 1
+        if type(defs.SortRarity) == "function" then
+            local okR, r = pcall(defs.SortRarity, fid)
+            if okR and type(r) == "number" then rarityScore = r end
+        elseif type(defs.RarityOf) == "function" then
+            local okR, r = pcall(defs.RarityOf, fid)
+            if okR and type(r) == "table" then rarityScore = tonumber(r.order or r.rank or r.id) or 1 end
+        end
+        local evoBonus = (type(d.evo) == "table" and d.evo[fid] == true) and 1.35 or 1.0
+        local dupesBonus = 1 + math.min(20, (type(d.owned) == "table" and tonumber(d.owned[fid]) or 0)) * 0.04
+        return (rarityScore * 100 + lv * 3.5) * evoBonus * dupesBonus
+    end
+
     local function startHeroesLoop()
         heroesToken = heroesToken + 1
         local token = heroesToken
@@ -506,29 +590,344 @@ function M.init(ctx)
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
-                    -- Auto Hatch Pet & Beast Eggs (check stock > 0 first)
+                    local defs = getShared("Defs")
+                    local equipMod = getShared("Equip")
+                    local petsMod = getShared("Pets")
+                    local teamArr = type(d.team) == "table" and d.team or {}
+
+                    -- 4A. Auto Spend Duplicates (official Level:InvokeServer("dupe", fighterId))
+                    if c.autoSpendDuplicates and type(d.dupes) == "table" and not isCoolingDown("spend_dupes") then
+                        local keepDupes = math.max(0, math.floor(tonumber(c.keepDuplicatesPerFighter) or 0))
+                        local candidates = c.spendDuplicatesOnTeamOnly and teamArr or nil
+                        local targetFid = nil
+                        if candidates then
+                            for _, fid in ipairs(candidates) do
+                                if (tonumber(d.dupes[fid]) or 0) > keepDupes then
+                                    targetFid = fid
+                                    break
+                                end
+                            end
+                        else
+                            for fid, cnt in pairs(d.dupes) do
+                                if (tonumber(cnt) or 0) > keepDupes and type(d.owned) == "table" and d.owned[fid] ~= nil then
+                                    targetFid = fid
+                                    break
+                                end
+                            end
+                        end
+                        if targetFid then
+                            setCooldown("spend_dupes", 2.5)
+                            local okD, resD = safeInvoke("Level", "dupe", targetFid)
+                            if not (okD and type(resD) == "table" and resD.ok) then
+                                setCooldown("spend_dupes", 10)
+                            end
+                        end
+                    end
+
+                    -- 4B. Auto Use XP Scrolls (official Level:InvokeServer("scroll", fighterId, scrollId, qty))
+                    if c.autoUseXpScrolls and type(d.scrolls) == "table" and #teamArr > 0 and not isCoolingDown("use_scrolls") then
+                        local keepScrolls = math.max(0, math.floor(tonumber(c.keepScrollsInReserve) or 0))
+                        local targetLv = math.max(1, math.floor(tonumber(c.scrollTargetLevel) or 40))
+                        local prefMap = { small = "s", medium = "m", large = "l" }
+                        local prefId = prefMap[string.lower(tostring(c.scrollSize or "Small"))] or "s"
+                        local scrollOrder = { prefId, "s", "m", "l" }
+                        local chosenScrollId, availScrolls = nil, 0
+                        for _, sid in ipairs(scrollOrder) do
+                            local cnt = tonumber(d.scrolls[sid]) or 0
+                            if cnt > keepScrolls then
+                                chosenScrollId = sid
+                                availScrolls = cnt - keepScrolls
+                                break
+                            end
+                        end
+                        if chosenScrollId and availScrolls > 0 then
+                            local targetFid = nil
+                            for _, fid in ipairs(teamArr) do
+                                local curLv, capLv = 1, 60
+                                if defs and type(defs.LevelOf) == "function" then
+                                    local okL, l, cap = pcall(defs.LevelOf, d, fid)
+                                    if okL then
+                                        curLv = tonumber(l) or 1
+                                        capLv = tonumber(cap) or 60
+                                    end
+                                end
+                                if curLv < math.min(capLv, targetLv) then
+                                    targetFid = fid
+                                    break
+                                end
+                            end
+                            if targetFid then
+                                local useQty = availScrolls >= 10 and 10 or 1
+                                setCooldown("use_scrolls", 2.5)
+                                local okSc, resSc = safeInvoke("Level", "scroll", targetFid, chosenScrollId, useQty)
+                                if not (okSc and type(resSc) == "table" and resSc.ok) then
+                                    setCooldown("use_scrolls", 10)
+                                end
+                            end
+                        end
+                    end
+
+                    -- 4C. Auto Craft Awakening Medals & Auto Awaken Team (official Evolve remote)
+                    if (c.autoCraftAwakeningMedals or c.autoAwakenTeam) and #teamArr > 0 and not isCoolingDown("awaken_team") then
+                        for _, fid in ipairs(teamArr) do
+                            if not (type(d.evo) == "table" and d.evo[fid] == true) then
+                                if c.autoAwakenTeam and defs and type(defs.CanAwaken) == "function" then
+                                    local okC, canAw = pcall(defs.CanAwaken, d, fid)
+                                    if okC and canAw then
+                                        setCooldown("awaken_team", 6)
+                                        safeInvoke("Evolve", fid)
+                                        break
+                                    end
+                                end
+                                if c.autoCraftAwakeningMedals then
+                                    setCooldown("awaken_team", 15)
+                                    safeInvoke("Evolve", fid, "craftmedal")
+                                    break
+                                end
+                            end
+                        end
+                    end
+
+                    -- 4D. Auto Equip Smart Team (official SetTeam:FireServer(teamArray))
+                    if c.autoEquipSmartTeam and type(d.owned) == "table" and not isCoolingDown("smart_team") then
+                        local storyUI = getStoryUI()
+                        local inStory = storyUI and type(storyUI.InStory) == "function" and select(2, pcall(storyUI.InStory)) == true
+                        -- Avoid interrupting active Story/Event battles mid-wave unless team is incomplete
+                        if (not inStory and apl.activeBattleOwner ~= "EVENT") or #teamArr < 4 then
+                            local scored = {}
+                            for fid in pairs(d.owned) do
+                                table.insert(scored, { id = fid, score = getFighterScore(d, fid) })
+                            end
+                            table.sort(scored, function(a, b) return a.score > b.score end)
+                            local maxSlots = math.max(4, #teamArr)
+                            local bestTeam = {}
+                            local bestScore = 0
+                            for i = 1, math.min(maxSlots, #scored) do
+                                table.insert(bestTeam, scored[i].id)
+                                bestScore = bestScore + scored[i].score
+                            end
+                            local curScore = 0
+                            local curSet = {}
+                            for _, fid in ipairs(teamArr) do
+                                curSet[fid] = true
+                                curScore = curScore + getFighterScore(d, fid)
+                            end
+                            local differs = (#bestTeam ~= #teamArr)
+                            if not differs then
+                                for _, fid in ipairs(bestTeam) do
+                                    if not curSet[fid] then differs = true break end
+                                end
+                            end
+                            local minGainPct = math.max(0, tonumber(c.minTeamPowerGainPct) or 1)
+                            local gainOk = (curScore <= 0) or ((bestScore - curScore) / curScore * 100 >= minGainPct)
+                            if differs and gainOk and #bestTeam > 0 then
+                                setCooldown("smart_team", 30)
+                                safeFire("SetTeam", bestTeam)
+                            else
+                                setCooldown("smart_team", 20)
+                            end
+                        end
+                    end
+
+                    -- 4E. Auto Equip Best Gear (official Gear:InvokeServer("equip", fighterId, slotIdx, gearId))
+                    if c.autoEquipBestGear and equipMod and type(d.gear) == "table" and #teamArr > 0 and not isCoolingDown("best_gear") then
+                        setCooldown("best_gear", 15)
+                        local equipMap = type(d.equip) == "table" and d.equip or {}
+                        local wornSet = {}
+                        for _, slots in pairs(equipMap) do
+                            if type(slots) == "table" then
+                                for _, gid in pairs(slots) do
+                                    if type(gid) == "string" then wornSet[gid] = true end
+                                end
+                            end
+                        end
+                        -- Collect unworn gear sorted by Equip.Power descending
+                        local freeGear = {}
+                        for gid, g in pairs(d.gear) do
+                            if not wornSet[gid] and type(g) == "table" then
+                                local okP, pw = pcall(equipMod.Power, g)
+                                table.insert(freeGear, { id = gid, power = (okP and tonumber(pw)) or 0 })
+                            end
+                        end
+                        table.sort(freeGear, function(a, b) return a.power > b.power end)
+                        if #freeGear > 0 then
+                            local bestFree = freeGear[1]
+                            for _, fid in ipairs(teamArr) do
+                                local slots = type(equipMap[fid]) == "table" and equipMap[fid] or {}
+                                local equipped = false
+                                for slotIdx = 1, 2 do
+                                    local curGid = slots[slotIdx]
+                                    local curPow = -1
+                                    if curGid and d.gear[curGid] then
+                                        local okCP, cp = pcall(equipMod.Power, d.gear[curGid])
+                                        curPow = (okCP and tonumber(cp)) or 0
+                                    end
+                                    if bestFree.power > curPow then
+                                        safeInvoke("Gear", "equip", fid, slotIdx, bestFree.id)
+                                        equipped = true
+                                        break
+                                    end
+                                end
+                                if equipped then break end
+                            end
+                        end
+                    end
+
+                    -- 4F. Auto Upgrade Equipped Gear (official Gear:InvokeServer("upgrade", gearId))
+                    if c.autoUpgradeEquippedGear and type(d.equip) == "table" and type(d.gear) == "table" and not isCoolingDown("upgrade_gear") then
+                        local gems = tonumber(d.gems) or 0
+                        local reserve = effectiveGemReserve(c.keepGemsForAutoUpgrades)
+                        local targetLv = math.max(1, math.min(20, math.floor(tonumber(c.gearUpgradeTarget) or 8)))
+                        if gems > reserve then
+                            local upgradeGid = nil
+                            for _, fid in ipairs(teamArr) do
+                                local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
+                                for _, gid in pairs(slots) do
+                                    local g = d.gear[gid]
+                                    if type(g) == "table" and (tonumber(g.l) or 0) < targetLv then
+                                        upgradeGid = gid
+                                        break
+                                    end
+                                end
+                                if upgradeGid then break end
+                            end
+                            if upgradeGid then
+                                setCooldown("upgrade_gear", 3)
+                                local okU, resU = safeInvoke("Gear", "upgrade", upgradeGid)
+                                if not (okU and type(resU) == "table" and resU.ok) then
+                                    setCooldown("upgrade_gear", 15)
+                                end
+                            else
+                                setCooldown("upgrade_gear", 12)
+                            end
+                        end
+                    end
+
+                    -- 4G. Auto Sell / Salvage Unwanted Gear (official Gear:InvokeServer("salvagemany", idList))
+                    if (c.autoSellGear or c.autoSalvageExtraGear) and equipMod and type(d.gear) == "table" and not isCoolingDown("sell_gear") then
+                        setCooldown("sell_gear", 18)
+                        local equipMap = type(d.equip) == "table" and d.equip or {}
+                        local wornSet = {}
+                        for _, slots in pairs(equipMap) do
+                            if type(slots) == "table" then
+                                for _, gid in pairs(slots) do
+                                    if type(gid) == "string" then wornSet[gid] = true end
+                                end
+                            end
+                        end
+                        local rarityNames = {
+                            [1] = "Common", [2] = "Rare", [3] = "Epic",
+                            [4] = "Legendary", [5] = "Mythic", [6] = "Secret",
+                            [7] = "Divine", [8] = "Limited",
+                        }
+                        local byType = {}
+                        for gid, g in pairs(d.gear) do
+                            if type(g) == "table" then
+                                local tKey = tostring(g.t or "unknown")
+                                byType[tKey] = byType[tKey] or {}
+                                local okP, pw = pcall(equipMod.Power, g)
+                                table.insert(byType[tKey], { id = gid, g = g, power = (okP and tonumber(pw)) or 0 })
+                            end
+                        end
+                        local protectedIds = {}
+                        local keepCopies = math.max(0, math.floor(tonumber(c.ownedCopiesToKeepPerGearType) or 2))
+                        for _, list in pairs(byType) do
+                            table.sort(list, function(a, b) return a.power > b.power end)
+                            local protectCount = c.keepBestCopyPerGearType and math.max(1, keepCopies) or keepCopies
+                            for i = 1, math.min(protectCount, #list) do
+                                protectedIds[list[i].id] = true
+                            end
+                        end
+                        local sellList = {}
+                        for gid, g in pairs(d.gear) do
+                            if type(g) == "table" and not wornSet[gid] and not g.lk and not protectedIds[gid] then
+                                local isUpgraded = (tonumber(g.l) or 0) > 0
+                                if not (c.keepUpgradedGear and isUpgraded) then
+                                    local rName = rarityNames[tonumber(g.r) or 1] or "Common"
+                                    local okGr, gr = pcall(equipMod.Grade, g)
+                                    local grId = (okGr and type(gr) == "table" and gr.id) or "D"
+                                    local matchRarity = (c.autoSellGear and listContainsIgnoreCase(c.gearRaritiesToSell, rName))
+                                        or (c.autoSalvageExtraGear and listContainsIgnoreCase(c.gearSalvageRarities, rName))
+                                    local matchGrade = c.autoSellGear and type(c.gearGradesToSell) == "table" and #c.gearGradesToSell > 0
+                                        and listContainsIgnoreCase(c.gearGradesToSell, grId)
+                                    local shouldSell = false
+                                    if c.autoSellGear and type(c.gearRaritiesToSell) == "table" and #c.gearRaritiesToSell > 0 then
+                                        if type(c.gearGradesToSell) == "table" and #c.gearGradesToSell > 0 then
+                                            shouldSell = matchRarity and matchGrade
+                                        else
+                                            shouldSell = matchRarity
+                                        end
+                                    elseif matchRarity then
+                                        shouldSell = true
+                                    end
+                                    if shouldSell then
+                                        table.insert(sellList, gid)
+                                        if #sellList >= 25 then break end
+                                    end
+                                end
+                            end
+                        end
+                        if #sellList > 0 then
+                            safeInvoke("Gear", "salvagemany", sellList)
+                        end
+                    end
+
+                    -- 4H. Auto Hatch Pet & Beast Eggs (official Pet:InvokeServer("hatch"|"beast", count))
                     if c.autoHatchPetEggs and not isCoolingDown("hatch_pet") then
                         local petEggs = tonumber(d.petEggs) or 0
                         local beastEggs = tonumber(d.beastEggs) or 0
                         if petEggs > 0 then
                             setCooldown("hatch_pet", 3)
-                            safeInvoke("Pet", "hatch", "pet")
+                            safeInvoke("Pet", "hatch", math.min(10, petEggs))
                         elseif beastEggs > 0 then
                             setCooldown("hatch_pet", 3)
-                            safeInvoke("Pet", "hatch", "beast")
+                            safeInvoke("Pet", "beast", math.min(10, beastEggs))
                         end
                     end
-                    -- Auto Equip Best Pet
+
+                    -- 4I. Auto Equip Best Pet (official Pet:InvokeServer("equip", petId))
                     if c.autoEquipBestPet and type(d.petBag) == "table" and next(d.petBag) ~= nil and not isCoolingDown("best_pet") then
-                        setCooldown("best_pet", 15)
-                        safeInvoke("Pet", "best")
+                        setCooldown("best_pet", 20)
+                        local bestId, bestScore = nil, -1
+                        for pid, p in pairs(d.petBag) do
+                            if type(p) == "table" then
+                                local q = (petsMod and type(petsMod.Quality) == "function" and select(2, pcall(petsMod.Quality, p))) or 0
+                                local sc = (tonumber(p.r) or 1) * 1000 + (tonumber(p.st) or 0) * 100 + (tonumber(q) or 0) * 50 + (p.sh and 250 or 0)
+                                if sc > bestScore then
+                                    bestScore = sc
+                                    bestId = pid
+                                end
+                            end
+                        end
+                        if bestId and bestId ~= d.petId then
+                            safeInvoke("Pet", "equip", bestId)
+                        end
                     end
-                    -- Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
+
+                    -- 4J. Auto Sell Low Rarity Pets (official Pet:InvokeServer("sellmany", petIds))
+                    if c.autoSellLowRarityPets and type(d.petBag) == "table" and type(c.petSaleRarities) == "table" and #c.petSaleRarities > 0 and not isCoolingDown("sell_pets") then
+                        setCooldown("sell_pets", 20)
+                        local rMap = { [1] = "Common", [2] = "Rare", [3] = "Epic", [4] = "Legendary", [5] = "Mythic", [6] = "Secret" }
+                        local toSell = {}
+                        for pid, p in pairs(d.petBag) do
+                            if type(p) == "table" and pid ~= d.petId and not p.lk and not p.sh then
+                                local rName = rMap[tonumber(p.r) or 1] or "Common"
+                                if listContainsIgnoreCase(c.petSaleRarities, rName) then
+                                    table.insert(toSell, pid)
+                                    if #toSell >= 20 then break end
+                                end
+                            end
+                        end
+                        if #toSell > 0 then
+                            safeInvoke("Pet", "sellmany", toSell)
+                        end
+                    end
+
+                    -- 4K. Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
                     if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
                         local targetR = math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4)))
-                        local teamArr = type(d.team) == "table" and d.team or {}
                         local crestsMap = type(d.crests) == "table" and d.crests or {}
                         local crestsMod = getShared("Crests")
                         if tokens > keep and #teamArr > 0 then
@@ -565,26 +964,44 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Use XP Scrolls (check scroll stock above reserve)
-                    if c.autoUseXpScrolls and not isCoolingDown("use_scrolls") then
-                        local totalScrolls = sumTableValues(d.scrolls)
-                        local keepScrolls = math.max(0, math.floor(tonumber(c.keepScrollsInReserve) or 0))
-                        if totalScrolls > keepScrolls then
-                            setCooldown("use_scrolls", 8)
-                            safeInvoke("Level", "scroll", tostring(c.scrollSize or "Small"))
-                        end
-                    end
-                    -- Auto Reforge Equipped Gear (check ore reserve)
-                    if c.autoReforgeEquippedGear and not isCoolingDown("reforge_gear") then
+
+                    -- 4L. Auto Reforge Equipped Gear (official Gear:InvokeServer("reforge", gearId))
+                    if c.autoReforgeEquippedGear and equipMod and type(d.equip) == "table" and type(d.gear) == "table" and not isCoolingDown("reforge_gear") then
                         local ore = tonumber(d.ore) or 0
                         local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
                         if ore > keepOre then
-                            setCooldown("reforge_gear", 8)
-                            safeInvoke("Gear", "reforge", tostring(c.reforgeTargetTier or "A"))
+                            local gradeOrder = { D = 1, C = 2, B = 3, A = 4, S = 5, X = 6 }
+                            local wantRank = gradeOrder[string.upper(tostring(c.reforgeTargetTier or "A"))] or 4
+                            local targetGid = nil
+                            for _, fid in ipairs(teamArr) do
+                                local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
+                                for _, gid in pairs(slots) do
+                                    local g = d.gear[gid]
+                                    if type(g) == "table" then
+                                        local okGr, gr = pcall(equipMod.Grade, g)
+                                        local grRank = gradeOrder[(okGr and type(gr) == "table" and gr.id) or "D"] or 1
+                                        if grRank < wantRank then
+                                            targetGid = gid
+                                            break
+                                        end
+                                    end
+                                end
+                                if targetGid then break end
+                            end
+                            if targetGid then
+                                setCooldown("reforge_gear", 6)
+                                local okRf, resRf = safeInvoke("Gear", "reforge", targetGid)
+                                if okRf and type(resRf) == "table" and resRf.ok then
+                                    task.wait(0.25)
+                                    safeInvoke("Gear", "take")
+                                else
+                                    setCooldown("reforge_gear", 12)
+                                end
+                            end
                         end
                     end
                 end
-                task.wait(4.0)
+                task.wait(3.0)
             end
         end)
     end
@@ -602,7 +1019,7 @@ function M.init(ctx)
                 if d and not isCoolingDown("guild_tick") then
                     setCooldown("guild_tick", 12)
                     if c.finishTutorial and (tonumber(d.tut) or 99) < 10 then
-                        safeInvoke("Tutorial", "finish")
+                        safeInvoke("Tutorial", "done")
                     end
                     if c.autoJoinGuild and (type(d.guild) ~= "string" or d.guild == "") and type(c.guildIdToJoin) == "string" and c.guildIdToJoin ~= "" then
                         safeInvoke("Guild", "join", c.guildIdToJoin)
@@ -622,9 +1039,57 @@ function M.init(ctx)
                         end
                     end
                     if c.autoTavernQuests then
-                        safeInvoke("Tavern", "claim")
-                        task.wait(0.4)
-                        safeInvoke("Tavern", "dispatch", tonumber(c.longestTavernExpeditionHours) or 4)
+                        local tavMod = getShared("Tavern")
+                        local nowSec = getServerNow(d)
+                        if tavMod and type(tavMod.Runs) == "function" then
+                            local okR, runs = pcall(tavMod.Runs, d, nowSec)
+                            if okR and type(runs) == "table" then
+                                for _, run in ipairs(runs) do
+                                    if (tonumber(run.left) or 1) <= 0 and run.i then
+                                        safeInvoke("Tavern", "collect", run.i)
+                                        task.wait(0.35)
+                                    end
+                                end
+                            end
+                            local maxSlots = (type(tavMod.SlotCount) == "function" and select(2, pcall(tavMod.SlotCount, d))) or 1
+                            local activeCount = (okR and type(runs) == "table") and #runs or 0
+                            if activeCount < maxSlots and type(tavMod.Board) == "function" and type(tavMod.Met) == "function" then
+                                local okB, board = pcall(tavMod.Board, d, nowSec)
+                                local maxHours = tonumber(c.longestTavernExpeditionHours) or 4
+                                if okB and type(board) == "table" then
+                                    local busy = {}
+                                    if okR and type(runs) == "table" then
+                                        for _, r in ipairs(runs) do
+                                            if type(r.run) == "table" and type(r.run.f) == "table" then
+                                                for _, fid in ipairs(r.run.f) do busy[fid] = true end
+                                            end
+                                        end
+                                    end
+                                    local teamSet = {}
+                                    for _, fid in ipairs(type(d.team) == "table" and d.team or {}) do teamSet[fid] = true end
+                                    -- Prefer bench fighters first so we don't lock active team if not needed
+                                    local idlePool = {}
+                                    for fid in pairs(type(d.owned) == "table" and d.owned or {}) do
+                                        if not busy[fid] and not teamSet[fid] then
+                                            table.insert(idlePool, fid)
+                                        end
+                                    end
+                                    for _, m in ipairs(board) do
+                                        if (tonumber(m.hours) or 1) <= maxHours and not m.sent and (tonumber(m.size) or 1) <= #idlePool then
+                                            local party = {}
+                                            for i = 1, m.size do
+                                                table.insert(party, idlePool[i])
+                                            end
+                                            local okM, met = pcall(tavMod.Met, d, m, party)
+                                            if okM and type(met) == "table" and met.full and met.all then
+                                                safeInvoke("Tavern", "send", m.idx, party)
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
                     end
                     if c.autoCookSelectedMeals and type(c.mealsToCook) == "string" and c.mealsToCook ~= "" then
                         local haveFood = type(d.foods) == "table" and (tonumber(d.foods[c.mealsToCook]) or 0) or 0
@@ -730,7 +1195,7 @@ function M.init(ctx)
         local wantEvent = nextApl.autoBossRush or nextApl.autoRaid or nextApl.autoElementalRush or nextApl.autoWorldBoss or nextApl.autoGuildBoss or nextApl.autoSecretBossOffers
         if wantEvent then startEventLoop() else eventToken = eventToken + 1 end
 
-        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.autoAwakenTeam or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoSellGear
+        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.autoAwakenTeam or nextApl.autoCraftAwakeningMedals or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoSellGear or nextApl.autoSalvageExtraGear or nextApl.autoSellLowRarityPets
         if wantHeroes then startHeroesLoop() else heroesToken = heroesToken + 1 end
 
         local wantGuild = nextApl.autoJoinGuild or nextApl.autoGuildClaimsCheckIn or nextApl.dailyGuildDonation or nextApl.autoGuildShop or nextApl.autoTavernQuests or nextApl.autoOpenGuildAndWbBags or nextApl.finishTutorial or nextApl.autoCookSelectedMeals or nextApl.autoEatWhenMealExpires
