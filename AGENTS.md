@@ -41,6 +41,7 @@ QUANTUMBLOXHUB/
 
 3. **Arsitektur Web-Controlled Automation & Minimalist HUD:**
    - **Kontrol Fitur via Website (`https://quantumbloxhub-dashboard.vercel.app`):**
+     - Modul publik aktif saat ini pada website adalah **`My Anime Mine`** (`toilet-tower-defense` dan `own-a-world` diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik sampai proyeknya dilanjutkan kembali).
      - Navigasi per map di `Active Accounts`: **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`** (Card Line dengan `Show All` / `Off All` & ikon resmi), dan **`CHANGELOGS`** (riwayat versi resmi per map dengan sinkronisasi versi otomatis ke UI in-game).
      - Panel **REMOTE CONTROL** (`My Anime Mine`):
        - **`TARGET ROBLOX ACCOUNT SCOPE`**: kontrol **`SHOW / UNSHOW`** (default **`UNSHOW`** dengan ringkasan header), default pemilihan **`NO SELECT ACCOUNTS`**, tata letak grid multi-bot dengan badge profil aktif per akun, **`Set Default Profile`** (badge `DEFAULT`), **`Auto Assign Profile to New Bots`** (otomatis menerapkan Default Profile ke bot baru saat heartbeat pertama), serta tombol **`Push to Roblox`** untuk memilih *Saved Configuration Profile* dan menugaskannya ke target akun/bot.
