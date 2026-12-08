@@ -37,6 +37,14 @@ Registry.GAMES = {
         gameIds = { 10740316645 },
         path = "games/my-anime-mine.lua",
     },
+    {
+        id = "anime-pixel-legends",
+        name = "Anime Pixel Legends",
+        version = "v1.0.0",
+        placeIds = { 127888232241302 },
+        gameIds = { 10774764208 },
+        path = "games/anime-pixel-legends.lua",
+    },
     -- Contoh template untuk map baru:
     -- {
     --     id = "anime-mine",
