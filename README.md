@@ -39,6 +39,9 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 ### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
 - **Home Hub Landing:** Default overview with role badge (`OWNER / DEV` vs `USER`), license status, live account totals, and supported games showcase.
 - **Per-Map Navigation (`Active Accounts`):** Clean 4-tab structure per map: **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`**, and **`CHANGELOGS`**.
+- **Named Configuration Profiles, `Set Default Profile` & `Auto Assign Profile to New Bots`:**
+  - **`TARGET ROBLOX ACCOUNT SCOPE`:** Clean multi-bot grid displaying each account's assigned profile badge, **`Auto Assign Profile to New Bots`** toggle (automatically assigns the Default Profile on a new bot's first heartbeat), and a dedicated **`Push to Roblox`** selector to push any saved profile to a specific account or all accounts.
+  - **`CONFIGURATION SETTINGS`:** Dedicated subheading below `TARGET ROBLOX ACCOUNT SCOPE` with separated **`Save`** / **`Save as New`** controls for custom named profiles (e.g., `CONFIG AUTO TRADE`, `CONFIG TRADE BACK`), **`Set Default`**, and profile deletion.
 - **Collapsible `AUTO TRADE` Panel (My Anime Mine):**
   - Compact accordion/dropdown sections with live active summary pills and **`Expand All` / `Collapse All`**:
     - **Target Player & Trade Modes:** Auto-populated `Target Player` dropdown from live `serverPlayers` (with manual fallback), `Auto Accept Trade`, `Auto Ready & Confirm`, `Auto Trade Index`, `Auto Trade Back Index`, and `Anti-AFK Protection`.
