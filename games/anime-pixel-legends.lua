@@ -1,13 +1,14 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.0.0 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.1.0 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
     Architecture & Safety:
       - Zero hookmetamethod / __namecall hooks.
-      - Uses official game modules (ReplicatedStorage.Client.UI) and Remotes safely via pcall.
-      - Check Availability First (Zero Spam) with per-feature cancellation tokens & backoff.
-      - Full 7-category Web Remote Control sync: Farm, Economy, Event, Heroes, Guild, Auction, Trade.
+      - Uses official game modules (ReplicatedStorage.Client.UI, Shared.Net) and Remotes safely via pcall.
+      - Shared Battle Mode Coordinator (activeBattleOwner) prevents Story / Boss Rush / Raid / World Boss collisions.
+      - Check Availability First (Zero Spam) with per-action cooldown backoff, cancellation tokens & full cleanup.
+      - Rich live telemetry synced to Tracker (Gems, Team Power, Wave, Fighters, Gear, Pets, Scrolls, Crests, Ore, Bags, Summons, Trades).
 ]]
 
 local Players = game:GetService("Players")
@@ -51,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.0.0"
+    local HUB_VERSION = ctx.version or "v1.1.0"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -62,7 +63,12 @@ function M.init(ctx)
     apl.sessionNewFighters = 0
     apl.sessionTrades = 0
     apl.sessionAuctionSpend = 0
+    apl.lossStreak = 0
+    apl.restUntil = 0
+    apl.activeBattleOwner = nil -- nil | "STORY" | "EVENT"
+    apl.activeModeLabel = "Standby"
     apl.redeemedCodes = apl.redeemedCodes or {}
+    apl.cooldownUntil = {}
 
     local function formatNumber(n)
         local v = tonumber(n) or 0
@@ -89,8 +95,30 @@ function M.init(ctx)
         return c
     end
 
-    -- Safe Client UI Data reader
+    local function sumTableValues(t)
+        if type(t) ~= "table" then
+            return tonumber(t) or 0
+        end
+        local s = 0
+        for _, v in pairs(t) do
+            if type(v) == "number" and v > 0 then
+                s = s + v
+            end
+        end
+        return s
+    end
+
+    local function isCoolingDown(key)
+        return (apl.cooldownUntil[key] or 0) > os.clock()
+    end
+
+    local function setCooldown(key, sec)
+        apl.cooldownUntil[key] = os.clock() + math.max(1, tonumber(sec) or 10)
+    end
+
+    -- Safe module cache (Client.UI & Shared.Net)
     local cachedClientUI = nil
+    local cachedNet = nil
     local function getPlayerData()
         if not cachedClientUI then
             local clientFolder = ReplicatedStorage:FindFirstChild("Client")
@@ -111,14 +139,41 @@ function M.init(ctx)
         return nil
     end
 
+    local function getNet()
+        if cachedNet ~= nil then
+            return cachedNet or nil
+        end
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        local netMod = shared and shared:FindFirstChild("Net")
+        if netMod then
+            local ok, mod = pcall(require, netMod)
+            if ok and type(mod) == "table" then
+                cachedNet = mod
+                return mod
+            end
+        end
+        cachedNet = false
+        return nil
+    end
+
     local remotesFolder = ReplicatedStorage:FindFirstChild("Remotes")
-    local function getRemote(name)
+    local function getRemote(name, kind)
+        local net = getNet()
+        if net then
+            if kind == "Func" and type(net.Func) == "function" then
+                local ok, r = pcall(net.Func, name)
+                if ok and r then return r end
+            elseif kind == "Event" and type(net.Event) == "function" then
+                local ok, r = pcall(net.Event, name)
+                if ok and r then return r end
+            end
+        end
         remotesFolder = remotesFolder or ReplicatedStorage:FindFirstChild("Remotes")
         return remotesFolder and remotesFolder:FindFirstChild(name) or nil
     end
 
     local function safeFire(remoteName, ...)
-        local rem = getRemote(remoteName)
+        local rem = getRemote(remoteName, "Event")
         if rem and rem:IsA("RemoteEvent") then
             return pcall(rem.FireServer, rem, ...)
         end
@@ -126,16 +181,20 @@ function M.init(ctx)
     end
 
     local function safeInvoke(remoteName, ...)
-        local rem = getRemote(remoteName)
+        local rem = getRemote(remoteName, "Func")
         if rem and rem:IsA("RemoteFunction") then
             return pcall(rem.InvokeServer, rem, ...)
         end
         return false, "RemoteFunction not found: " .. tostring(remoteName)
     end
 
-    local function effectiveGemReserve()
+    local function effectiveGemReserve(extraReserve)
         local c = apl.cfg
-        return math.max(tonumber(c.globalGemReserve) or 0, tonumber(c.keepGemsInReserve) or 0)
+        return math.max(
+            tonumber(c.globalGemReserve) or 0,
+            tonumber(c.keepGemsInReserve) or 0,
+            tonumber(extraReserve) or 0
+        )
     end
 
     -- =========================================================================
@@ -157,6 +216,8 @@ function M.init(ctx)
         guildToken = guildToken + 1
         auctionToken = auctionToken + 1
         tradeToken = tradeToken + 1
+        apl.activeBattleOwner = nil
+        apl.activeModeLabel = "Standby"
     end
 
     -- =========================================================================
@@ -166,28 +227,43 @@ function M.init(ctx)
         farmToken = farmToken + 1
         local token = farmToken
         STATE.spawn(function()
-            local lastSpeedSent = 0
             while STATE.alive() and farmToken == token do
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
                     -- Keep Auto Battle On
-                    if c.keepAutoBattleOn and d.auto == false then
+                    if c.keepAutoBattleOn and d.auto == false and not isCoolingDown("auto_battle") then
+                        setCooldown("auto_battle", 3)
                         safeFire("Setting", "auto", true)
-                        task.wait(0.4)
                     end
                     -- Battle Speed (Server Capped)
                     local wantSpeed = math.max(1, math.min(5, math.floor(tonumber(c.battleSpeed) or 2)))
-                    if (c.keepAutoBattleOn or c.autoStory or c.adaptiveProgression) and tonumber(d.speed) and d.speed ~= wantSpeed and (os.clock() - lastSpeedSent) >= 5 then
-                        lastSpeedSent = os.clock()
+                    if (c.keepAutoBattleOn or c.autoStory or c.adaptiveProgression)
+                        and tonumber(d.speed) and d.speed ~= wantSpeed
+                        and not isCoolingDown("battle_speed")
+                    then
+                        setCooldown("battle_speed", 6)
                         safeInvoke("Speed", wantSpeed)
                     end
-                    -- Auto Gear Abilities
-                    if c.autoGearAbilities then
+                    -- Auto Gear Abilities (throttled to respect 25s AbilityCd)
+                    if c.autoGearAbilities and not isCoolingDown("gear_ability") then
+                        setCooldown("gear_ability", 8)
                         safeFire("GearAbility")
                     end
-                    -- Auto Story (check not already in story auto / respect difficulty)
-                    if c.autoStory and d.storyAuto ~= true then
+                    -- Wave Reset Farm (respect wave threshold)
+                    if c.waveResetFarm and tonumber(d.wave) and tonumber(d.wave) >= math.max(10, tonumber(c.resetAfterWave) or 50)
+                        and apl.activeBattleOwner ~= "EVENT" and not isCoolingDown("wave_reset")
+                    then
+                        setCooldown("wave_reset", 15)
+                        safeInvoke("Story", "leave")
+                    end
+                    -- Auto Story (yields when Event owns battle & Mode Priority == Event First, or during Rest)
+                    local resting = c.restAfterRepeatedLosses and os.clock() < apl.restUntil
+                    local eventPriorityBusy = (c.modePriority == "Event First") and (apl.activeBattleOwner == "EVENT")
+                    if c.autoStory and not resting and not eventPriorityBusy and d.storyAuto ~= true and not isCoolingDown("auto_story") then
+                        apl.activeBattleOwner = "STORY"
+                        apl.activeModeLabel = c.replaySameStage and ("Story Replay S" .. tostring(c.stageToReplay or 1)) or ("Auto Story (" .. tostring(c.storyDifficulty or "Normal") .. ")")
+                        setCooldown("auto_story", 5)
                         local diff = tostring(c.storyDifficulty or "Normal")
                         if c.replaySameStage then
                             local stageNum = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
@@ -195,10 +271,12 @@ function M.init(ctx)
                         else
                             safeInvoke("Story", "auto", true, diff)
                         end
-                        task.wait(2.0)
                     end
                 end
                 task.wait(2.0)
+            end
+            if apl.activeBattleOwner == "STORY" then
+                apl.activeBattleOwner = nil
             end
         end)
     end
@@ -210,28 +288,27 @@ function M.init(ctx)
         economyToken = economyToken + 1
         local token = economyToken
         STATE.spawn(function()
-            local lastClaimAt = 0
-            local lastSummonAt = 0
+            local stoppedForNewFighter = false
             while STATE.alive() and economyToken == token do
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
                     local nowSec = tonumber(d.now) or os.time()
                     -- Auto Free Summon (Check freeAt timer first!)
-                    if c.autoFreeSummon and tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and (os.clock() - lastSummonAt) >= 3 then
-                        lastSummonAt = os.clock()
+                    if c.autoFreeSummon and tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and not isCoolingDown("free_summon") then
+                        setCooldown("free_summon", 5)
                         safeInvoke("Roll", "free")
                         task.wait(0.8)
                     end
-                    -- Auto Summon With Gems (Respect Reserve + Session Limit)
-                    if c.autoSummonWithGems and (os.clock() - lastSummonAt) >= 2.5 then
+                    -- Auto Summon With Gems (Respect Reserve, Session Limit, Stop On New Fighter)
+                    if c.autoSummonWithGems and not stoppedForNewFighter and not isCoolingDown("gem_summon") then
                         local gems = tonumber(d.gems) or 0
-                        local reserve = effectiveGemReserve()
+                        local reserve = effectiveGemReserve(0)
                         local limit = math.max(0, math.floor(tonumber(c.sessionSummonLimit) or 0))
                         local amt = math.max(1, math.floor(tonumber(c.summonAmount) or 1))
                         local underLimit = (limit == 0) or (apl.sessionSummons < limit)
                         if underLimit and gems > reserve + 50 then
-                            lastSummonAt = os.clock()
+                            setCooldown("gem_summon", 3)
                             local beforeOwned = countTable(d.owned)
                             local okR = safeInvoke("Roll", amt, tostring(c.summonBanner or "Standard"))
                             if okR then
@@ -240,13 +317,18 @@ function M.init(ctx)
                                 local dAfter = getPlayerData()
                                 if dAfter and countTable(dAfter.owned) > beforeOwned then
                                     apl.sessionNewFighters = apl.sessionNewFighters + (countTable(dAfter.owned) - beforeOwned)
+                                    if c.stopGemSummonsOnNewFighter then
+                                        stoppedForNewFighter = true
+                                    end
                                 end
+                            else
+                                setCooldown("gem_summon", 12)
                             end
                         end
                     end
                     -- Auto Claim Quests, Achievements & Rewards (throttled)
-                    if c.autoClaimRewards and (os.clock() - lastClaimAt) >= 12 then
-                        lastClaimAt = os.clock()
+                    if c.autoClaimRewards and not isCoolingDown("claim_all") then
+                        setCooldown("claim_all", 15)
                         safeInvoke("Claim", "all")
                     end
                     -- Auto Claim Codes (deduplicated per session)
@@ -258,6 +340,15 @@ function M.init(ctx)
                                 safeInvoke("Code", clean)
                                 task.wait(0.6)
                             end
+                        end
+                    end
+                    -- Auto Craft Selected Gear (check map fragments reserve first)
+                    if c.autoCraftSelectedGear and type(c.gearTypesToCraft) == "table" and #c.gearTypesToCraft > 0 and not isCoolingDown("craft_gear") then
+                        local frags = sumTableValues(d.frags)
+                        local keepFrags = math.max(0, math.floor(tonumber(c.keepMapFragmentsInReserve) or 0))
+                        if frags > keepFrags then
+                            setCooldown("craft_gear", 10)
+                            safeInvoke("Gear", "craft", c.gearTypesToCraft[1])
                         end
                     end
                 end
@@ -273,33 +364,49 @@ function M.init(ctx)
         eventToken = eventToken + 1
         local token = eventToken
         STATE.spawn(function()
-            local lastEventCheck = 0
             while STATE.alive() and eventToken == token do
                 local c = apl.cfg
                 local d = getPlayerData()
-                if d and (os.clock() - lastEventCheck) >= 8 then
-                    lastEventCheck = os.clock()
-                    if c.autoBossRush and (tonumber(d.rushClearAt) or 0) <= (tonumber(d.now) or os.time()) then
-                        safeInvoke("Rush", "start", tostring(c.bossRushTarget or "bijuu"))
-                    elseif c.autoWorldBoss and type(d.wb) == "table" then
-                        safeInvoke("WorldBoss", "join")
-                    elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
-                        safeInvoke("Guild", "boss")
-                    elseif c.autoRaid then
-                        safeInvoke("Raid", "start", tostring(c.raidBoss or "raid_gun"), tostring(c.raidDifficulty or "1 - NORMAL"))
-                    elseif c.autoElementalRush then
-                        safeInvoke("Elem", "start", tostring(c.elementalBoss or "er_puck"))
-                    elseif c.autoSecretBossOffers then
-                        safeInvoke("Secret", "accept")
+                if d and not isCoolingDown("event_tick") then
+                    local nowSec = tonumber(d.now) or os.time()
+                    local storyPriorityBusy = (c.modePriority == "Story First") and (apl.activeBattleOwner == "STORY") and (d.storyAuto == true)
+                    if not storyPriorityBusy then
+                        setCooldown("event_tick", 10)
+                        if c.autoBossRush and (tonumber(d.rushClearAt) or 0) <= nowSec then
+                            apl.activeBattleOwner = "EVENT"
+                            apl.activeModeLabel = "Boss Rush (" .. tostring(c.bossRushTarget or "bijuu") .. ")"
+                            safeInvoke("Rush", "start", tostring(c.bossRushTarget or "bijuu"))
+                        elseif c.autoWorldBoss and type(d.wb) == "table" then
+                            apl.activeBattleOwner = "EVENT"
+                            apl.activeModeLabel = "World Boss"
+                            safeInvoke("WorldBoss", "join")
+                        elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
+                            apl.activeBattleOwner = "EVENT"
+                            apl.activeModeLabel = "Guild Boss"
+                            safeInvoke("Guild", "boss")
+                        elseif c.autoRaid then
+                            apl.activeBattleOwner = "EVENT"
+                            apl.activeModeLabel = "Raid (" .. tostring(c.raidBoss or "raid_gun") .. ")"
+                            safeInvoke("Raid", "start", tostring(c.raidBoss or "raid_gun"), tostring(c.raidDifficulty or "1 - NORMAL"))
+                        elseif c.autoElementalRush then
+                            apl.activeBattleOwner = "EVENT"
+                            apl.activeModeLabel = "Elemental Rush (" .. tostring(c.elementalBoss or "er_puck") .. ")"
+                            safeInvoke("Elem", "start", tostring(c.elementalBoss or "er_puck"))
+                        elseif c.autoSecretBossOffers then
+                            safeInvoke("Secret", "hold")
+                        end
                     end
                 end
                 task.wait(3.0)
+            end
+            if apl.activeBattleOwner == "EVENT" then
+                apl.activeBattleOwner = nil
             end
         end)
     end
 
     -- =========================================================================
-    -- 4. HEROES Engine (Dupes, Scrolls, Crests, Pets, Smart Team/Gear)
+    -- 4. HEROES Engine (Dupes, Scrolls, Crests, Pets, Smart Team/Gear/Sell)
     -- =========================================================================
     local function startHeroesLoop()
         heroesToken = heroesToken + 1
@@ -309,30 +416,48 @@ function M.init(ctx)
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
-                    -- Auto Hatch Pet & Beast Eggs (only when eggs > 0)
-                    if c.autoHatchPetEggs then
+                    -- Auto Hatch Pet & Beast Eggs (check stock > 0 first)
+                    if c.autoHatchPetEggs and not isCoolingDown("hatch_pet") then
                         local petEggs = tonumber(d.petEggs) or 0
                         local beastEggs = tonumber(d.beastEggs) or 0
                         if petEggs > 0 then
+                            setCooldown("hatch_pet", 3)
                             safeInvoke("Pet", "hatch", "pet")
-                            task.wait(0.6)
                         elseif beastEggs > 0 then
+                            setCooldown("hatch_pet", 3)
                             safeInvoke("Pet", "hatch", "beast")
-                            task.wait(0.6)
                         end
                     end
                     -- Auto Equip Best Pet
-                    if c.autoEquipBestPet and type(d.petBag) == "table" and next(d.petBag) ~= nil then
+                    if c.autoEquipBestPet and type(d.petBag) == "table" and next(d.petBag) ~= nil and not isCoolingDown("best_pet") then
+                        setCooldown("best_pet", 15)
                         safeInvoke("Pet", "best")
-                        task.wait(0.6)
                     end
                     -- Auto Roll Crests (respect keepCrestTokensInReserve)
-                    if c.autoRollCrests then
+                    if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
                         if tokens > keep then
+                            setCooldown("roll_crest", 3)
                             safeInvoke("Crest", "roll", math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4))))
-                            task.wait(0.8)
+                        end
+                    end
+                    -- Auto Use XP Scrolls (check scroll stock above reserve)
+                    if c.autoUseXpScrolls and not isCoolingDown("use_scrolls") then
+                        local totalScrolls = sumTableValues(d.scrolls)
+                        local keepScrolls = math.max(0, math.floor(tonumber(c.keepScrollsInReserve) or 0))
+                        if totalScrolls > keepScrolls then
+                            setCooldown("use_scrolls", 8)
+                            safeInvoke("Level", "scroll", tostring(c.scrollSize or "Small"))
+                        end
+                    end
+                    -- Auto Reforge Equipped Gear (check ore reserve)
+                    if c.autoReforgeEquippedGear and not isCoolingDown("reforge_gear") then
+                        local ore = tonumber(d.ore) or 0
+                        local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
+                        if ore > keepOre then
+                            setCooldown("reforge_gear", 8)
+                            safeInvoke("Gear", "reforge", tostring(c.reforgeTargetTier or "A"))
                         end
                     end
                 end
@@ -348,12 +473,11 @@ function M.init(ctx)
         guildToken = guildToken + 1
         local token = guildToken
         STATE.spawn(function()
-            local lastGuildTick = 0
             while STATE.alive() and guildToken == token do
                 local c = apl.cfg
                 local d = getPlayerData()
-                if d and (os.clock() - lastGuildTick) >= 10 then
-                    lastGuildTick = os.clock()
+                if d and not isCoolingDown("guild_tick") then
+                    setCooldown("guild_tick", 12)
                     if c.finishTutorial and (tonumber(d.tut) or 99) < 10 then
                         safeInvoke("Tutorial", "finish")
                     end
@@ -380,10 +504,17 @@ function M.init(ctx)
                         safeInvoke("Tavern", "dispatch", tonumber(c.longestTavernExpeditionHours) or 4)
                     end
                     if c.autoCookSelectedMeals and type(c.mealsToCook) == "string" and c.mealsToCook ~= "" then
-                        safeInvoke("Ramen", "cook", c.mealsToCook)
+                        local haveFood = type(d.foods) == "table" and (tonumber(d.foods[c.mealsToCook]) or 0) or 0
+                        local targetBag = math.max(0, math.floor(tonumber(c.keepCookedMealsInBag) or 2))
+                        if haveFood < targetBag then
+                            safeInvoke("Ramen", "cook", c.mealsToCook, 1)
+                        end
                     end
                     if c.autoEatWhenMealExpires and type(c.mealToEat) == "string" and c.mealToEat ~= "" then
-                        safeInvoke("Ramen", "eat", c.mealToEat)
+                        local mealActive = type(d.meal) == "table" and next(d.meal) ~= nil
+                        if not mealActive then
+                            safeInvoke("Ramen", "eat", c.mealToEat, 1)
+                        end
                     end
                 end
                 task.wait(4.0)
@@ -400,7 +531,8 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and auctionToken == token do
                 local c = apl.cfg
-                if c.auctionAutoClaimMail then
+                if c.auctionAutoClaimMail and not isCoolingDown("auction_mail") then
+                    setCooldown("auction_mail", 20)
                     safeInvoke("Auction", "claimMail")
                 end
                 local pollSec = math.max(5, math.min(120, tonumber(c.auctionPollIntervalSec) or 15))
@@ -466,8 +598,7 @@ function M.init(ctx)
         local nextApl = type(controls.apl) == "table" and controls.apl or {}
         apl.cfg = nextApl
 
-        -- Restart category loops only when enabled (zero idle threads)
-        local wantFarm = nextApl.adaptiveProgression or nextApl.autoStory or nextApl.keepAutoBattleOn or nextApl.autoGearAbilities
+        local wantFarm = nextApl.adaptiveProgression or nextApl.autoStory or nextApl.keepAutoBattleOn or nextApl.autoGearAbilities or nextApl.waveResetFarm
         if wantFarm then startFarmLoop() else farmToken = farmToken + 1 end
 
         local wantEco = nextApl.autoFreeSummon or nextApl.autoSummonWithGems or nextApl.autoClaimRewards or nextApl.autoClaimCodes or nextApl.autoCraftSelectedGear
@@ -476,7 +607,7 @@ function M.init(ctx)
         local wantEvent = nextApl.autoBossRush or nextApl.autoRaid or nextApl.autoElementalRush or nextApl.autoWorldBoss or nextApl.autoGuildBoss or nextApl.autoSecretBossOffers
         if wantEvent then startEventLoop() else eventToken = eventToken + 1 end
 
-        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.autoAwakenTeam or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoEquipBestPet or nextApl.autoSellGear
+        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.autoAwakenTeam or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoSellGear
         if wantHeroes then startHeroesLoop() else heroesToken = heroesToken + 1 end
 
         local wantGuild = nextApl.autoJoinGuild or nextApl.autoGuildClaimsCheckIn or nextApl.dailyGuildDonation or nextApl.autoGuildShop or nextApl.autoTavernQuests or nextApl.autoOpenGuildAndWbBags or nextApl.finishTutorial or nextApl.autoCookSelectedMeals or nextApl.autoEatWhenMealExpires
@@ -489,9 +620,18 @@ function M.init(ctx)
         if wantTrade then startTradeLoop() else tradeToken = tradeToken + 1 end
 
         -- One-shot action nonces
+        handleOneShotNonce(nextApl, "recalculateProgressionNonce", function()
+            apl.lossStreak = 0
+            apl.restUntil = 0
+        end)
         handleOneShotNonce(nextApl, "leaveToInfiniteWavesNonce", function() safeInvoke("Story", "leave") end)
-        handleOneShotNonce(nextApl, "summonNowNonce", function() safeInvoke("Roll", math.max(1, tonumber(nextApl.summonAmount) or 1), tostring(nextApl.summonBanner or "Standard")) end)
-        handleOneShotNonce(nextApl, "resetSessionSummonCounterNonce", function() apl.sessionSummons = 0; apl.sessionNewFighters = 0 end)
+        handleOneShotNonce(nextApl, "summonNowNonce", function()
+            safeInvoke("Roll", math.max(1, tonumber(nextApl.summonAmount) or 1), tostring(nextApl.summonBanner or "Standard"))
+        end)
+        handleOneShotNonce(nextApl, "resetSessionSummonCounterNonce", function()
+            apl.sessionSummons = 0
+            apl.sessionNewFighters = 0
+        end)
         handleOneShotNonce(nextApl, "claimEverythingNowNonce", function() safeInvoke("Claim", "all") end)
         handleOneShotNonce(nextApl, "claimAvailableCodesNonce", function()
             if type(nextApl.extraCodes) == "string" then
@@ -501,7 +641,9 @@ function M.init(ctx)
                 end
             end
         end)
-        handleOneShotNonce(nextApl, "startBossRushNowNonce", function() safeInvoke("Rush", "start", tostring(nextApl.bossRushTarget or "bijuu")) end)
+        handleOneShotNonce(nextApl, "startBossRushNowNonce", function()
+            safeInvoke("Rush", "start", tostring(nextApl.bossRushTarget or "bijuu"))
+        end)
         handleOneShotNonce(nextApl, "leaveBossRushNonce", function() safeInvoke("Rush", "leave") end)
         handleOneShotNonce(nextApl, "resetAuctionSpendCounterNonce", function() apl.sessionAuctionSpend = 0 end)
         handleOneShotNonce(nextApl, "resetTradeReadyCounterNonce", function() apl.sessionTrades = 0 end)
@@ -516,8 +658,10 @@ function M.init(ctx)
             if wantAuction then table.insert(activeList, "Auction") end
             if wantTrade then table.insert(activeList, "Trade") end
             if #activeList > 0 then
-                hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
+                apl.activeModeLabel = table.concat(activeList, ", ")
+                hudView.setWebStatus("Web Control: Active (" .. apl.activeModeLabel .. ")", true)
             else
+                apl.activeModeLabel = "Standby"
                 hudView.setWebStatus("Web Control: Connected (Standby)", false)
             end
         end
@@ -534,7 +678,7 @@ function M.init(ctx)
         end)
     end
 
-    -- HUD & Live Telemetry Loop (3s)
+    -- HUD Live Stats Loop (3s)
     STATE.spawn(function()
         while STATE.alive() do
             pcall(function()
@@ -553,24 +697,37 @@ function M.init(ctx)
                         { label = "Fighters", value = tostring(fighters), accent = "blue" },
                         { label = "Crest Tokens", value = formatNumber(crestTokens), accent = "cyan" },
                         { label = "Ore", value = formatNumber(ore), accent = "warn" },
-                    }, "OWNER TEST", "Anime Pixel Legends — Web-Controlled")
+                    }, "OWNER TEST", "Mode: " .. tostring(apl.activeModeLabel))
                 end
             end)
             task.wait(3.0)
         end
     end)
 
+    -- Rich Telemetry Provider for Anime Pixel Legends Tracker Live Monitoring
     if Telemetry and type(Telemetry.registerProvider) == "function" then
         Telemetry.registerProvider("anime-pixel-legends", function()
             local d = getPlayerData()
             local gems = (d and tonumber(d.gems)) or 0
             local wave = (d and tonumber(d.wave)) or 0
             local best = (d and tonumber(d.best)) or wave
+            local level = (d and tonumber(d.level)) or tonumber(LocalPlayer:GetAttribute("Level")) or 1
             local power = tonumber(LocalPlayer:GetAttribute("Power")) or 0
             local crestTokens = (d and tonumber(d.crestTokens)) or 0
             local ore = (d and tonumber(d.ore)) or 0
             local fighters = (d and countTable(d.owned)) or 0
             local gearCount = (d and countTable(d.gear)) or 0
+            local petsCount = (d and countTable(d.petBag)) or 0
+            local scrollsCount = d and sumTableValues(d.scrolls) or 0
+            local fragsCount = d and sumTableValues(d.frags) or 0
+            local reviveTokens = (d and tonumber(d.reviveTokens)) or 0
+            local petEggs = (d and tonumber(d.petEggs)) or 0
+            local beastEggs = (d and tonumber(d.beastEggs)) or 0
+            local guildBags = (d and tonumber(d.lootBags)) or 0
+            local wbBags = (d and tonumber(d.wbBags)) or 0
+            local totalSummons = (d and tonumber(d.rolls)) or 0
+            local totalKills = (d and tonumber(d.totalKills)) or 0
+            local tradesCount = (d and tonumber(d.trades)) or apl.sessionTrades
             return {
                 currency = gems,
                 currencyFormatted = formatNumber(gems) .. " G",
@@ -583,19 +740,31 @@ function M.init(ctx)
                 inventoryCounts = {
                     Fighters = fighters,
                     Gear = gearCount,
-                    Gems = gems,
+                    Pets = petsCount,
+                    Scrolls = scrollsCount,
                     ["Crest Tokens"] = crestTokens,
                     Ore = ore,
+                    ["Map Fragments"] = fragsCount,
+                    ["Revive Tokens"] = reviveTokens,
+                    ["Pet Eggs"] = petEggs,
+                    ["Beast Eggs"] = beastEggs,
+                    ["Guild Bags"] = guildBags,
+                    ["WB Bags"] = wbBags,
+                    ["Total Summons"] = totalSummons,
+                    ["Total Kills"] = totalKills,
+                    Trades = tradesCount,
                 },
-                progress = string.format("Wave %d (Best %d)", wave, best),
-                activity = "Owner Testing",
+                progress = string.format("Wave %d (Best %d) • Lv %d", wave, best, level),
+                activity = tostring(apl.activeModeLabel or "Standby"),
             }
         end)
     end
 
     STATE.onCleanup(function()
         stopAllLoops()
+        table.clear(apl.cooldownUntil)
         cachedClientUI = nil
+        cachedNet = nil
     end)
 
     print(string.format("[QBX] Anime Pixel Legends %s (Owner-Only Internal Testing) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
