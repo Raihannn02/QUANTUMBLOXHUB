@@ -73,6 +73,26 @@ function M.init(ctx)
     mam.autoTradeItem = false
     mam.autoClaimIndexRewards = false
     mam.tradePriority = mam.tradePriority or "index_first" -- "item_first" | "index_first"
+
+    -- Mining Farm configuration (all toggles default OFF)
+    mam.autoTapRock = false
+    mam.tapTarget = "motherlode"
+    mam.tapIntervalSec = 0.5
+    mam.autoTakeChest = false
+    mam.takeChestIntervalSec = 15
+    mam.autoFocusCrew = false
+    mam.focusTarget = "motherlode"
+    mam.autoCompleteTutorial = false
+
+    -- Auto Sell & Inventory Cleanup configuration (all sell toggles default OFF; safety guards default ON)
+    mam.autoSellOres = false
+    mam.autoSellJunk = false
+    mam.autoSellPickaxes = false
+    mam.autoSellUnits = false
+    mam.sellUnitsMaxRarity = "Rare"
+    mam.sellIntervalSec = 30
+    mam.protectUpgradedUnits = true
+    mam.pauseSellDuringTrade = true
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2401,6 +2421,253 @@ function M.init(ctx)
 
     local autoClaimIndexRunToken = 0
 
+    -- =========================================================================
+    -- Mining Farm & Auto Sell Engines (Official Safe Events, Per-Loop Tokens)
+    -- =========================================================================
+    local tapRockRunToken = 0
+    local takeChestRunToken = 0
+    local focusCrewRunToken = 0
+    local tutorialRunToken = 0
+    local autoSellRunToken = 0
+
+    local function findMyPlotNodes()
+        local mw = workspace:FindFirstChild("MineWorld")
+        local plots = mw and mw:FindFirstChild("Plots")
+        if not plots then
+            return {}
+        end
+        for _, plot in ipairs(plots:GetChildren()) do
+            if plot:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+                local nf = plot:FindFirstChild("Nodes")
+                return nf and nf:GetChildren() or {}
+            end
+        end
+        return {}
+    end
+
+    local function pickTargetRockNode(mode)
+        local nodes = findMyPlotNodes()
+        if #nodes == 0 then
+            return nil, nil
+        end
+        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local bestNode = nil
+        local bestScore = nil
+        local bestIdx = nil
+
+        -- Motherlode priority check first
+        if mode == "motherlode" then
+            for _, node in ipairs(nodes) do
+                local hp = tonumber(node:GetAttribute("NodeHP")) or 0
+                local idx = tonumber(node.Name:match("^Node(%d+)$"))
+                if idx and hp > 0 and node:GetAttribute("Motherlode") == true then
+                    return node, idx
+                end
+            end
+        end
+
+        for _, node in ipairs(nodes) do
+            local hp = tonumber(node:GetAttribute("NodeHP")) or 0
+            local idx = tonumber(node.Name:match("^Node(%d+)$"))
+            if idx and hp > 0 then
+                local score
+                if mode == "lowest_hp" then
+                    score = -hp
+                elseif mode == "nearest" and hrp then
+                    local okPos, pivot = pcall(function() return node:GetPivot().Position end)
+                    local dist = (okPos and pivot) and (pivot - hrp.Position).Magnitude or 999999
+                    score = -dist
+                else
+                    -- highest_hp or motherlode fallback
+                    score = hp
+                end
+                if bestScore == nil or score > bestScore then
+                    bestScore = score
+                    bestNode = node
+                    bestIdx = idx
+                end
+            end
+        end
+        return bestNode, bestIdx
+    end
+
+    local function stopAutoTapRock()
+        tapRockRunToken = tapRockRunToken + 1
+        mam.autoTapRock = false
+    end
+
+    local function startAutoTapRockLoop()
+        tapRockRunToken = tapRockRunToken + 1
+        local token = tapRockRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoTapRock and tapRockRunToken == token do
+                if type(fireclickdetector) == "function" then
+                    local node = pickTargetRockNode(mam.tapTarget or "motherlode")
+                    if node then
+                        local cd = node:FindFirstChild("NodeClick") or node:FindFirstChildWhichIsA("ClickDetector", true)
+                        if cd and cd:IsA("ClickDetector") then
+                            pcall(fireclickdetector, cd)
+                        end
+                    end
+                end
+                local waitSec = math.max(0.2, math.min(5, tonumber(mam.tapIntervalSec) or 0.5))
+                task.wait(waitSec)
+            end
+        end)
+    end
+
+    local function stopAutoTakeChest()
+        takeChestRunToken = takeChestRunToken + 1
+        mam.autoTakeChest = false
+    end
+
+    local function startAutoTakeChestLoop()
+        takeChestRunToken = takeChestRunToken + 1
+        local token = takeChestRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoTakeChest and takeChestRunToken == token do
+                local mg = getMineData()
+                if mg and type(mg.Chest) == "table" and next(mg.Chest) ~= nil then
+                    sendGameEvent("MineTakeChest")
+                end
+                local waitSec = math.max(5, math.min(120, tonumber(mam.takeChestIntervalSec) or 15))
+                task.wait(waitSec)
+            end
+        end)
+    end
+
+    local function stopAutoFocusCrew()
+        focusCrewRunToken = focusCrewRunToken + 1
+        mam.autoFocusCrew = false
+    end
+
+    local function startAutoFocusCrewLoop()
+        focusCrewRunToken = focusCrewRunToken + 1
+        local token = focusCrewRunToken
+        STATE.spawn(function()
+            local lastNodeIdx = nil
+            local lastSentAt = 0
+            while STATE.alive() and mam.autoFocusCrew and focusCrewRunToken == token do
+                local mg = getMineData()
+                local _, nodeIdx = pickTargetRockNode(mam.focusTarget or "motherlode")
+                if mg and type(mg.Holders) == "table" and nodeIdx then
+                    local holderKeys = {}
+                    for hk, hv in pairs(mg.Holders) do
+                        if type(hk) == "string" and type(hv) == "table" then
+                            table.insert(holderKeys, hk)
+                        end
+                    end
+                    if #holderKeys > 0 then
+                        table.sort(holderKeys)
+                        local now = os.clock()
+                        if nodeIdx ~= lastNodeIdx or (now - lastSentAt >= 4) then
+                            sendGameEvent("MineFocusMany", holderKeys, nodeIdx)
+                            lastNodeIdx = nodeIdx
+                            lastSentAt = now
+                        end
+                    end
+                end
+                task.wait(1.5)
+            end
+        end)
+    end
+
+    local function stopAutoTutorial()
+        tutorialRunToken = tutorialRunToken + 1
+        mam.autoCompleteTutorial = false
+    end
+
+    local function startAutoTutorialLoop()
+        tutorialRunToken = tutorialRunToken + 1
+        local token = tutorialRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoCompleteTutorial and tutorialRunToken == token do
+                local mg = getMineData()
+                if mg and mg.TutorialDone ~= true then
+                    sendGameEvent("MineTutorialDone", "complete")
+                    task.wait(0.5)
+                    if STATE.alive() and mam.autoCompleteTutorial and tutorialRunToken == token then
+                        sendGameEvent("MineTutorialGoalsDone")
+                    end
+                    task.wait(4.0)
+                else
+                    task.wait(8.0)
+                end
+            end
+        end)
+    end
+
+    local function isAnyAutoSellEnabled()
+        return mam.autoSellOres == true
+            or mam.autoSellJunk == true
+            or mam.autoSellPickaxes == true
+            or mam.autoSellUnits == true
+    end
+
+    local function stopAutoSell()
+        autoSellRunToken = autoSellRunToken + 1
+        mam.autoSellOres = false
+        mam.autoSellJunk = false
+        mam.autoSellPickaxes = false
+        mam.autoSellUnits = false
+    end
+
+    local function startAutoSellLoop()
+        autoSellRunToken = autoSellRunToken + 1
+        local token = autoSellRunToken
+        STATE.spawn(function()
+            while STATE.alive() and isAnyAutoSellEnabled() and autoSellRunToken == token do
+                local pausedForTrade = mam.pauseSellDuringTrade == true and (currentSession ~= nil or tradeSessionOwner ~= nil)
+                if not pausedForTrade then
+                    local mg = getMineData()
+                    local inv = getModule("MineInventory")
+                    if mg and inv and type(inv.Collect) == "function" then
+                        local ok, entries = pcall(inv.Collect, mg, "All")
+                        if ok and type(entries) == "table" then
+                            local hotbarMap = getHotbarSlotMap(mg)
+                            local lockedSet = getLockedEquippedKeySet(mg)
+                            local maxRarityRank = RARITY_ORDER[tostring(mam.sellUnitsMaxRarity or "Rare")] or 3
+                            local keysToSell = {}
+                            for _, e in ipairs(entries) do
+                                if type(e) == "table" and type(e.Key) == "string" and (tonumber(e.Worth) or 0) > 0 then
+                                    local sellCnt = tonumber(e.SellCount or e.Count) or 0
+                                    if sellCnt > 0 then
+                                        if e.Kind == "Ore" and mam.autoSellOres then
+                                            table.insert(keysToSell, e.Key)
+                                        elseif e.Kind == "Junk" and mam.autoSellJunk then
+                                            table.insert(keysToSell, e.Key)
+                                        elseif e.Kind == "Pickaxe" and mam.autoSellPickaxes and (tonumber(e.Spare) or 0) > 0 then
+                                            table.insert(keysToSell, e.Key)
+                                        elseif e.Kind == "Character" and mam.autoSellUnits then
+                                            local rRank = RARITY_ORDER[tostring(e.Rarity or "Common")] or 99
+                                            local isLocked = lockedSet[e.Key] == true
+                                            local okUnit = (rRank <= maxRarityRank) and not isLocked
+                                            if okUnit and mam.protectUpgradedUnits then
+                                                local unitName = tostring(e.Name or e.Display or e.Key)
+                                                local isPlain = (e.Key == unitName) and (e.Key:find("|", 1, true) == nil)
+                                                local inHotbar = hotbarMap[e.Key] ~= nil
+                                                local hasSpecialTag = unitName:find("(", 1, true) ~= nil
+                                                okUnit = isPlain and (not inHotbar) and (not hasSpecialTag) and (sellCnt > 1)
+                                            end
+                                            if okUnit then
+                                                table.insert(keysToSell, e.Key)
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if #keysToSell > 0 then
+                                sendGameEvent("MineSellItems", keysToSell)
+                            end
+                        end
+                    end
+                end
+                local waitSec = math.max(5, math.min(180, tonumber(mam.sellIntervalSec) or 30))
+                task.wait(waitSec)
+            end
+        end)
+    end
+
     local function stopAutoClaimIndexRewards(reason)
         autoClaimIndexRunToken = autoClaimIndexRunToken + 1
         mam.autoClaimIndexRewards = false
@@ -2655,13 +2922,71 @@ function M.init(ctx)
             stopAutoTradeItem("Disabled via Web Remote Control")
         end
 
-        -- 6. Update Minimalist HUD Web Control status
+        -- 8. Mining Farm Controls
+        mam.tapTarget = (type(controls.tapTarget) == "string" and controls.tapTarget ~= "") and string.lower(controls.tapTarget) or "motherlode"
+        mam.tapIntervalSec = math.max(0.2, math.min(5, tonumber(controls.tapIntervalSec) or 0.5))
+        mam.takeChestIntervalSec = math.max(5, math.min(120, math.floor(tonumber(controls.takeChestIntervalSec) or 15)))
+        mam.focusTarget = (type(controls.focusTarget) == "string" and controls.focusTarget ~= "") and string.lower(controls.focusTarget) or "motherlode"
+
+        local nextTap = controls.autoTapRock == true
+        if nextTap and not mam.autoTapRock then
+            mam.autoTapRock = true
+            startAutoTapRockLoop()
+        elseif not nextTap and mam.autoTapRock then
+            stopAutoTapRock()
+        end
+
+        local nextChest = controls.autoTakeChest == true
+        if nextChest and not mam.autoTakeChest then
+            mam.autoTakeChest = true
+            startAutoTakeChestLoop()
+        elseif not nextChest and mam.autoTakeChest then
+            stopAutoTakeChest()
+        end
+
+        local nextFocus = controls.autoFocusCrew == true
+        if nextFocus and not mam.autoFocusCrew then
+            mam.autoFocusCrew = true
+            startAutoFocusCrewLoop()
+        elseif not nextFocus and mam.autoFocusCrew then
+            stopAutoFocusCrew()
+        end
+
+        local nextTut = controls.autoCompleteTutorial == true
+        if nextTut and not mam.autoCompleteTutorial then
+            mam.autoCompleteTutorial = true
+            startAutoTutorialLoop()
+        elseif not nextTut and mam.autoCompleteTutorial then
+            stopAutoTutorial()
+        end
+
+        -- 9. Auto Sell & Inventory Cleanup Controls
+        local wasSellActive = isAnyAutoSellEnabled()
+        mam.autoSellOres = controls.autoSellOres == true
+        mam.autoSellJunk = controls.autoSellJunk == true
+        mam.autoSellPickaxes = controls.autoSellPickaxes == true
+        mam.autoSellUnits = controls.autoSellUnits == true
+        mam.sellUnitsMaxRarity = (type(controls.sellUnitsMaxRarity) == "string" and controls.sellUnitsMaxRarity ~= "") and controls.sellUnitsMaxRarity or "Rare"
+        mam.sellIntervalSec = math.max(5, math.min(180, math.floor(tonumber(controls.sellIntervalSec) or 30)))
+        mam.protectUpgradedUnits = controls.protectUpgradedUnits ~= false
+        mam.pauseSellDuringTrade = controls.pauseSellDuringTrade ~= false
+
+        local nowSellActive = isAnyAutoSellEnabled()
+        if nowSellActive and not wasSellActive then
+            startAutoSellLoop()
+        elseif not nowSellActive and wasSellActive then
+            autoSellRunToken = autoSellRunToken + 1
+        end
+
+        -- 10. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
             if mam.autoAcceptTrade then table.insert(activeList, "Accept") end
             if mam.autoReady then table.insert(activeList, "Ready") end
             if mam.autoTradeIndex then table.insert(activeList, "Index") end
             if mam.autoTradeItem then table.insert(activeList, "Items") end
+            if mam.autoTapRock or mam.autoTakeChest or mam.autoFocusCrew then table.insert(activeList, "Mining") end
+            if nowSellActive then table.insert(activeList, "Sell") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -2898,6 +3223,11 @@ function M.init(ctx)
         stopAutoTrade("Module cleanup")
         stopAutoTradeItem("Module cleanup")
         stopAutoClaimIndexRewards("Module cleanup")
+        stopAutoTapRock()
+        stopAutoTakeChest()
+        stopAutoFocusCrew()
+        stopAutoTutorial()
+        stopAutoSell()
         stopAutoReadyLoop()
         tradeSessionOwner = nil
         currentSession = nil
