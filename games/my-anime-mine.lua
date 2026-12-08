@@ -76,21 +76,21 @@ function M.init(ctx)
 
     -- Mining Farm configuration (all toggles default OFF)
     mam.autoTapRock = false
-    mam.tapTarget = "motherlode"
+    mam.tapTarget = "lowest_hp" -- "lowest_hp" | "highest_hp"
     mam.tapIntervalSec = 0.5
     mam.autoTakeChest = false
-    mam.takeChestIntervalSec = 15
+    mam.takeChestIntervalSec = 5
     mam.autoFocusCrew = false
-    mam.focusTarget = "motherlode"
     mam.autoCompleteTutorial = false
+    mam.holdPickstorm = false
 
     -- Auto Sell & Inventory Cleanup configuration (all sell toggles default OFF; safety guards default ON)
     mam.autoSellOres = false
+    mam.sellIntervalSec = 10
+    mam.stayAtSellStand = false
     mam.autoSellJunk = false
-    mam.autoSellPickaxes = false
     mam.autoSellUnits = false
-    mam.sellUnitsMaxRarity = "Rare"
-    mam.sellIntervalSec = 30
+    mam.sellCharacterRarities = {} -- Multi-select rarity set (empty = sell no characters)
     mam.protectUpgradedUnits = true
     mam.pauseSellDuringTrade = true
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
@@ -2428,7 +2428,48 @@ function M.init(ctx)
     local takeChestRunToken = 0
     local focusCrewRunToken = 0
     local tutorialRunToken = 0
+    local pickstormRunToken = 0
     local autoSellRunToken = 0
+    local staySellRunToken = 0
+
+    local function findSellStandCFrame()
+        local stand = workspace:FindFirstChild("SellStand")
+        if stand then
+            local prompt = stand:FindFirstChild("SellPrompt", true)
+            if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
+                return CFrame.new(prompt.Parent.Position + Vector3.new(0, 1, -4))
+            end
+            local okP, cf = pcall(function() return stand:GetPivot() end)
+            if okP and cf then
+                return cf + Vector3.new(0, 2, -4)
+            end
+        end
+        return nil
+    end
+
+    local function isSpecialRockNode(node)
+        if not node then
+            return false
+        end
+        if node:GetAttribute("Motherlode") == true
+            or node:GetAttribute("SuperBlock") == true
+            or node:GetAttribute("Giant") == true
+            or node:GetAttribute("Unreal") == true
+            or node:GetAttribute("ColossusTitleProposal") ~= nil
+        then
+            return true
+        end
+        local title = string.lower(tostring(node:GetAttribute("NodeTitle") or ""))
+        if title:find("colossus", 1, true)
+            or title:find("motherlode", 1, true)
+            or title:find("meteor", 1, true)
+            or title:find("giant", 1, true)
+            or title:find("geode", 1, true)
+        then
+            return true
+        end
+        return false
+    end
 
     local function findMyPlotNodes()
         local mw = workspace:FindFirstChild("MineWorld")
@@ -2450,37 +2491,27 @@ function M.init(ctx)
         if #nodes == 0 then
             return nil, nil
         end
-        local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
         local bestNode = nil
         local bestScore = nil
         local bestIdx = nil
 
-        -- Motherlode priority check first
-        if mode == "motherlode" then
+        -- Special rock priority when mode == "special"
+        if mode == "special" then
             for _, node in ipairs(nodes) do
                 local hp = tonumber(node:GetAttribute("NodeHP")) or 0
                 local idx = tonumber(node.Name:match("^Node(%d+)$"))
-                if idx and hp > 0 and node:GetAttribute("Motherlode") == true then
+                if idx and hp > 0 and isSpecialRockNode(node) then
                     return node, idx
                 end
             end
+            return nil, nil
         end
 
         for _, node in ipairs(nodes) do
             local hp = tonumber(node:GetAttribute("NodeHP")) or 0
             local idx = tonumber(node.Name:match("^Node(%d+)$"))
             if idx and hp > 0 then
-                local score
-                if mode == "lowest_hp" then
-                    score = -hp
-                elseif mode == "nearest" and hrp then
-                    local okPos, pivot = pcall(function() return node:GetPivot().Position end)
-                    local dist = (okPos and pivot) and (pivot - hrp.Position).Magnitude or 999999
-                    score = -dist
-                else
-                    -- highest_hp or motherlode fallback
-                    score = hp
-                end
+                local score = (mode == "highest_hp") and hp or (-hp)
                 if bestScore == nil or score > bestScore then
                     bestScore = score
                     bestNode = node
@@ -2502,7 +2533,7 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and mam.autoTapRock and tapRockRunToken == token do
                 if type(fireclickdetector) == "function" then
-                    local node = pickTargetRockNode(mam.tapTarget or "motherlode")
+                    local node = pickTargetRockNode(mam.tapTarget or "lowest_hp")
                     if node then
                         local cd = node:FindFirstChild("NodeClick") or node:FindFirstChildWhichIsA("ClickDetector", true)
                         if cd and cd:IsA("ClickDetector") then
@@ -2530,7 +2561,7 @@ function M.init(ctx)
                 if mg and type(mg.Chest) == "table" and next(mg.Chest) ~= nil then
                     sendGameEvent("MineTakeChest")
                 end
-                local waitSec = math.max(5, math.min(120, tonumber(mam.takeChestIntervalSec) or 15))
+                local waitSec = math.max(1, math.min(60, tonumber(mam.takeChestIntervalSec) or 5))
                 task.wait(waitSec)
             end
         end)
@@ -2549,7 +2580,7 @@ function M.init(ctx)
             local lastSentAt = 0
             while STATE.alive() and mam.autoFocusCrew and focusCrewRunToken == token do
                 local mg = getMineData()
-                local _, nodeIdx = pickTargetRockNode(mam.focusTarget or "motherlode")
+                local _, nodeIdx = pickTargetRockNode("special")
                 if mg and type(mg.Holders) == "table" and nodeIdx then
                     local holderKeys = {}
                     for hk, hv in pairs(mg.Holders) do
@@ -2597,10 +2628,95 @@ function M.init(ctx)
         end)
     end
 
+    local function findPickstormStaffKey(mg)
+        if type(mg) ~= "table" or type(mg.Staffs) ~= "table" then
+            return nil
+        end
+        local staffMod = getModule("MineStaffCatalog")
+        for staffKey, cnt in pairs(mg.Staffs) do
+            if type(staffKey) == "string" and (tonumber(cnt) or 0) > 0 then
+                if staffMod and type(staffMod.Row) == "function" then
+                    local okR, row = pcall(staffMod.Row, staffKey)
+                    if okR and type(row) == "table" and row.Storm == true then
+                        return staffKey
+                    end
+                end
+                local low = string.lower(staffKey)
+                if low:find("pickstorm", 1, true) or low:find("storm", 1, true) then
+                    return staffKey
+                end
+            end
+        end
+        return nil
+    end
+
+    local function stopHoldPickstorm()
+        pickstormRunToken = pickstormRunToken + 1
+        mam.holdPickstorm = false
+    end
+
+    local function startHoldPickstormLoop()
+        pickstormRunToken = pickstormRunToken + 1
+        local token = pickstormRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.holdPickstorm and pickstormRunToken == token do
+                local mg = getMineData()
+                local inv = getModule("MineInventory")
+                local staffKey = findPickstormStaffKey(mg)
+                if mg and inv and staffKey then
+                    local hotbarMap = getHotbarSlotMap(mg)
+                    local slotKey = hotbarMap[staffKey]
+                    if not slotKey then
+                        -- Assign Pickstorm staff to first empty slot (or slot "9" fallback)
+                        local hb = type(mg.Hotbar) == "table" and mg.Hotbar or {}
+                        for i = 1, 9 do
+                            local sk = tostring(i)
+                            if not hb[sk] or hb[sk] == "" then
+                                slotKey = sk
+                                break
+                            end
+                        end
+                        slotKey = slotKey or "9"
+                        sendGameEvent("MineAssignHotbar", slotKey, staffKey)
+                        task.wait(0.4)
+                    end
+                    if STATE.alive() and mam.holdPickstorm and pickstormRunToken == token and slotKey then
+                        local eqSlot = type(inv.EquippedSlot) == "function" and select(2, pcall(inv.EquippedSlot, mg)) or nil
+                        if tostring(eqSlot or "") ~= tostring(slotKey) then
+                            sendGameEvent("MineEquipSlot", slotKey)
+                        end
+                    end
+                end
+                task.wait(1.5)
+            end
+        end)
+    end
+
+    local function stopStayAtSellStand()
+        staySellRunToken = staySellRunToken + 1
+        mam.stayAtSellStand = false
+    end
+
+    local function startStayAtSellStandLoop()
+        staySellRunToken = staySellRunToken + 1
+        local token = staySellRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.stayAtSellStand and staySellRunToken == token do
+                local standCF = findSellStandCFrame()
+                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if standCF and hrp then
+                    if (hrp.Position - standCF.Position).Magnitude > 8 then
+                        pcall(function() hrp.CFrame = standCF end)
+                    end
+                end
+                task.wait(1.5)
+            end
+        end)
+    end
+
     local function isAnyAutoSellEnabled()
         return mam.autoSellOres == true
             or mam.autoSellJunk == true
-            or mam.autoSellPickaxes == true
             or mam.autoSellUnits == true
     end
 
@@ -2608,7 +2724,6 @@ function M.init(ctx)
         autoSellRunToken = autoSellRunToken + 1
         mam.autoSellOres = false
         mam.autoSellJunk = false
-        mam.autoSellPickaxes = false
         mam.autoSellUnits = false
     end
 
@@ -2626,7 +2741,7 @@ function M.init(ctx)
                         if ok and type(entries) == "table" then
                             local hotbarMap = getHotbarSlotMap(mg)
                             local lockedSet = getLockedEquippedKeySet(mg)
-                            local maxRarityRank = RARITY_ORDER[tostring(mam.sellUnitsMaxRarity or "Rare")] or 3
+                            local hasSellRarities = type(mam.sellCharacterRarities) == "table" and next(mam.sellCharacterRarities) ~= nil
                             local keysToSell = {}
                             for _, e in ipairs(entries) do
                                 if type(e) == "table" and type(e.Key) == "string" and (tonumber(e.Worth) or 0) > 0 then
@@ -2636,18 +2751,17 @@ function M.init(ctx)
                                             table.insert(keysToSell, e.Key)
                                         elseif e.Kind == "Junk" and mam.autoSellJunk then
                                             table.insert(keysToSell, e.Key)
-                                        elseif e.Kind == "Pickaxe" and mam.autoSellPickaxes and (tonumber(e.Spare) or 0) > 0 then
-                                            table.insert(keysToSell, e.Key)
-                                        elseif e.Kind == "Character" and mam.autoSellUnits then
-                                            local rRank = RARITY_ORDER[tostring(e.Rarity or "Common")] or 99
+                                        elseif e.Kind == "Character" and mam.autoSellUnits and hasSellRarities then
+                                            local rLow = string.lower(tostring(e.Rarity or "Common"))
+                                            if rLow == "mythic" then rLow = "mythical" end
                                             local isLocked = lockedSet[e.Key] == true
-                                            local okUnit = (rRank <= maxRarityRank) and not isLocked
+                                            local okUnit = (mam.sellCharacterRarities[rLow] == true) and not isLocked
                                             if okUnit and mam.protectUpgradedUnits then
                                                 local unitName = tostring(e.Name or e.Display or e.Key)
                                                 local isPlain = (e.Key == unitName) and (e.Key:find("|", 1, true) == nil)
                                                 local inHotbar = hotbarMap[e.Key] ~= nil
                                                 local hasSpecialTag = unitName:find("(", 1, true) ~= nil
-                                                okUnit = isPlain and (not inHotbar) and (not hasSpecialTag) and (sellCnt > 1)
+                                                okUnit = isPlain and (not inHotbar) and (not hasSpecialTag)
                                             end
                                             if okUnit then
                                                 table.insert(keysToSell, e.Key)
@@ -2657,12 +2771,28 @@ function M.init(ctx)
                                 end
                             end
                             if #keysToSell > 0 then
+                                local standCF = findSellStandCFrame()
+                                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                                local savedCF = nil
+                                if standCF and hrp and not mam.stayAtSellStand then
+                                    if (hrp.Position - standCF.Position).Magnitude > 12 then
+                                        savedCF = hrp.CFrame
+                                        pcall(function() hrp.CFrame = standCF end)
+                                        task.wait(0.2)
+                                    end
+                                end
                                 sendGameEvent("MineSellItems", keysToSell)
+                                if savedCF and hrp and hrp.Parent then
+                                    task.wait(0.35)
+                                    if STATE.alive() and not mam.stayAtSellStand and hrp.Parent then
+                                        pcall(function() hrp.CFrame = savedCF end)
+                                    end
+                                end
                             end
                         end
                     end
                 end
-                local waitSec = math.max(5, math.min(180, tonumber(mam.sellIntervalSec) or 30))
+                local waitSec = math.max(5, math.min(120, tonumber(mam.sellIntervalSec) or 10))
                 task.wait(waitSec)
             end
         end)
@@ -2923,10 +3053,10 @@ function M.init(ctx)
         end
 
         -- 8. Mining Farm Controls
-        mam.tapTarget = (type(controls.tapTarget) == "string" and controls.tapTarget ~= "") and string.lower(controls.tapTarget) or "motherlode"
+        local rawTapT = type(controls.tapTarget) == "string" and string.lower(controls.tapTarget) or "lowest_hp"
+        mam.tapTarget = (rawTapT == "highest_hp") and "highest_hp" or "lowest_hp"
         mam.tapIntervalSec = math.max(0.2, math.min(5, tonumber(controls.tapIntervalSec) or 0.5))
-        mam.takeChestIntervalSec = math.max(5, math.min(120, math.floor(tonumber(controls.takeChestIntervalSec) or 15)))
-        mam.focusTarget = (type(controls.focusTarget) == "string" and controls.focusTarget ~= "") and string.lower(controls.focusTarget) or "motherlode"
+        mam.takeChestIntervalSec = math.max(1, math.min(60, math.floor(tonumber(controls.takeChestIntervalSec) or 5)))
 
         local nextTap = controls.autoTapRock == true
         if nextTap and not mam.autoTapRock then
@@ -2960,16 +3090,42 @@ function M.init(ctx)
             stopAutoTutorial()
         end
 
+        local nextPickstorm = controls.holdPickstorm == true
+        if nextPickstorm and not mam.holdPickstorm then
+            mam.holdPickstorm = true
+            startHoldPickstormLoop()
+        elseif not nextPickstorm and mam.holdPickstorm then
+            stopHoldPickstorm()
+        end
+
         -- 9. Auto Sell & Inventory Cleanup Controls
         local wasSellActive = isAnyAutoSellEnabled()
         mam.autoSellOres = controls.autoSellOres == true
         mam.autoSellJunk = controls.autoSellJunk == true
-        mam.autoSellPickaxes = controls.autoSellPickaxes == true
         mam.autoSellUnits = controls.autoSellUnits == true
-        mam.sellUnitsMaxRarity = (type(controls.sellUnitsMaxRarity) == "string" and controls.sellUnitsMaxRarity ~= "") and controls.sellUnitsMaxRarity or "Rare"
-        mam.sellIntervalSec = math.max(5, math.min(180, math.floor(tonumber(controls.sellIntervalSec) or 30)))
+        mam.sellIntervalSec = math.max(5, math.min(120, math.floor(tonumber(controls.sellIntervalSec) or 10)))
         mam.protectUpgradedUnits = controls.protectUpgradedUnits ~= false
         mam.pauseSellDuringTrade = controls.pauseSellDuringTrade ~= false
+
+        local nextSellRarities = {}
+        if type(controls.sellCharacterRarities) == "table" then
+            for _, r in ipairs(controls.sellCharacterRarities) do
+                if type(r) == "string" and r ~= "" then
+                    local low = string.lower(r:gsub("^%s+", ""):gsub("%s+$", ""))
+                    if low == "mythic" then low = "mythical" end
+                    nextSellRarities[low] = true
+                end
+            end
+        end
+        mam.sellCharacterRarities = nextSellRarities
+
+        local nextStaySell = controls.stayAtSellStand == true
+        if nextStaySell and not mam.stayAtSellStand then
+            mam.stayAtSellStand = true
+            startStayAtSellStandLoop()
+        elseif not nextStaySell and mam.stayAtSellStand then
+            stopStayAtSellStand()
+        end
 
         local nowSellActive = isAnyAutoSellEnabled()
         if nowSellActive and not wasSellActive then
@@ -3227,6 +3383,8 @@ function M.init(ctx)
         stopAutoTakeChest()
         stopAutoFocusCrew()
         stopAutoTutorial()
+        stopHoldPickstorm()
+        stopStayAtSellStand()
         stopAutoSell()
         stopAutoReadyLoop()
         tradeSessionOwner = nil
