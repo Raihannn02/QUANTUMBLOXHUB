@@ -84,7 +84,7 @@ function M.init(ctx)
     mam.tradeIndexAmountMode = mam.tradeIndexAmountMode or "1" -- "1" (safe default) | "custom" | "all"
     mam.tradeIndexAmount = math.max(1, math.floor(tonumber(mam.tradeIndexAmount) or 1))
     mam.keepDuplicatesOnly = false -- Allow Count >= 1 units (Mythical, Exotic, Limited are typically Count = 1)
-    mam.skipEquipped = (mam.skipEquipped == nil) and true or (mam.skipEquipped == true)
+    mam.skipEquipped = false -- Include Slot Bar (1, 2, ...) units; only plot Holders & Aces remain protected
 
     -- Auto Trade Item queue & multi-select state
     mam.itemQueue = mam.itemQueue or {} -- [itemKey] = { key, display, kind, remaining, requested, maxPerTrade }
@@ -470,20 +470,31 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Inventory, Equipped, Index & RecentTrades Inspection
+    -- Inventory, Slot Bar (Hotbar 1, 2, ...), Locked Plot/Aces & Index Inspection
     -- =========================================================================
-    local function getEquippedKeySet(mg)
+    local function getHotbarSlotMap(mg)
+        local slotByKey = {}
+        if type(mg) ~= "table" or type(mg.Hotbar) ~= "table" then
+            return slotByKey
+        end
+        for slotKey, itemKey in pairs(mg.Hotbar) do
+            if type(itemKey) == "string" and itemKey ~= "" and slotByKey[itemKey] == nil then
+                slotByKey[itemKey] = slotKey
+            end
+        end
+        return slotByKey
+    end
+
+    -- Only plot-placed Holders and Aces are locked; Slot Bar (mg.Hotbar 1, 2, ...) is ALWAYS synced & tradeable
+    local function getLockedEquippedKeySet(mg)
         local set = {}
         if type(mg) ~= "table" then
             return set
         end
-        for _, field in ipairs({ "Hotbar", "Aces" }) do
-            local tbl = mg[field]
-            if type(tbl) == "table" then
-                for _, v in pairs(tbl) do
-                    if type(v) == "string" and v ~= "" then
-                        set[v] = true
-                    end
+        if type(mg.Aces) == "table" then
+            for _, v in pairs(mg.Aces) do
+                if type(v) == "string" and v ~= "" then
+                    set[v] = true
                 end
             end
         end
@@ -548,7 +559,7 @@ function M.init(ctx)
         end
     end
 
-    -- Collect unique tradeable units for the selected Zone and Target Player
+    -- Collect unique tradeable units from BOTH Inventory AND Slot Bar (1, 2, ... / mg.Hotbar)
     local function collectTradeableUnits(targetUserId, zoneKeyFilter)
         local mg = getMineData()
         local inv = getModule("MineInventory")
@@ -557,13 +568,46 @@ function M.init(ctx)
             return {}, 0, 0
         end
 
-        local ok, entries = pcall(inv.Collect, mg, "All")
-        if not ok or type(entries) ~= "table" then
+        local ok, rawEntries = pcall(inv.Collect, mg, "All")
+        if not ok or type(rawEntries) ~= "table" then
             return {}, 0, 0
         end
 
+        -- Unify Inventory entries with Slot Bar (mg.Hotbar 1, 2, ...) without duplicates
+        local entries = {}
+        local seenEntryKeys = {}
+        for _, e in ipairs(rawEntries) do
+            if type(e) == "table" and type(e.Key) == "string" and e.Key ~= "" and not seenEntryKeys[e.Key] then
+                seenEntryKeys[e.Key] = true
+                table.insert(entries, e)
+            end
+        end
+
+        local hotbarSlotByKey = getHotbarSlotMap(mg)
+        if type(inv.Resolve) == "function" then
+            local extraHotbarEntries = {}
+            for itemKey in pairs(hotbarSlotByKey) do
+                if not seenEntryKeys[itemKey] then
+                    local okRes, resolved = pcall(inv.Resolve, mg, itemKey)
+                    if okRes and type(resolved) == "table" and type(resolved.Key) == "string" and resolved.Key ~= "" then
+                        seenEntryKeys[resolved.Key] = true
+                        table.insert(extraHotbarEntries, resolved)
+                    end
+                end
+            end
+            if #extraHotbarEntries > 0 then
+                local untradeMod = getModule("MineUntradeable")
+                if untradeMod and type(untradeMod.Annotate) == "function" then
+                    pcall(untradeMod.Annotate, mg, extraHotbarEntries)
+                end
+                for _, e in ipairs(extraHotbarEntries) do
+                    table.insert(entries, e)
+                end
+            end
+        end
+
         zoneKeyFilter = zoneKeyFilter or mam.selectedZoneKey or "ALL"
-        local equippedSet = mam.skipEquipped and getEquippedKeySet(mg) or {}
+        local lockedSet = getLockedEquippedKeySet(mg)
         local sentBucket = targetUserId and getTargetBucket(targetUserId) or {}
 
         local byUnitName = {}
@@ -622,7 +666,7 @@ function M.init(ctx)
 
                     if canStack
                         and tradeable >= minNeeded
-                        and not equippedSet[e.Key]
+                        and not lockedSet[e.Key]
                         and not sentBucket[unitName]
                     then
                         local maxPerTrade = (cfg and tonumber(cfg.TradeMaxCount)) or 999
@@ -636,12 +680,25 @@ function M.init(ctx)
                             sendQty = 1
                         end
 
+                        local hotbarSlot = hotbarSlotByKey[e.Key]
+                        local inHotbar = hotbarSlot ~= nil
                         local existing = byUnitName[unitName]
                         local isPlain = (e.Key == unitName)
-                        if not existing
-                            or (isPlain and not existing.isPlain)
-                            or (isPlain == existing.isPlain and tradeable > existing.tradeable)
-                        then
+                        local shouldReplace = false
+                        if not existing then
+                            shouldReplace = true
+                        elseif isPlain ~= existing.isPlain then
+                            -- Always prefer plain (base Lv.1) stack over leveled/variant units to protect upgraded units
+                            shouldReplace = isPlain
+                        elseif tradeable ~= existing.tradeable then
+                            -- Prefer stack with higher tradeable quantity (best for Send Qty 1 / Custom / All)
+                            shouldReplace = tradeable > existing.tradeable
+                        elseif (not inHotbar) and existing.inHotbar then
+                            -- Tie-breaker: prefer Inventory over Slot Bar when plain status & quantity are equal
+                            shouldReplace = true
+                        end
+
+                        if shouldReplace then
                             byUnitName[unitName] = {
                                 key = e.Key,
                                 name = unitName,
@@ -653,6 +710,9 @@ function M.init(ctx)
                                 zone = tonumber(e.Zone) or 0,
                                 zoneKey = entryZoneKey,
                                 isPlain = isPlain,
+                                inHotbar = inHotbar,
+                                hotbarSlot = hotbarSlot,
+                                source = inHotbar and ("Slot " .. tostring(hotbarSlot)) or "Inventory",
                             }
                         end
                     end
@@ -1439,6 +1499,40 @@ function M.init(ctx)
                 return isValidOverride()
             end
             return STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token and targetPlayer.Parent ~= nil
+        end
+
+        -- 0. Safely release Slot Bar (Hotbar 1, 2, ...) units that are held in hand or fully traded before opening trade
+        if not currentSession and type(batch) == "table" and #batch > 0 then
+            local mgPre = getMineData()
+            local hotbarMapPre = getHotbarSlotMap(mgPre)
+            local releasedAny = false
+            for _, u in ipairs(batch) do
+                if not isStillValid() then
+                    return "stopped", "Stopped by user / target left"
+                end
+                local slotKey = (type(u) == "table" and type(u.key) == "string") and hotbarMapPre[u.key] or nil
+                if slotKey ~= nil then
+                    local isHeld = mgPre and mgPre.Equipped == u.key
+                    local sendQty = math.max(1, math.floor(tonumber(u.count) or 1))
+                    local stockAvail = tonumber(u.tradeable) or (mgPre and type(mgPre.Characters) == "table" and tonumber(mgPre.Characters[u.key])) or sendQty
+                    if isHeld or sendQty >= stockAvail then
+                        updateLiveBatchStage(activeMode, string.format("Moving Slot %s to Inventory", tostring(slotKey)))
+                        sendGameEvent("MineAssignHotbar", slotKey, "")
+                        releasedAny = true
+                        local waitDeadline = os.clock() + 0.6
+                        while isStillValid() and os.clock() < waitDeadline do
+                            local mgNow = getMineData()
+                            if not mgNow or type(mgNow.Hotbar) ~= "table" or mgNow.Hotbar[slotKey] ~= u.key then
+                                break
+                            end
+                            task.wait(0.1)
+                        end
+                    end
+                end
+            end
+            if releasedAny and isStillValid() then
+                task.wait(0.15)
+            end
         end
 
         -- 1. Send MineTradeRequest if not already in a trade session with the target
