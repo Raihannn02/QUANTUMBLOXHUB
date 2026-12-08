@@ -1038,7 +1038,7 @@ function M.init(ctx)
                             safeInvoke("Guild", "openBag")
                         end
                     end
-                    if c.autoTavernQuests then
+                    if c.autoTavernQuests and type(d.guild) == "string" and d.guild ~= "" then
                         local tavMod = getShared("Tavern")
                         local nowSec = getServerNow(d)
                         if tavMod and type(tavMod.Runs) == "function" then
