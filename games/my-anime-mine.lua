@@ -112,6 +112,9 @@ function M.init(ctx)
     mam.maxDamageLevel = 0
     mam.maxWalkSpeedLevel = 0
     mam.maxMiningSpeedLevel = 0
+    mam.autoRollMutation = false
+    mam.targetMutation = ""
+    mam.minerSlotsToRoll = {} -- Ordered array of miner slot keys (e.g. "M1", "M2")
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2455,6 +2458,7 @@ function M.init(ctx)
     local equipPickaxeRunToken = 0
     local equipAcesRunToken = 0
     local autoUpgradeRunToken = 0
+    local autoRollMutationRunToken = 0
 
     local function findSellStandCFrame()
         local stand = workspace:FindFirstChild("SellStand")
@@ -3267,6 +3271,97 @@ function M.init(ctx)
         end)
     end
 
+    local MUTATION_RUNG_FALLBACK = {
+        normal = 1,
+        bronze = 2,
+        diamond = 3,
+        platinum = 4,
+        rainbow = 5,
+        frozen = 6,
+        inferno = 7,
+        nightmare = 8,
+        unreal = 9,
+        unleashed = 10,
+        paradox = 11,
+    }
+
+    local function getMutationRung(cfg, variantName)
+        local clean = tostring(variantName or "Normal"):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" then
+            return 1
+        end
+        if cfg and type(cfg.MutationRung) == "function" then
+            local okR, rung = pcall(cfg.MutationRung, clean)
+            if okR and type(rung) == "number" and rung >= 1 then
+                return rung
+            end
+        end
+        return MUTATION_RUNG_FALLBACK[string.lower(clean)] or 1
+    end
+
+    local function stopAutoRollMutation()
+        autoRollMutationRunToken = autoRollMutationRunToken + 1
+        mam.autoRollMutation = false
+    end
+
+    local function startAutoRollMutationLoop()
+        autoRollMutationRunToken = autoRollMutationRunToken + 1
+        local token = autoRollMutationRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoRollMutation and autoRollMutationRunToken == token do
+                local mg = getMineData()
+                local cfg = getModule("MineConfig")
+                local targetName = tostring(mam.targetMutation or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                local slots = type(mam.minerSlotsToRoll) == "table" and mam.minerSlotsToRoll or {}
+                local rolledThisPass = false
+
+                if mg and cfg and type(mg.Holders) == "table" and targetName ~= "" and #slots > 0 then
+                    local targetRung = getMutationRung(cfg, targetName)
+                    if targetRung >= 2 then
+                        local money = getPlayerMoney()
+                        local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
+                        local spendable = math.max(0, money * (1 - reservePct / 100))
+
+                        for _, slotKey in ipairs(slots) do
+                            if not (STATE.alive() and mam.autoRollMutation and autoRollMutationRunToken == token) then
+                                break
+                            end
+                            local hv = mg.Holders[slotKey]
+                            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                                local isScaled = type(cfg.GetHolderScaled) == "function" and select(2, pcall(cfg.GetHolderScaled, hv)) == true
+                                local curVar = (type(cfg.GetHolderVariant) == "function" and select(2, pcall(cfg.GetHolderVariant, hv))) or hv.Variant or "Normal"
+                                local isSetterOnly = type(cfg.IsSetterOnlyVariant) == "function" and select(2, pcall(cfg.IsSetterOnlyVariant, curVar)) == true
+                                if not isScaled and not isSetterOnly then
+                                    local curRung = getMutationRung(cfg, curVar)
+                                    if curRung < targetRung then
+                                        local item = getItemInfoSafe(hv.CharName)
+                                        local cost = 0
+                                        if item and type(cfg.GetMutationRollCost) == "function" then
+                                            local okCost, cVal = pcall(cfg.GetMutationRollCost, item, mg)
+                                            if okCost and type(cVal) == "number" and cVal > 0 then
+                                                cost = cVal
+                                            end
+                                        end
+                                        if cost <= 0 or spendable >= cost then
+                                            sendGameEvent("MineRollMutation", slotKey)
+                                            if cost > 0 then
+                                                spendable = spendable - cost
+                                            end
+                                            rolledThisPass = true
+                                            task.wait(0.45)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
+                task.wait(rolledThisPass and 0.6 or 2.5)
+            end
+        end)
+    end
+
     local function stopAutoClaimIndexRewards(reason)
         autoClaimIndexRunToken = autoClaimIndexRunToken + 1
         mam.autoClaimIndexRewards = false
@@ -3682,6 +3777,33 @@ function M.init(ctx)
             autoUpgradeRunToken = autoUpgradeRunToken + 1
         end
 
+        -- 10b. Auto Mutation Roll Controls
+        mam.targetMutation = type(controls.targetMutation) == "string"
+            and controls.targetMutation:gsub("^%s+", ""):gsub("%s+$", "")
+            or ""
+        local nextSlots = {}
+        if type(controls.minerSlotsToRoll) == "table" then
+            local seenSlot = {}
+            for _, s in ipairs(controls.minerSlotsToRoll) do
+                if type(s) == "string" then
+                    local up = string.upper(s:gsub("^%s+", ""):gsub("%s+$", ""))
+                    if up:match("^M%d+$") and not seenSlot[up] then
+                        seenSlot[up] = true
+                        table.insert(nextSlots, up)
+                    end
+                end
+            end
+        end
+        mam.minerSlotsToRoll = nextSlots
+
+        local nextRollMut = controls.autoRollMutation == true
+        if nextRollMut and not mam.autoRollMutation then
+            mam.autoRollMutation = true
+            startAutoRollMutationLoop()
+        elseif not nextRollMut and mam.autoRollMutation then
+            stopAutoRollMutation()
+        end
+
         -- 11. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
@@ -3693,6 +3815,7 @@ function M.init(ctx)
             if nowSellActive then table.insert(activeList, "Sell") end
             if mam.autoEquipBestMiners or mam.autoBuyPickaxes or mam.autoEquipBestPickaxes or mam.autoEquipBestAces then table.insert(activeList, "Crew") end
             if nowUpgradeActive then table.insert(activeList, "Upgrade") end
+            if mam.autoRollMutation then table.insert(activeList, "Mutation") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -3941,6 +4064,7 @@ function M.init(ctx)
         stopAutoEquipBestPickaxes()
         stopAutoEquipBestAces()
         stopAutoUpgrade()
+        stopAutoRollMutation()
         stopAutoReadyLoop()
         tradeSessionOwner = nil
         currentSession = nil
