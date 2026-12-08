@@ -2586,7 +2586,16 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and mam.autoTakeChest and takeChestRunToken == token do
                 local mg = getMineData()
-                if mg and type(mg.Chest) == "table" and next(mg.Chest) ~= nil then
+                local hasLoot = false
+                if mg and type(mg.Chest) == "table" then
+                    for _, v in pairs(mg.Chest) do
+                        if (type(v) == "number" and v > 0) or (type(v) == "table" and next(v) ~= nil) then
+                            hasLoot = true
+                            break
+                        end
+                    end
+                end
+                if hasLoot then
                     sendGameEvent("MineTakeChest")
                 end
                 local waitSec = math.max(1, math.min(60, tonumber(mam.takeChestIntervalSec) or 5))
@@ -2764,7 +2773,7 @@ function M.init(ctx)
                 if not pausedForTrade then
                     local mg = getMineData()
                     local inv = getModule("MineInventory")
-                    if mg and inv and type(inv.Collect) == "function" then
+                    if mg and mg.TutorialDone == true and inv and type(inv.Collect) == "function" then
                         local ok, entries = pcall(inv.Collect, mg, "All")
                         if ok and type(entries) == "table" then
                             local hotbarMap = getHotbarSlotMap(mg)
@@ -2829,13 +2838,21 @@ function M.init(ctx)
     -- =========================================================================
     -- Crew Management & Auto Upgrade (Cheapest First) Engines
     -- =========================================================================
-    local function getPlayerMoney()
+    local function getFullPlayerData()
         local gs = getModule("GameState")
         if gs and type(gs.GetData2) == "function" then
             local ok, d2 = pcall(gs.GetData2)
-            if ok and type(d2) == "table" and tonumber(d2.Money) then
-                return tonumber(d2.Money)
+            if ok and type(d2) == "table" then
+                return d2
             end
+        end
+        return nil
+    end
+
+    local function getPlayerMoney()
+        local d2 = getFullPlayerData()
+        if d2 and tonumber(d2.Money) then
+            return tonumber(d2.Money)
         end
         local mg = getMineData()
         if mg and tonumber(mg.Money or mg.Cash) then
@@ -2875,12 +2892,61 @@ function M.init(ctx)
         mam.autoEquipBestMiners = false
     end
 
+    local function hasBetterMinerAvailable(mg)
+        local inv = getModule("MineInventory")
+        local cfg = getModule("MineConfig")
+        if not mg or not inv or type(inv.Collect) ~= "function" then
+            return false
+        end
+        local placedCount = 0
+        local weakestPower = nil
+        if type(mg.Holders) == "table" then
+            for _, hv in pairs(mg.Holders) do
+                if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                    placedCount = placedCount + 1
+                    local pw = getUnitPowerScore(hv.CharName)
+                    if weakestPower == nil or pw < weakestPower then
+                        weakestPower = pw
+                    end
+                end
+            end
+        end
+        local unlockedSlots = tonumber(mg.MinerSlots) or (cfg and tonumber(cfg.BaseMinerSlots)) or 1
+        local lockedSet = getLockedEquippedKeySet(mg)
+        local okC, entries = pcall(inv.Collect, mg, "All")
+        if not okC or type(entries) ~= "table" then
+            return false
+        end
+        for _, e in ipairs(entries) do
+            if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and not lockedSet[e.Key] and (tonumber(e.Count) or 0) > 0 then
+                local cname = tostring(e.Name or e.Display or e.Key)
+                local info = getItemInfoSafe(cname)
+                local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
+                if not isAce then
+                    if placedCount < unlockedSlots or weakestPower == nil then
+                        return true
+                    end
+                    if getUnitPowerScore(cname) > weakestPower then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end
+
     local function startAutoEquipBestMinersLoop()
         equipBestRunToken = equipBestRunToken + 1
         local token = equipBestRunToken
         STATE.spawn(function()
             while STATE.alive() and mam.autoEquipBestMiners and equipBestRunToken == token do
-                runEquipBestMiners()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                if not busyTrading then
+                    local mg = getMineData()
+                    if mg and mg.TutorialDone == true and hasBetterMinerAvailable(mg) then
+                        runEquipBestMiners()
+                    end
+                end
                 local waitSec = math.max(5, math.min(120, tonumber(mam.equipBestIntervalSec) or 15))
                 task.wait(waitSec)
             end
@@ -2955,20 +3021,58 @@ function M.init(ctx)
         mam.autoBuyPickaxes = false
     end
 
+    local function isPickaxeBuyableInShop(d2, mg, cfg, stockMod, pickDef)
+        if type(pickDef) ~= "table" or type(pickDef.Name) ~= "string" or pickDef.Name == "" then
+            return false, "invalid"
+        end
+        if type(cfg.IsPickaxeFree) == "function" then
+            local okF, isFree = pcall(cfg.IsPickaxeFree, pickDef)
+            if okF and isFree == true then
+                return false, "free"
+            end
+        end
+        if type(cfg.PickaxeObtainable) == "function" then
+            local okO, obtainable = pcall(cfg.PickaxeObtainable, pickDef)
+            if not okO or obtainable ~= true then
+                return false, "not_obtainable"
+            end
+        elseif type(pickDef.Stock) ~= "table" then
+            return false, "not_for_sale"
+        end
+        local unlockedZones = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
+        if type(pickDef.ZoneReq) == "string" and pickDef.ZoneReq ~= "" and unlockedZones[pickDef.ZoneReq] ~= true then
+            return false, "zone_locked"
+        end
+        if not stockMod or type(stockMod.GetRemaining) ~= "function" then
+            return false, "stock_unavailable"
+        end
+        local okRem, remaining = pcall(stockMod.GetRemaining, d2, pickDef.Name)
+        if not okRem or type(remaining) ~= "number" or remaining <= 0 then
+            return false, "sold_out"
+        end
+        return true, remaining
+    end
+
     local function startAutoBuyPickaxesLoop()
         buyPickaxeRunToken = buyPickaxeRunToken + 1
         local token = buyPickaxeRunToken
         STATE.spawn(function()
+            local pickCooldownUntil = {}
             while STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token do
-                local mg = getMineData()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local d2 = (not busyTrading) and getFullPlayerData() or nil
+                local mg = d2 and type(d2.MineGame) == "table" and d2.MineGame or nil
                 local cfg = getModule("MineConfig")
-                if mg and cfg and type(cfg.Pickaxes) == "table" and type(mam.pickaxesToBuy) == "table" and next(mam.pickaxesToBuy) ~= nil then
+                local stockMod = getModule("MineStock")
+
+                if mg and mg.TutorialDone == true and cfg and stockMod and type(cfg.Pickaxes) == "table" and type(mam.pickaxesToBuy) == "table" and next(mam.pickaxesToBuy) ~= nil then
                     local maxOwned = math.max(1, math.min(50, math.floor(tonumber(mam.maxOwnedPerPickaxe) or 8)))
                     local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
-                    local money = getPlayerMoney()
+                    local money = tonumber(d2.Money) or getPlayerMoney()
                     local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
-                    local spendable = money * (1 - reservePct / 100)
+                    local spendable = math.max(0, money * (1 - reservePct / 100))
                     local boughtAny = false
+                    local now = os.clock()
 
                     for idx, p in ipairs(cfg.Pickaxes) do
                         if not (STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token) then
@@ -2976,21 +3080,48 @@ function M.init(ctx)
                         end
                         if type(p) == "table" and type(p.Name) == "string" then
                             local low = string.lower(p.Name)
-                            if mam.pickaxesToBuy[low] == true then
+                            if mam.pickaxesToBuy[low] == true and (pickCooldownUntil[p.Name] or 0) <= now then
                                 local owned = tonumber(ownedMap[p.Name]) or 0
                                 local cost = tonumber(p.Cost) or 0
                                 if owned < maxOwned and cost > 0 and spendable >= cost then
-                                    sendGameEvent("MineBuyPickaxe", idx)
-                                    spendable = spendable - cost
-                                    boughtAny = true
-                                    task.wait(0.35)
+                                    -- Check availability FIRST: obtainable, zone unlocked, and live shop stock > 0
+                                    local buyable, remOrReason = isPickaxeBuyableInShop(d2, mg, cfg, stockMod, p)
+                                    if buyable then
+                                        sendGameEvent("MineBuyPickaxe", idx)
+                                        spendable = spendable - cost
+                                        boughtAny = true
+                                        task.wait(0.45)
+                                        -- Verify ownership/stock actually updated; if rejected, back off 15s (zero spam)
+                                        local d2After = getFullPlayerData()
+                                        local mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
+                                        local ownedAfter = (mgAfter and type(mgAfter.Pickaxes) == "table" and tonumber(mgAfter.Pickaxes[p.Name])) or owned
+                                        if ownedAfter <= owned then
+                                            pickCooldownUntil[p.Name] = os.clock() + 15
+                                        else
+                                            d2 = d2After
+                                            mg = mgAfter
+                                            ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or ownedMap
+                                        end
+                                    elseif remOrReason == "sold_out" or remOrReason == "zone_locked" or remOrReason == "not_obtainable" or remOrReason == "not_for_sale" then
+                                        -- Skip silently with cooldown so we never spam unavailable/sold-out items
+                                        pickCooldownUntil[p.Name] = now + 8
+                                    end
                                 end
                             end
                         end
                     end
-                    task.wait(boughtAny and 1.2 or 3.0)
+
+                    -- Adaptive restock-aware sleep: poll faster right at restock boundary, relax otherwise
+                    local sleepSec = boughtAny and 1.2 or 5.0
+                    if not boughtAny and type(stockMod.SecondsLeft) == "function" then
+                        local okSec, secLeft = pcall(stockMod.SecondsLeft)
+                        if okSec and type(secLeft) == "number" and secLeft >= 0 and secLeft <= 4 then
+                            sleepSec = 1.5
+                        end
+                    end
+                    task.wait(sleepSec)
                 else
-                    task.wait(3.0)
+                    task.wait(4.0)
                 end
             end
         end)
@@ -3006,9 +3137,10 @@ function M.init(ctx)
         local token = equipPickaxeRunToken
         STATE.spawn(function()
             while STATE.alive() and mam.autoEquipBestPickaxes and equipPickaxeRunToken == token do
-                local mg = getMineData()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
                 local cfg = getModule("MineConfig")
-                if mg and cfg and type(cfg.Pickaxes) == "table" and type(mg.Holders) == "table" and type(mg.Pickaxes) == "table" then
+                if mg and mg.TutorialDone == true and cfg and type(cfg.Pickaxes) == "table" and type(mg.Holders) == "table" and type(mg.Pickaxes) == "table" then
                     local multByName = {}
                     for _, p in ipairs(cfg.Pickaxes) do
                         if type(p) == "table" and type(p.Name) == "string" then
@@ -3084,9 +3216,10 @@ function M.init(ctx)
         local token = equipAcesRunToken
         STATE.spawn(function()
             while STATE.alive() and mam.autoEquipBestAces and equipAcesRunToken == token do
-                local mg = getMineData()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
                 local inv = getModule("MineInventory")
-                if mg and mg.AcesUnlocked == true and inv and type(inv.Collect) == "function" then
+                if mg and mg.TutorialDone == true and mg.AcesUnlocked == true and inv and type(inv.Collect) == "function" then
                     local openSlots = math.max(0, math.floor(tonumber(mg.AceSlotsOpen) or 0))
                     if openSlots > 0 then
                         local acesArr = type(mg.Aces) == "table" and mg.Aces or {}
@@ -3160,13 +3293,15 @@ function M.init(ctx)
         autoUpgradeRunToken = autoUpgradeRunToken + 1
         local token = autoUpgradeRunToken
         STATE.spawn(function()
+            local consecutiveNoOp = 0
             while STATE.alive() and isAnyAutoUpgradeEnabled() and autoUpgradeRunToken == token do
-                local mg = getMineData()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
                 local cfg = getModule("MineConfig")
                 local itemsMod = getModule("Items")
                 local upgradedThisPass = false
 
-                if mg and cfg and type(mg.Holders) == "table" and itemsMod and type(itemsMod.GetItemData) == "function" then
+                if mg and mg.TutorialDone == true and cfg and type(mg.Holders) == "table" and itemsMod and type(itemsMod.GetItemData) == "function" then
                     local money = getPlayerMoney()
                     local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
                     local spendable = math.max(0, money * (1 - reservePct / 100))
@@ -3213,7 +3348,7 @@ function M.init(ctx)
                                     local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, nil)
                                     local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
                                     if cost and cost > 0 and (not best or cost < best.cost) then
-                                        best = { holderKey = h.key, stat = "Damage", cost = cost }
+                                        best = { holderKey = h.key, stat = "Damage", cost = cost, beforeLvl = lvl }
                                     end
                                 end
                             end
@@ -3226,7 +3361,7 @@ function M.init(ctx)
                                     local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, "Speed")
                                     local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
                                     if cost and cost > 0 and (not best or cost < best.cost) then
-                                        best = { holderKey = h.key, stat = "Speed", cost = cost }
+                                        best = { holderKey = h.key, stat = "Speed", cost = cost, beforeLvl = lvl }
                                     end
                                 end
                             end
@@ -3239,7 +3374,7 @@ function M.init(ctx)
                                     local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, "Speed")
                                     local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
                                     if cost and cost > 0 and (not best or cost < best.cost) then
-                                        best = { holderKey = h.key, stat = "Mining", cost = cost }
+                                        best = { holderKey = h.key, stat = "Mining", cost = cost, beforeLvl = lvl }
                                     end
                                 end
                             end
@@ -3249,7 +3384,6 @@ function M.init(ctx)
 
                     local chosen = nil
                     if mam.smartGrowthTrainOne and #holders > 0 then
-                        -- Train the top miner first; if all its enabled stats are maxed, move to the next
                         for _, h in ipairs(holders) do
                             chosen = findCheapestForList({ h })
                             if chosen then
@@ -3263,10 +3397,34 @@ function M.init(ctx)
                     if chosen and chosen.cost <= spendable then
                         sendGameEvent("MineUpgradeCharacter", chosen.holderKey, chosen.stat, 1)
                         upgradedThisPass = true
+                        task.wait(0.4)
+                        local mgAfter = getMineData()
+                        local hvAfter = mgAfter and type(mgAfter.Holders) == "table" and mgAfter.Holders[chosen.holderKey] or nil
+                        local afterLvl = chosen.beforeLvl
+                        if hvAfter then
+                            if chosen.stat == "Damage" and type(cfg.GetHolderLevel) == "function" then
+                                afterLvl = select(2, pcall(cfg.GetHolderLevel, hvAfter)) or afterLvl
+                            elseif chosen.stat == "Speed" and type(cfg.GetHolderSpeedLevel) == "function" then
+                                afterLvl = select(2, pcall(cfg.GetHolderSpeedLevel, hvAfter)) or afterLvl
+                            elseif chosen.stat == "Mining" and type(cfg.GetHolderMineSpeedLevel) == "function" then
+                                afterLvl = select(2, pcall(cfg.GetHolderMineSpeedLevel, hvAfter)) or afterLvl
+                            end
+                        end
+                        if (tonumber(afterLvl) or 0) > (tonumber(chosen.beforeLvl) or 0) then
+                            consecutiveNoOp = 0
+                        else
+                            consecutiveNoOp = math.min(4, consecutiveNoOp + 1)
+                        end
+                    else
+                        consecutiveNoOp = 0
                     end
                 end
 
-                task.wait(upgradedThisPass and 0.35 or 1.5)
+                if consecutiveNoOp > 0 then
+                    task.wait(math.min(12, 2.0 * consecutiveNoOp))
+                else
+                    task.wait(upgradedThisPass and 0.15 or 1.8)
+                end
             end
         end)
     end
@@ -3308,26 +3466,29 @@ function M.init(ctx)
         autoRollMutationRunToken = autoRollMutationRunToken + 1
         local token = autoRollMutationRunToken
         STATE.spawn(function()
+            local slotCooldownUntil = {}
             while STATE.alive() and mam.autoRollMutation and autoRollMutationRunToken == token do
-                local mg = getMineData()
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
                 local cfg = getModule("MineConfig")
                 local targetName = tostring(mam.targetMutation or ""):gsub("^%s+", ""):gsub("%s+$", "")
                 local slots = type(mam.minerSlotsToRoll) == "table" and mam.minerSlotsToRoll or {}
                 local rolledThisPass = false
 
-                if mg and cfg and type(mg.Holders) == "table" and targetName ~= "" and #slots > 0 then
+                if mg and mg.TutorialDone == true and cfg and type(mg.Holders) == "table" and targetName ~= "" and #slots > 0 then
                     local targetRung = getMutationRung(cfg, targetName)
                     if targetRung >= 2 then
                         local money = getPlayerMoney()
                         local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
                         local spendable = math.max(0, money * (1 - reservePct / 100))
+                        local now = os.clock()
 
                         for _, slotKey in ipairs(slots) do
                             if not (STATE.alive() and mam.autoRollMutation and autoRollMutationRunToken == token) then
                                 break
                             end
                             local hv = mg.Holders[slotKey]
-                            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                            if (slotCooldownUntil[slotKey] or 0) <= now and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
                                 local isScaled = type(cfg.GetHolderScaled) == "function" and select(2, pcall(cfg.GetHolderScaled, hv)) == true
                                 local curVar = (type(cfg.GetHolderVariant) == "function" and select(2, pcall(cfg.GetHolderVariant, hv))) or hv.Variant or "Normal"
                                 local isSetterOnly = type(cfg.IsSetterOnlyVariant) == "function" and select(2, pcall(cfg.IsSetterOnlyVariant, curVar)) == true
@@ -3335,20 +3496,27 @@ function M.init(ctx)
                                     local curRung = getMutationRung(cfg, curVar)
                                     if curRung < targetRung then
                                         local item = getItemInfoSafe(hv.CharName)
-                                        local cost = 0
+                                        local cost = nil
                                         if item and type(cfg.GetMutationRollCost) == "function" then
                                             local okCost, cVal = pcall(cfg.GetMutationRollCost, item, mg)
-                                            if okCost and type(cVal) == "number" and cVal > 0 then
+                                            if okCost and type(cVal) == "number" and cVal >= 0 then
                                                 cost = cVal
                                             end
                                         end
-                                        if cost <= 0 or spendable >= cost then
+                                        if cost ~= nil and spendable >= cost then
+                                            local moneyBefore = getPlayerMoney()
                                             sendGameEvent("MineRollMutation", slotKey)
-                                            if cost > 0 then
-                                                spendable = spendable - cost
-                                            end
+                                            spendable = spendable - cost
                                             rolledThisPass = true
-                                            task.wait(0.45)
+                                            task.wait(0.5)
+                                            -- Verify roll took effect; if rejected/no change, cool down slot for 10s
+                                            local mgAfter = getMineData()
+                                            local hvAfter = mgAfter and type(mgAfter.Holders) == "table" and mgAfter.Holders[slotKey] or nil
+                                            local varAfter = hvAfter and ((type(cfg.GetHolderVariant) == "function" and select(2, pcall(cfg.GetHolderVariant, hvAfter))) or hvAfter.Variant or "Normal") or curVar
+                                            local moneyAfter = getPlayerMoney()
+                                            if cost > 0 and moneyAfter >= moneyBefore and varAfter == curVar then
+                                                slotCooldownUntil[slotKey] = os.clock() + 10
+                                            end
                                         end
                                     end
                                 end
@@ -3377,6 +3545,7 @@ function M.init(ctx)
         STATE.spawn(function()
             local totalClaimed = 0
             local announcedClaimDone = false
+            local claimAttemptCooldownUntil = {}
 
             while STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token do
                 local mirc = getModule("MineIndexRewardsConfig")
@@ -3389,6 +3558,7 @@ function M.init(ctx)
                     local claimEventName = (type(mirc.Events) == "table" and mirc.Events.Claim) or "MineIndexClaim"
                     local okKeys, categories = pcall(mirc.Keys)
                     local claimedThisPass = 0
+                    local now = os.clock()
 
                     if okKeys and type(categories) == "table" then
                         for _, catKey in ipairs(categories) do
@@ -3405,7 +3575,9 @@ function M.init(ctx)
                                             if not (STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token) then
                                                 break
                                             end
-                                            if claimedFlags[rIdx] ~= true then
+                                            local attemptKey = tostring(catKey) .. ":" .. tostring(tier.Key) .. ":" .. tostring(rIdx)
+                                            if claimedFlags[rIdx] ~= true and (claimAttemptCooldownUntil[attemptKey] or 0) <= now then
+                                                claimAttemptCooldownUntil[attemptKey] = now + 20
                                                 local okSend = sendGameEvent(claimEventName, catKey, tier.Key, rIdx)
                                                 if okSend then
                                                     claimedThisPass = claimedThisPass + 1
