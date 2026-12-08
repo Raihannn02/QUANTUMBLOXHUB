@@ -116,9 +116,57 @@ function M.init(ctx)
         apl.cooldownUntil[key] = os.clock() + math.max(1, tonumber(sec) or 10)
     end
 
-    -- Safe module cache (Client.UI & Shared.Net)
+    -- Safe module cache (Client.UI, Client.StoryUI, Shared.Net, Shared.Defs, Shared.Story, Shared.BossRush)
     local cachedClientUI = nil
+    local cachedStoryUI = nil
     local cachedNet = nil
+    local cachedShared = {}
+
+    local function getShared(name)
+        if cachedShared[name] ~= nil then
+            return cachedShared[name] or nil
+        end
+        local shared = ReplicatedStorage:FindFirstChild("Shared")
+        local modScript = shared and shared:FindFirstChild(name)
+        if modScript then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                cachedShared[name] = mod
+                return mod
+            end
+        end
+        cachedShared[name] = false
+        return nil
+    end
+
+    local function getServerNow(d)
+        local defs = getShared("Defs")
+        if defs and type(defs.ServerNow) == "function" then
+            local ok, t = pcall(defs.ServerNow)
+            if ok and type(t) == "number" and t > 0 then
+                return t
+            end
+        end
+        return (type(d) == "table" and tonumber(d.now)) or os.time()
+    end
+
+    local function getStoryUI()
+        if cachedStoryUI ~= nil then
+            return cachedStoryUI or nil
+        end
+        local clientFolder = ReplicatedStorage:FindFirstChild("Client")
+        local modScript = clientFolder and clientFolder:FindFirstChild("StoryUI")
+        if modScript then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                cachedStoryUI = mod
+                return mod
+            end
+        end
+        cachedStoryUI = false
+        return nil
+    end
+
     local function getPlayerData()
         if not cachedClientUI then
             local clientFolder = ReplicatedStorage:FindFirstChild("Client")
@@ -231,19 +279,19 @@ function M.init(ctx)
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
-                    -- Keep Auto Battle On
+                    -- Keep Auto Battle On (official Setting RemoteEvent)
                     if c.keepAutoBattleOn and d.auto == false and not isCoolingDown("auto_battle") then
                         setCooldown("auto_battle", 3)
                         safeFire("Setting", "auto", true)
                     end
-                    -- Battle Speed (Server Capped)
+                    -- Battle Speed (official Setting RemoteEvent, server-capped)
                     local wantSpeed = math.max(1, math.min(5, math.floor(tonumber(c.battleSpeed) or 2)))
                     if (c.keepAutoBattleOn or c.autoStory or c.adaptiveProgression)
                         and tonumber(d.speed) and d.speed ~= wantSpeed
                         and not isCoolingDown("battle_speed")
                     then
                         setCooldown("battle_speed", 6)
-                        safeInvoke("Speed", wantSpeed)
+                        safeFire("Setting", "speed", wantSpeed)
                     end
                     -- Auto Gear Abilities (throttled to respect 25s AbilityCd)
                     if c.autoGearAbilities and not isCoolingDown("gear_ability") then
@@ -257,19 +305,49 @@ function M.init(ctx)
                         setCooldown("wave_reset", 15)
                         safeInvoke("Story", "leave")
                     end
-                    -- Auto Story (yields when Event owns battle & Mode Priority == Event First, or during Rest)
+                    -- Auto Story (official Story:InvokeServer("run", stageNum, diffId) + StoryUI.SetAuto)
                     local resting = c.restAfterRepeatedLosses and os.clock() < apl.restUntil
                     local eventPriorityBusy = (c.modePriority == "Event First") and (apl.activeBattleOwner == "EVENT")
-                    if c.autoStory and not resting and not eventPriorityBusy and d.storyAuto ~= true and not isCoolingDown("auto_story") then
-                        apl.activeBattleOwner = "STORY"
-                        apl.activeModeLabel = c.replaySameStage and ("Story Replay S" .. tostring(c.stageToReplay or 1)) or ("Auto Story (" .. tostring(c.storyDifficulty or "Normal") .. ")")
-                        setCooldown("auto_story", 5)
-                        local diff = tostring(c.storyDifficulty or "Normal")
-                        if c.replaySameStage then
-                            local stageNum = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
-                            safeInvoke("Story", "start", stageNum, diff)
-                        else
-                            safeInvoke("Story", "auto", true, diff)
+                    if c.autoStory and not resting and not eventPriorityBusy and not isCoolingDown("auto_story") then
+                        local storyMod = getShared("Story")
+                        local storyUI = getStoryUI()
+                        local diffMap = { normal = 1, hard = 2, nightmare = 3, abyss = 4 }
+                        local diffId = diffMap[string.lower(tostring(c.storyDifficulty or "Normal"))] or 1
+                        if storyMod and type(storyMod.DiffUnlocked) == "function" then
+                            local okU, unlocked = pcall(storyMod.DiffUnlocked, d, diffId)
+                            if okU and not unlocked then
+                                diffId = 1
+                            end
+                        end
+
+                        local wantAuto = c.replaySameStage and "repeat" or true
+                        if d.storyAuto ~= wantAuto and storyUI and type(storyUI.SetAuto) == "function" then
+                            pcall(storyUI.SetAuto, wantAuto)
+                        end
+
+                        local inStory = storyUI and type(storyUI.InStory) == "function" and select(2, pcall(storyUI.InStory)) == true
+                        if not inStory then
+                            local targetStage = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
+                            if not c.replaySameStage and storyMod and type(storyMod.Prog) == "function" and type(storyMod.Unlocked) == "function" then
+                                local okP, prog = pcall(storyMod.Prog, d, diffId)
+                                if okP and type(prog) == "table" then
+                                    local maxStage = tonumber(storyMod.Count1) or 45
+                                    local found = nil
+                                    for i = 1, maxStage do
+                                        if storyMod.Unlocked(prog, i) and (prog[i] or 0) == 0 then
+                                            found = i
+                                            break
+                                        end
+                                    end
+                                    targetStage = found or 1
+                                end
+                            end
+                            apl.activeBattleOwner = "STORY"
+                            apl.activeModeLabel = c.replaySameStage
+                                and ("Story Replay S" .. tostring(targetStage))
+                                or ("Auto Story S" .. tostring(targetStage))
+                            setCooldown("auto_story", 6)
+                            safeInvoke("Story", "run", targetStage, diffId)
                         end
                     end
                 end
@@ -293,14 +371,17 @@ function M.init(ctx)
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d then
-                    local nowSec = tonumber(d.now) or os.time()
-                    -- Auto Free Summon (Check freeAt timer first!)
+                    local nowSec = getServerNow(d)
+                    -- Auto Free Summon (official Roll:InvokeServer(1, false, "free", nil, nil))
                     if c.autoFreeSummon and tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and not isCoolingDown("free_summon") then
                         setCooldown("free_summon", 5)
-                        safeInvoke("Roll", "free")
+                        local okFree, resFree = safeInvoke("Roll", 1, false, "free", nil, nil)
+                        if okFree and type(resFree) == "table" and resFree.ok then
+                            apl.sessionSummons = apl.sessionSummons + 1
+                        end
                         task.wait(0.8)
                     end
-                    -- Auto Summon With Gems (Respect Reserve, Session Limit, Stop On New Fighter)
+                    -- Auto Summon With Gems (official Roll:InvokeServer(amt, false, nil, nil, nil))
                     if c.autoSummonWithGems and not stoppedForNewFighter and not isCoolingDown("gem_summon") then
                         local gems = tonumber(d.gems) or 0
                         local reserve = effectiveGemReserve(0)
@@ -308,10 +389,12 @@ function M.init(ctx)
                         local amt = math.max(1, math.floor(tonumber(c.summonAmount) or 1))
                         local underLimit = (limit == 0) or (apl.sessionSummons < limit)
                         if underLimit and gems > reserve + 50 then
-                            setCooldown("gem_summon", 3)
+                            local defs = getShared("Defs")
+                            local waitGap = (defs and type(defs.SummonWait) == "function" and select(2, pcall(defs.SummonWait, amt))) or 3
+                            setCooldown("gem_summon", math.max(2.5, tonumber(waitGap) or 3))
                             local beforeOwned = countTable(d.owned)
-                            local okR = safeInvoke("Roll", amt, tostring(c.summonBanner or "Standard"))
-                            if okR then
+                            local okR, resR = safeInvoke("Roll", amt, false, nil, nil, nil)
+                            if okR and (type(resR) ~= "table" or resR.ok ~= false) then
                                 apl.sessionSummons = apl.sessionSummons + amt
                                 task.wait(0.6)
                                 local dAfter = getPlayerData()
@@ -368,18 +451,20 @@ function M.init(ctx)
                 local c = apl.cfg
                 local d = getPlayerData()
                 if d and not isCoolingDown("event_tick") then
-                    local nowSec = tonumber(d.now) or os.time()
+                    local nowSec = getServerNow(d)
                     local storyPriorityBusy = (c.modePriority == "Story First") and (apl.activeBattleOwner == "STORY") and (d.storyAuto == true)
                     if not storyPriorityBusy then
                         setCooldown("event_tick", 10)
-                        if c.autoBossRush and (tonumber(d.rushClearAt) or 0) <= nowSec then
+                        local rushMod = getShared("BossRush")
+                        local rushLeft = (rushMod and type(rushMod.RestLeft) == "function" and select(2, pcall(rushMod.RestLeft, d.rushClearAt, nowSec))) or 0
+                        if c.autoBossRush and rushLeft <= 0 then
                             apl.activeBattleOwner = "EVENT"
                             apl.activeModeLabel = "Boss Rush (" .. tostring(c.bossRushTarget or "bijuu") .. ")"
                             safeInvoke("Rush", "start", tostring(c.bossRushTarget or "bijuu"))
                         elseif c.autoWorldBoss and type(d.wb) == "table" then
                             apl.activeBattleOwner = "EVENT"
                             apl.activeModeLabel = "World Boss"
-                            safeInvoke("WorldBoss", "join")
+                            safeInvoke("WorldBoss", "fight")
                         elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
                             apl.activeBattleOwner = "EVENT"
                             apl.activeModeLabel = "Guild Boss"
@@ -387,7 +472,12 @@ function M.init(ctx)
                         elseif c.autoRaid then
                             apl.activeBattleOwner = "EVENT"
                             apl.activeModeLabel = "Raid (" .. tostring(c.raidBoss or "raid_gun") .. ")"
-                            safeInvoke("Raid", "start", tostring(c.raidBoss or "raid_gun"), tostring(c.raidDifficulty or "1 - NORMAL"))
+                            local rDiff = tonumber(tostring(c.raidDifficulty or "1"):match("(%d+)")) or 1
+                            local okC, resC = safeInvoke("Raid", "create", rDiff, tostring(c.raidBoss or "raid_gun"))
+                            if okC and (type(resC) ~= "table" or resC.ok ~= false) then
+                                task.wait(0.4)
+                                safeInvoke("Raid", "start")
+                            end
                         elseif c.autoElementalRush then
                             apl.activeBattleOwner = "EVENT"
                             apl.activeModeLabel = "Elemental Rush (" .. tostring(c.elementalBoss or "er_puck") .. ")"
@@ -433,13 +523,46 @@ function M.init(ctx)
                         setCooldown("best_pet", 15)
                         safeInvoke("Pet", "best")
                     end
-                    -- Auto Roll Crests (respect keepCrestTokensInReserve)
+                    -- Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
                     if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
-                        if tokens > keep then
-                            setCooldown("roll_crest", 3)
-                            safeInvoke("Crest", "roll", math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4))))
+                        local targetR = math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4)))
+                        local teamArr = type(d.team) == "table" and d.team or {}
+                        local crestsMap = type(d.crests) == "table" and d.crests or {}
+                        local crestsMod = getShared("Crests")
+                        if tokens > keep and #teamArr > 0 then
+                            local targetFighter = nil
+                            for _, fid in ipairs(teamArr) do
+                                local cur = crestsMap[fid]
+                                local curR = 0
+                                if type(cur) == "table" then
+                                    curR = tonumber(cur.rarity or cur.r) or 0
+                                    if curR == 0 and cur.id and crestsMod and type(crestsMod.Def) == "function" then
+                                        local okD, def = pcall(crestsMod.Def, cur.id)
+                                        if okD and type(def) == "table" then curR = tonumber(def.rarity or def.r) or 0 end
+                                    end
+                                end
+                                if curR < targetR then
+                                    targetFighter = fid
+                                    break
+                                end
+                            end
+                            if targetFighter then
+                                setCooldown("roll_crest", 2.5)
+                                local okRoll, resRoll = safeInvoke("Crest", "roll", targetFighter)
+                                if okRoll and type(resRoll) == "table" and resRoll.ok then
+                                    local newR = tonumber(resRoll.rarity or (type(resRoll.crest) == "table" and (resRoll.crest.rarity or resRoll.crest.r))) or 0
+                                    task.wait(0.25)
+                                    if newR >= targetR then
+                                        safeInvoke("Crest", "replace")
+                                    else
+                                        safeInvoke("Crest", "keep")
+                                    end
+                                else
+                                    setCooldown("roll_crest", 10)
+                                end
+                            end
                         end
                     end
                     -- Auto Use XP Scrolls (check scroll stock above reserve)
@@ -626,7 +749,7 @@ function M.init(ctx)
         end)
         handleOneShotNonce(nextApl, "leaveToInfiniteWavesNonce", function() safeInvoke("Story", "leave") end)
         handleOneShotNonce(nextApl, "summonNowNonce", function()
-            safeInvoke("Roll", math.max(1, tonumber(nextApl.summonAmount) or 1), tostring(nextApl.summonBanner or "Standard"))
+            safeInvoke("Roll", math.max(1, tonumber(nextApl.summonAmount) or 1), false, nil, nil, nil)
         end)
         handleOneShotNonce(nextApl, "resetSessionSummonCounterNonce", function()
             apl.sessionSummons = 0
@@ -763,7 +886,9 @@ function M.init(ctx)
     STATE.onCleanup(function()
         stopAllLoops()
         table.clear(apl.cooldownUntil)
+        table.clear(cachedShared)
         cachedClientUI = nil
+        cachedStoryUI = nil
         cachedNet = nil
     end)
 
