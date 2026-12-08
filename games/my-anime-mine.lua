@@ -115,6 +115,13 @@ function M.init(ctx)
     mam.autoRollMutation = false
     mam.targetMutation = ""
     mam.minerSlotsToRoll = {} -- Ordered array of miner slot keys (e.g. "M1", "M2")
+
+    -- Summon & Enchant configuration (all toggles default OFF)
+    mam.autoSummon = false
+    mam.autoRollEnchant = false
+    mam.targetEnchant = ""
+    mam.autoEquipBestEnchants = false
+    mam.rollSummonX10 = false
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2459,6 +2466,9 @@ function M.init(ctx)
     local equipAcesRunToken = 0
     local autoUpgradeRunToken = 0
     local autoRollMutationRunToken = 0
+    local autoSummonRunToken = 0
+    local autoRollEnchantRunToken = 0
+    local autoEquipEnchantsRunToken = 0
 
     -- =========================================================================
     -- Item Buyer (Sell Stand) Proximity Helpers
@@ -3708,6 +3718,318 @@ function M.init(ctx)
         end)
     end
 
+    -- =========================================================================
+    -- Summon & Enchant Engines (Check Stock First, Safe x10 Fallback, Zero Spam)
+    -- =========================================================================
+    local ENCHANT_TIER_FALLBACK = {
+        blazing = 1,
+        glacial = 2,
+        quaking = 3,
+        surging = 4,
+        radiant = 5,
+        thundering = 6,
+        cataclysmic = 7,
+        sundering = 8,
+        timeless = 9,
+        sovereign = 10,
+        spellbound = 10,
+        eclipsing = 11,
+        colossal = 12,
+        worldforged = 13,
+        starfall = 14,
+        cosmic = 15,
+    }
+
+    local function getEnchantCatalogSafe()
+        local cfg = getModule("MineConfig")
+        if cfg and type(cfg.GetEnchantCatalog) == "function" then
+            local ok, cat = pcall(cfg.GetEnchantCatalog)
+            if ok and type(cat) == "table" then
+                return cat
+            end
+        end
+        return getModule("MineEnchantCatalog")
+    end
+
+    local function getEnchantTier(cat, enchName)
+        local clean = tostring(enchName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" then
+            return 0
+        end
+        if type(cat) == "table" and type(cat.TierOf) == "function" then
+            local okT, tier = pcall(cat.TierOf, clean)
+            if okT and type(tier) == "number" and tier > 0 then
+                return tier
+            end
+        end
+        return ENCHANT_TIER_FALLBACK[string.lower(clean)] or 0
+    end
+
+    local function getEnchantRank(cat, enchName)
+        local clean = tostring(enchName or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" then
+            return 0
+        end
+        if type(cat) == "table" and type(cat.Rank) == "function" then
+            local okR, rank = pcall(cat.Rank, clean)
+            if okR and type(rank) == "number" and rank > 0 then
+                return rank
+            end
+        end
+        return ENCHANT_TIER_FALLBACK[string.lower(clean)] or 0
+    end
+
+    local function stopAutoSummon()
+        autoSummonRunToken = autoSummonRunToken + 1
+        mam.autoSummon = false
+    end
+
+    local function startAutoSummonLoop()
+        autoSummonRunToken = autoSummonRunToken + 1
+        local token = autoSummonRunToken
+        STATE.spawn(function()
+            local x10FallbackUntil = 0
+            local failStreak = 0
+            while STATE.alive() and mam.autoSummon and autoSummonRunToken == token do
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
+                local cfg = getModule("MineConfig")
+                local sCat = getModule("MineSummonCatalog")
+                local summonedThisPass = false
+
+                if mg and mg.TutorialDone == true and cfg then
+                    local unlocked = true
+                    if sCat and type(sCat.Unlocked) == "function" then
+                        local okU, u = pcall(sCat.Unlocked, mg)
+                        if okU and u == false then
+                            unlocked = false
+                        end
+                    end
+                    local scrolls = (type(cfg.GetSummonScrollCount) == "function" and select(2, pcall(cfg.GetSummonScrollCount, mg)))
+                        or tonumber(mg.SummonScrolls)
+                        or 0
+                    if unlocked and scrolls >= 1 then
+                        local now = os.clock()
+                        local canTryX10 = mam.rollSummonX10 == true
+                            and scrolls >= 10
+                            and now >= x10FallbackUntil
+                            and getModule("MineSummonTen") ~= nil
+                        local count = canTryX10 and 10 or 1
+                        sendGameEvent("MineSummon", count)
+                        summonedThisPass = true
+                        task.wait(0.65)
+                        local mgAfter = getMineData()
+                        local scrollsAfter = mgAfter and ((type(cfg.GetSummonScrollCount) == "function" and select(2, pcall(cfg.GetSummonScrollCount, mgAfter))) or tonumber(mgAfter.SummonScrolls) or scrolls) or scrolls
+                        if scrollsAfter < scrolls then
+                            failStreak = 0
+                        elseif count == 10 then
+                            -- Game did not accept x10; fall back safely to x1
+                            x10FallbackUntil = os.clock() + 120
+                            failStreak = 0
+                        else
+                            failStreak = math.min(4, failStreak + 1)
+                        end
+                    else
+                        failStreak = 0
+                    end
+                end
+
+                if failStreak > 0 then
+                    task.wait(math.min(20, 4 * failStreak))
+                else
+                    task.wait(summonedThisPass and 0.6 or 3.5)
+                end
+            end
+        end)
+    end
+
+    local function stopAutoRollEnchant()
+        autoRollEnchantRunToken = autoRollEnchantRunToken + 1
+        mam.autoRollEnchant = false
+    end
+
+    local function startAutoRollEnchantLoop()
+        autoRollEnchantRunToken = autoRollEnchantRunToken + 1
+        local token = autoRollEnchantRunToken
+        STATE.spawn(function()
+            local x10FallbackUntil = 0
+            local failStreak = 0
+            while STATE.alive() and mam.autoRollEnchant and autoRollEnchantRunToken == token do
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
+                local cfg = getModule("MineConfig")
+                local cat = getEnchantCatalogSafe()
+                local rolledThisPass = false
+
+                if mg and mg.TutorialDone == true and cfg then
+                    local unlocked = true
+                    if type(cfg.EnchantsUnlocked) == "function" then
+                        local okU, u = pcall(cfg.EnchantsUnlocked, mg)
+                        if okU and u == false then unlocked = false end
+                    elseif type(cat) == "table" and type(cat.Unlocked) == "function" then
+                        local okU, u = pcall(cat.Unlocked, mg)
+                        if okU and u == false then unlocked = false end
+                    end
+
+                    local dice = (type(cfg.GetEnchantDiceCount) == "function" and select(2, pcall(cfg.GetEnchantDiceCount, mg)))
+                        or tonumber(mg.EnchantDice)
+                        or 0
+
+                    local targetName = tostring(mam.targetEnchant or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                    local targetTier = getEnchantTier(cat, targetName)
+                    local targetReached = false
+
+                    if targetTier > 0 then
+                        local bestTier = 0
+                        if type(mg.EnchantItems) == "table" then
+                            for eName, cnt in pairs(mg.EnchantItems) do
+                                if (tonumber(cnt) or 0) > 0 then
+                                    local t = getEnchantTier(cat, eName)
+                                    if t > bestTier then bestTier = t end
+                                end
+                            end
+                        end
+                        if type(mg.Enchants) == "table" then
+                            for _, eName in pairs(mg.Enchants) do
+                                if type(eName) == "string" and eName ~= "" then
+                                    local t = getEnchantTier(cat, eName)
+                                    if t > bestTier then bestTier = t end
+                                end
+                            end
+                        end
+                        if bestTier >= targetTier then
+                            targetReached = true
+                        end
+                    end
+
+                    if unlocked and dice >= 1 and not targetReached then
+                        local now = os.clock()
+                        local canTryX10 = mam.rollSummonX10 == true
+                            and dice >= 10
+                            and now >= x10FallbackUntil
+                            and getModule("MineEnchantTen") ~= nil
+                        local count = canTryX10 and 10 or 1
+                        sendGameEvent("MineRollEnchant", count, nil)
+                        rolledThisPass = true
+                        task.wait(0.65)
+                        local mgAfter = getMineData()
+                        local diceAfter = mgAfter and ((type(cfg.GetEnchantDiceCount) == "function" and select(2, pcall(cfg.GetEnchantDiceCount, mgAfter))) or tonumber(mgAfter.EnchantDice) or dice) or dice
+                        if diceAfter < dice then
+                            failStreak = 0
+                        elseif count == 10 then
+                            -- Game did not accept x10; fall back safely to x1
+                            x10FallbackUntil = os.clock() + 120
+                            failStreak = 0
+                        else
+                            failStreak = math.min(4, failStreak + 1)
+                        end
+                    else
+                        failStreak = 0
+                    end
+                end
+
+                if failStreak > 0 then
+                    task.wait(math.min(20, 4 * failStreak))
+                else
+                    task.wait(rolledThisPass and 0.6 or 3.5)
+                end
+            end
+        end)
+    end
+
+    local function stopAutoEquipBestEnchants()
+        autoEquipEnchantsRunToken = autoEquipEnchantsRunToken + 1
+        mam.autoEquipBestEnchants = false
+    end
+
+    local function startAutoEquipBestEnchantsLoop()
+        autoEquipEnchantsRunToken = autoEquipEnchantsRunToken + 1
+        local token = autoEquipEnchantsRunToken
+        STATE.spawn(function()
+            local holderCooldownUntil = {}
+            while STATE.alive() and mam.autoEquipBestEnchants and autoEquipEnchantsRunToken == token do
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local mg = (not busyTrading) and getMineData() or nil
+                local cfg = getModule("MineConfig")
+                local cat = getEnchantCatalogSafe()
+
+                if mg and mg.TutorialDone == true and cfg and type(mg.Holders) == "table" and type(mg.EnchantItems) == "table" then
+                    local sparePool = {}
+                    for eName, cnt in pairs(mg.EnchantItems) do
+                        local n = math.floor(tonumber(cnt) or 0)
+                        if type(eName) == "string" and eName ~= "" and n > 0 then
+                            table.insert(sparePool, {
+                                name = eName,
+                                count = n,
+                                tier = getEnchantTier(cat, eName),
+                                rank = getEnchantRank(cat, eName),
+                            })
+                        end
+                    end
+                    table.sort(sparePool, function(a, b)
+                        if a.tier ~= b.tier then return a.tier > b.tier end
+                        if a.rank ~= b.rank then return a.rank > b.rank end
+                        return a.name < b.name
+                    end)
+
+                    if #sparePool > 0 then
+                        local wornMap = type(mg.Enchants) == "table" and mg.Enchants or {}
+                        local holders = {}
+                        for hk, hv in pairs(mg.Holders) do
+                            if type(hk) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                                local curEnch = type(wornMap[hk]) == "string" and wornMap[hk] or ""
+                                table.insert(holders, {
+                                    key = hk,
+                                    power = getUnitPowerScore(hv.CharName),
+                                    curEnch = curEnch,
+                                    curTier = getEnchantTier(cat, curEnch),
+                                    curRank = getEnchantRank(cat, curEnch),
+                                })
+                            end
+                        end
+                        table.sort(holders, function(a, b)
+                            if a.power ~= b.power then return a.power > b.power end
+                            return a.key < b.key
+                        end)
+
+                        local now = os.clock()
+                        for _, h in ipairs(holders) do
+                            if not (STATE.alive() and mam.autoEquipBestEnchants and autoEquipEnchantsRunToken == token) then
+                                break
+                            end
+                            if (holderCooldownUntil[h.key] or 0) <= now then
+                                local bestSpare = nil
+                                for _, sp in ipairs(sparePool) do
+                                    if sp.count > 0 then
+                                        bestSpare = sp
+                                        break
+                                    end
+                                end
+                                if bestSpare then
+                                    local isBetter = (h.curEnch == "")
+                                        or (bestSpare.tier > h.curTier)
+                                        or (bestSpare.tier == h.curTier and bestSpare.rank > h.curRank)
+                                    if isBetter and h.curEnch ~= bestSpare.name then
+                                        sendGameEvent("MineEquipEnchant", h.key, bestSpare.name)
+                                        bestSpare.count = bestSpare.count - 1
+                                        task.wait(0.35)
+                                        local mgAfter = getMineData()
+                                        local wornAfter = mgAfter and type(mgAfter.Enchants) == "table" and mgAfter.Enchants[h.key] or ""
+                                        if wornAfter ~= bestSpare.name then
+                                            holderCooldownUntil[h.key] = os.clock() + 10
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+
+                task.wait(4.5)
+            end
+        end)
+    end
+
     local function stopAutoClaimIndexRewards(reason)
         autoClaimIndexRunToken = autoClaimIndexRunToken + 1
         mam.autoClaimIndexRewards = false
@@ -4154,6 +4476,36 @@ function M.init(ctx)
             stopAutoRollMutation()
         end
 
+        -- 10c. Summon & Enchant Controls
+        mam.targetEnchant = type(controls.targetEnchant) == "string"
+            and controls.targetEnchant:gsub("^%s+", ""):gsub("%s+$", "")
+            or ""
+        mam.rollSummonX10 = controls.rollSummonX10 == true
+
+        local nextAutoSummon = controls.autoSummon == true
+        if nextAutoSummon and not mam.autoSummon then
+            mam.autoSummon = true
+            startAutoSummonLoop()
+        elseif not nextAutoSummon and mam.autoSummon then
+            stopAutoSummon()
+        end
+
+        local nextRollEnch = controls.autoRollEnchant == true
+        if nextRollEnch and not mam.autoRollEnchant then
+            mam.autoRollEnchant = true
+            startAutoRollEnchantLoop()
+        elseif not nextRollEnch and mam.autoRollEnchant then
+            stopAutoRollEnchant()
+        end
+
+        local nextEquipEnch = controls.autoEquipBestEnchants == true
+        if nextEquipEnch and not mam.autoEquipBestEnchants then
+            mam.autoEquipBestEnchants = true
+            startAutoEquipBestEnchantsLoop()
+        elseif not nextEquipEnch and mam.autoEquipBestEnchants then
+            stopAutoEquipBestEnchants()
+        end
+
         -- 11. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
@@ -4166,6 +4518,7 @@ function M.init(ctx)
             if mam.autoEquipBestMiners or mam.autoBuyPickaxes or mam.autoEquipBestPickaxes or mam.autoEquipBestAces then table.insert(activeList, "Crew") end
             if nowUpgradeActive then table.insert(activeList, "Upgrade") end
             if mam.autoRollMutation then table.insert(activeList, "Mutation") end
+            if mam.autoSummon or mam.autoRollEnchant or mam.autoEquipBestEnchants then table.insert(activeList, "Summon") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -4415,6 +4768,9 @@ function M.init(ctx)
         stopAutoEquipBestAces()
         stopAutoUpgrade()
         stopAutoRollMutation()
+        stopAutoSummon()
+        stopAutoRollEnchant()
+        stopAutoEquipBestEnchants()
         stopAutoReadyLoop()
         tradeSessionOwner = nil
         currentSession = nil
