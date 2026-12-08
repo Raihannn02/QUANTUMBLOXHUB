@@ -93,6 +93,25 @@ function M.init(ctx)
     mam.sellCharacterRarities = {} -- Multi-select rarity set (empty = sell no characters)
     mam.protectUpgradedUnits = true
     mam.pauseSellDuringTrade = true
+
+    -- Crew Management & Auto Upgrade (Cheapest First) configuration (all toggles default OFF)
+    mam.autoEquipBestMiners = false
+    mam.equipBestIntervalSec = 15
+    mam.lastEquipBestNonce = 0
+    mam.autoBuyPickaxes = false
+    mam.pickaxesToBuy = {} -- Multi-select pickaxe name set (lower-cased)
+    mam.maxOwnedPerPickaxe = 8
+    mam.autoEquipBestPickaxes = false
+    mam.smartGrowthTrainOne = false
+    mam.lastPreviewMinerNonce = 0
+    mam.autoEquipBestAces = false
+    mam.upgradeDamage = false
+    mam.upgradeWalkSpeed = false
+    mam.upgradeMiningSpeed = false
+    mam.keepMoneyReservePct = 0
+    mam.maxDamageLevel = 0
+    mam.maxWalkSpeedLevel = 0
+    mam.maxMiningSpeedLevel = 0
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2431,6 +2450,11 @@ function M.init(ctx)
     local pickstormRunToken = 0
     local autoSellRunToken = 0
     local staySellRunToken = 0
+    local equipBestRunToken = 0
+    local buyPickaxeRunToken = 0
+    local equipPickaxeRunToken = 0
+    local equipAcesRunToken = 0
+    local autoUpgradeRunToken = 0
 
     local function findSellStandCFrame()
         local stand = workspace:FindFirstChild("SellStand")
@@ -2798,6 +2822,451 @@ function M.init(ctx)
         end)
     end
 
+    -- =========================================================================
+    -- Crew Management & Auto Upgrade (Cheapest First) Engines
+    -- =========================================================================
+    local function getPlayerMoney()
+        local gs = getModule("GameState")
+        if gs and type(gs.GetData2) == "function" then
+            local ok, d2 = pcall(gs.GetData2)
+            if ok and type(d2) == "table" and tonumber(d2.Money) then
+                return tonumber(d2.Money)
+            end
+        end
+        local mg = getMineData()
+        if mg and tonumber(mg.Money or mg.Cash) then
+            return tonumber(mg.Money or mg.Cash)
+        end
+        return 0
+    end
+
+    local function getItemInfoSafe(charName)
+        if type(charName) ~= "string" or charName == "" then
+            return nil
+        end
+        local itemsMod = getModule("Items")
+        if itemsMod and type(itemsMod.GetItemData) == "function" then
+            local ok, info = pcall(itemsMod.GetItemData, charName)
+            if ok and type(info) == "table" then
+                return info
+            end
+        end
+        return nil
+    end
+
+    local function getUnitPowerScore(charName)
+        local info = getItemInfoSafe(charName)
+        if type(info) ~= "table" then
+            return 0
+        end
+        return tonumber(info.Damage or info.BaseDamage or info.Power or info.Strength or info.DPS) or 0
+    end
+
+    local function runEquipBestMiners()
+        return sendGameEvent("MineEquipBest")
+    end
+
+    local function stopAutoEquipBestMiners()
+        equipBestRunToken = equipBestRunToken + 1
+        mam.autoEquipBestMiners = false
+    end
+
+    local function startAutoEquipBestMinersLoop()
+        equipBestRunToken = equipBestRunToken + 1
+        local token = equipBestRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoEquipBestMiners and equipBestRunToken == token do
+                runEquipBestMiners()
+                local waitSec = math.max(5, math.min(120, tonumber(mam.equipBestIntervalSec) or 15))
+                task.wait(waitSec)
+            end
+        end)
+    end
+
+    local function runPreviewBetterMiner()
+        local mg = getMineData()
+        local inv = getModule("MineInventory")
+        if not mg or not inv or type(inv.Collect) ~= "function" then
+            queueNotify("Preview Better Miner", "Mine data is still loading.", 3)
+            return
+        end
+
+        local weakestName, weakestPower = nil, nil
+        local placedCount = 0
+        if type(mg.Holders) == "table" then
+            for _, hv in pairs(mg.Holders) do
+                if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                    placedCount = placedCount + 1
+                    local pw = getUnitPowerScore(hv.CharName)
+                    if weakestPower == nil or pw < weakestPower then
+                        weakestPower = pw
+                        weakestName = hv.CharName
+                    end
+                end
+            end
+        end
+
+        local lockedSet = getLockedEquippedKeySet(mg)
+        local okC, entries = pcall(inv.Collect, mg, "All")
+        local bestBagName, bestBagPower = nil, -1
+        if okC and type(entries) == "table" then
+            for _, e in ipairs(entries) do
+                if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and not lockedSet[e.Key] then
+                    local cnt = tonumber(e.Count) or 0
+                    if cnt > 0 then
+                        local cname = tostring(e.Name or e.Display or e.Key)
+                        local info = getItemInfoSafe(cname)
+                        local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
+                        if not isAce then
+                            local pw = getUnitPowerScore(cname)
+                            if pw > bestBagPower then
+                                bestBagPower = pw
+                                bestBagName = cname
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        local msg
+        if not bestBagName then
+            msg = string.format("No unequipped miners in bag (%d placed). No changes made.", placedCount)
+        elseif weakestPower == nil then
+            msg = string.format("Best available miner in bag: %s (Power %s). No changes made.", bestBagName, formatNumber(bestBagPower))
+        elseif bestBagPower > weakestPower then
+            msg = string.format("Upgrade found: %s (%s) > weakest placed %s (%s). No changes made.", bestBagName, formatNumber(bestBagPower), tostring(weakestName), formatNumber(weakestPower))
+        else
+            msg = string.format("Crew is optimal: weakest placed %s (%s) >= best bag %s (%s). No changes made.", tostring(weakestName), formatNumber(weakestPower), bestBagName, formatNumber(bestBagPower))
+        end
+
+        queueNotify("Preview Better Miner", msg, 5)
+        if Telemetry and type(Telemetry.pushEvent) == "function" then
+            pcall(Telemetry.pushEvent, "INFO", "[Crew Preview] " .. msg, nil)
+        end
+    end
+
+    local function stopAutoBuyPickaxes()
+        buyPickaxeRunToken = buyPickaxeRunToken + 1
+        mam.autoBuyPickaxes = false
+    end
+
+    local function startAutoBuyPickaxesLoop()
+        buyPickaxeRunToken = buyPickaxeRunToken + 1
+        local token = buyPickaxeRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token do
+                local mg = getMineData()
+                local cfg = getModule("MineConfig")
+                if mg and cfg and type(cfg.Pickaxes) == "table" and type(mam.pickaxesToBuy) == "table" and next(mam.pickaxesToBuy) ~= nil then
+                    local maxOwned = math.max(1, math.min(50, math.floor(tonumber(mam.maxOwnedPerPickaxe) or 8)))
+                    local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
+                    local money = getPlayerMoney()
+                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
+                    local spendable = money * (1 - reservePct / 100)
+                    local boughtAny = false
+
+                    for idx, p in ipairs(cfg.Pickaxes) do
+                        if not (STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token) then
+                            break
+                        end
+                        if type(p) == "table" and type(p.Name) == "string" then
+                            local low = string.lower(p.Name)
+                            if mam.pickaxesToBuy[low] == true then
+                                local owned = tonumber(ownedMap[p.Name]) or 0
+                                local cost = tonumber(p.Cost) or 0
+                                if owned < maxOwned and cost > 0 and spendable >= cost then
+                                    sendGameEvent("MineBuyPickaxe", idx)
+                                    spendable = spendable - cost
+                                    boughtAny = true
+                                    task.wait(0.35)
+                                end
+                            end
+                        end
+                    end
+                    task.wait(boughtAny and 1.2 or 3.0)
+                else
+                    task.wait(3.0)
+                end
+            end
+        end)
+    end
+
+    local function stopAutoEquipBestPickaxes()
+        equipPickaxeRunToken = equipPickaxeRunToken + 1
+        mam.autoEquipBestPickaxes = false
+    end
+
+    local function startAutoEquipBestPickaxesLoop()
+        equipPickaxeRunToken = equipPickaxeRunToken + 1
+        local token = equipPickaxeRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoEquipBestPickaxes and equipPickaxeRunToken == token do
+                local mg = getMineData()
+                local cfg = getModule("MineConfig")
+                if mg and cfg and type(cfg.Pickaxes) == "table" and type(mg.Holders) == "table" and type(mg.Pickaxes) == "table" then
+                    local multByName = {}
+                    for _, p in ipairs(cfg.Pickaxes) do
+                        if type(p) == "table" and type(p.Name) == "string" then
+                            multByName[p.Name] = tonumber(p.Multiplier) or 1
+                        end
+                    end
+
+                    local ownedPicks = {}
+                    for pName, cnt in pairs(mg.Pickaxes) do
+                        local n = math.floor(tonumber(cnt) or 0)
+                        if type(pName) == "string" and n > 0 and multByName[pName] then
+                            table.insert(ownedPicks, { name = pName, count = n, mult = multByName[pName] })
+                        end
+                    end
+                    table.sort(ownedPicks, function(a, b)
+                        if a.mult ~= b.mult then return a.mult > b.mult end
+                        return a.name < b.name
+                    end)
+
+                    local holders = {}
+                    for hk, hv in pairs(mg.Holders) do
+                        if type(hk) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                            local curPick = (type(cfg.GetHolderPickaxe) == "function" and select(2, pcall(cfg.GetHolderPickaxe, hv))) or hv.Pickaxe or "Wooden Pickaxe"
+                            table.insert(holders, {
+                                key = hk,
+                                power = getUnitPowerScore(hv.CharName),
+                                curPick = tostring(curPick),
+                            })
+                        end
+                    end
+                    table.sort(holders, function(a, b)
+                        if a.power ~= b.power then return a.power > b.power end
+                        return a.key < b.key
+                    end)
+
+                    if #ownedPicks > 0 and #holders > 0 then
+                        local remaining = {}
+                        for _, op in ipairs(ownedPicks) do
+                            remaining[op.name] = op.count
+                        end
+
+                        for _, h in ipairs(holders) do
+                            if not (STATE.alive() and mam.autoEquipBestPickaxes and equipPickaxeRunToken == token) then
+                                break
+                            end
+                            local desiredPick = nil
+                            for _, op in ipairs(ownedPicks) do
+                                if (remaining[op.name] or 0) > 0 then
+                                    desiredPick = op.name
+                                    remaining[op.name] = remaining[op.name] - 1
+                                    break
+                                end
+                            end
+                            if desiredPick and h.curPick ~= desiredPick then
+                                sendGameEvent("MineEquipPickaxe", h.key, desiredPick)
+                                task.wait(0.25)
+                            end
+                        end
+                    end
+                end
+                task.wait(4.0)
+            end
+        end)
+    end
+
+    local function stopAutoEquipBestAces()
+        equipAcesRunToken = equipAcesRunToken + 1
+        mam.autoEquipBestAces = false
+    end
+
+    local function startAutoEquipBestAcesLoop()
+        equipAcesRunToken = equipAcesRunToken + 1
+        local token = equipAcesRunToken
+        STATE.spawn(function()
+            while STATE.alive() and mam.autoEquipBestAces and equipAcesRunToken == token do
+                local mg = getMineData()
+                local inv = getModule("MineInventory")
+                if mg and mg.AcesUnlocked == true and inv and type(inv.Collect) == "function" then
+                    local openSlots = math.max(0, math.floor(tonumber(mg.AceSlotsOpen) or 0))
+                    if openSlots > 0 then
+                        local acesArr = type(mg.Aces) == "table" and mg.Aces or {}
+                        local equippedAceKeys = {}
+                        for i = 1, openSlots do
+                            if type(acesArr[i]) == "string" and acesArr[i] ~= "" then
+                                equippedAceKeys[acesArr[i]] = true
+                            end
+                        end
+
+                        local okC, entries = pcall(inv.Collect, mg, "All")
+                        local candidates = {}
+                        if okC and type(entries) == "table" then
+                            for _, e in ipairs(entries) do
+                                if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and (tonumber(e.Count) or 0) > 0 then
+                                    local cname = tostring(e.Name or e.Display or e.Key)
+                                    local info = getItemInfoSafe(cname)
+                                    local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
+                                    if isAce and not equippedAceKeys[e.Key] then
+                                        table.insert(candidates, {
+                                            key = e.Key,
+                                            name = cname,
+                                            power = getUnitPowerScore(cname),
+                                        })
+                                    end
+                                end
+                            end
+                        end
+                        table.sort(candidates, function(a, b)
+                            if a.power ~= b.power then return a.power > b.power end
+                            return a.name < b.name
+                        end)
+
+                        local candIdx = 1
+                        for slotIdx = 1, openSlots do
+                            if not (STATE.alive() and mam.autoEquipBestAces and equipAcesRunToken == token) then
+                                break
+                            end
+                            local curKey = acesArr[slotIdx]
+                            local cand = candidates[candIdx]
+                            if cand then
+                                local curPower = (type(curKey) == "string" and curKey ~= "") and getUnitPowerScore(curKey) or -1
+                                if curPower < 0 or cand.power > curPower then
+                                    sendGameEvent("MineAceSet", slotIdx, cand.key, "bag")
+                                    candIdx = candIdx + 1
+                                    task.wait(0.3)
+                                end
+                            end
+                        end
+                    end
+                end
+                task.wait(5.0)
+            end
+        end)
+    end
+
+    local function isAnyAutoUpgradeEnabled()
+        return mam.upgradeDamage == true
+            or mam.upgradeWalkSpeed == true
+            or mam.upgradeMiningSpeed == true
+    end
+
+    local function stopAutoUpgrade()
+        autoUpgradeRunToken = autoUpgradeRunToken + 1
+        mam.upgradeDamage = false
+        mam.upgradeWalkSpeed = false
+        mam.upgradeMiningSpeed = false
+    end
+
+    local function startAutoUpgradeLoop()
+        autoUpgradeRunToken = autoUpgradeRunToken + 1
+        local token = autoUpgradeRunToken
+        STATE.spawn(function()
+            while STATE.alive() and isAnyAutoUpgradeEnabled() and autoUpgradeRunToken == token do
+                local mg = getMineData()
+                local cfg = getModule("MineConfig")
+                local itemsMod = getModule("Items")
+                local upgradedThisPass = false
+
+                if mg and cfg and type(mg.Holders) == "table" and itemsMod and type(itemsMod.GetItemData) == "function" then
+                    local money = getPlayerMoney()
+                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
+                    local spendable = math.max(0, money * (1 - reservePct / 100))
+
+                    local holders = {}
+                    for hk, hv in pairs(mg.Holders) do
+                        if type(hk) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                            local item = getItemInfoSafe(hv.CharName)
+                            if item then
+                                table.insert(holders, {
+                                    key = hk,
+                                    hv = hv,
+                                    item = item,
+                                    power = getUnitPowerScore(hv.CharName),
+                                })
+                            end
+                        end
+                    end
+
+                    -- Smart Growth (Train One Miner): prioritize strongest miner first until capped
+                    if mam.smartGrowthTrainOne and #holders > 1 then
+                        table.sort(holders, function(a, b)
+                            if a.power ~= b.power then return a.power > b.power end
+                            return a.key < b.key
+                        end)
+                    end
+
+                    local function findCheapestForList(list)
+                        local best = nil
+                        local speedCap = tonumber(cfg.CharSpeedMaxLevel) or 50
+                        local mineCap = tonumber(cfg.CharMineSpeedMaxLevel) or 50
+                        local maxDmg = math.max(0, math.floor(tonumber(mam.maxDamageLevel) or 0))
+                        local maxSpd = math.max(0, math.floor(tonumber(mam.maxWalkSpeedLevel) or 0))
+                        local maxMine = math.max(0, math.floor(tonumber(mam.maxMiningSpeedLevel) or 0))
+
+                        for _, h in ipairs(list) do
+                            if mam.upgradeDamage and type(cfg.GetHolderLevel) == "function" and type(cfg.GetCharacterUpgradeCost) == "function" then
+                                local okL, curL = pcall(cfg.GetHolderLevel, h.hv)
+                                local okCap, capL = pcall(cfg.GetCharLevelCap, mg, h.key, h.hv, h.item, itemsMod.GetItemData)
+                                local lvl = (okL and tonumber(curL)) or 1
+                                local cap = (okCap and tonumber(capL)) or 100
+                                if lvl < cap and (maxDmg == 0 or lvl < maxDmg) then
+                                    local okRaw, rawCost = pcall(cfg.GetCharacterUpgradeCost, lvl, h.item)
+                                    local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, nil)
+                                    local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
+                                    if cost and cost > 0 and (not best or cost < best.cost) then
+                                        best = { holderKey = h.key, stat = "Damage", cost = cost }
+                                    end
+                                end
+                            end
+
+                            if mam.upgradeWalkSpeed and type(cfg.GetHolderSpeedLevel) == "function" and type(cfg.GetCharacterSpeedUpgradeCost) == "function" then
+                                local okL, curL = pcall(cfg.GetHolderSpeedLevel, h.hv)
+                                local lvl = (okL and tonumber(curL)) or 0
+                                if lvl < speedCap and (maxSpd == 0 or lvl < maxSpd) then
+                                    local okRaw, rawCost = pcall(cfg.GetCharacterSpeedUpgradeCost, lvl, h.item)
+                                    local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, "Speed")
+                                    local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
+                                    if cost and cost > 0 and (not best or cost < best.cost) then
+                                        best = { holderKey = h.key, stat = "Speed", cost = cost }
+                                    end
+                                end
+                            end
+
+                            if mam.upgradeMiningSpeed and type(cfg.GetHolderMineSpeedLevel) == "function" and type(cfg.GetCharacterMineSpeedUpgradeCost) == "function" then
+                                local okL, curL = pcall(cfg.GetHolderMineSpeedLevel, h.hv)
+                                local lvl = (okL and tonumber(curL)) or 0
+                                if lvl < mineCap and (maxMine == 0 or lvl < maxMine) then
+                                    local okRaw, rawCost = pcall(cfg.GetCharacterMineSpeedUpgradeCost, lvl, h.item)
+                                    local okFin, finCost = pcall(cfg.PassiveCost, mg, rawCost, "Speed")
+                                    local cost = (okFin and tonumber(finCost)) or (okRaw and tonumber(rawCost)) or nil
+                                    if cost and cost > 0 and (not best or cost < best.cost) then
+                                        best = { holderKey = h.key, stat = "Mining", cost = cost }
+                                    end
+                                end
+                            end
+                        end
+                        return best
+                    end
+
+                    local chosen = nil
+                    if mam.smartGrowthTrainOne and #holders > 0 then
+                        -- Train the top miner first; if all its enabled stats are maxed, move to the next
+                        for _, h in ipairs(holders) do
+                            chosen = findCheapestForList({ h })
+                            if chosen then
+                                break
+                            end
+                        end
+                    else
+                        chosen = findCheapestForList(holders)
+                    end
+
+                    if chosen and chosen.cost <= spendable then
+                        sendGameEvent("MineUpgradeCharacter", chosen.holderKey, chosen.stat, 1)
+                        upgradedThisPass = true
+                    end
+                end
+
+                task.wait(upgradedThisPass and 0.35 or 1.5)
+            end
+        end)
+    end
+
     local function stopAutoClaimIndexRewards(reason)
         autoClaimIndexRunToken = autoClaimIndexRunToken + 1
         mam.autoClaimIndexRewards = false
@@ -3134,7 +3603,86 @@ function M.init(ctx)
             autoSellRunToken = autoSellRunToken + 1
         end
 
-        -- 10. Update Minimalist HUD Web Control status
+        -- 10. Crew Management & Auto Upgrade (Cheapest First) Controls
+        mam.equipBestIntervalSec = math.max(5, math.min(120, math.floor(tonumber(controls.equipBestIntervalSec) or 15)))
+        mam.maxOwnedPerPickaxe = math.max(1, math.min(50, math.floor(tonumber(controls.maxOwnedPerPickaxe) or 8)))
+        mam.smartGrowthTrainOne = controls.smartGrowthTrainOne == true
+        mam.keepMoneyReservePct = math.max(0, math.min(95, math.floor(tonumber(controls.keepMoneyReservePct) or 0)))
+        mam.maxDamageLevel = math.max(0, math.min(500, math.floor(tonumber(controls.maxDamageLevel) or 0)))
+        mam.maxWalkSpeedLevel = math.max(0, math.min(200, math.floor(tonumber(controls.maxWalkSpeedLevel) or 0)))
+        mam.maxMiningSpeedLevel = math.max(0, math.min(200, math.floor(tonumber(controls.maxMiningSpeedLevel) or 0)))
+
+        local nextPickaxesToBuy = {}
+        if type(controls.pickaxesToBuy) == "table" then
+            for _, pName in ipairs(controls.pickaxesToBuy) do
+                if type(pName) == "string" and pName ~= "" then
+                    nextPickaxesToBuy[string.lower(pName:gsub("^%s+", ""):gsub("%s+$", ""))] = true
+                end
+            end
+        end
+        mam.pickaxesToBuy = nextPickaxesToBuy
+
+        local nextEquipBest = controls.autoEquipBestMiners == true
+        if nextEquipBest and not mam.autoEquipBestMiners then
+            mam.autoEquipBestMiners = true
+            startAutoEquipBestMinersLoop()
+        elseif not nextEquipBest and mam.autoEquipBestMiners then
+            stopAutoEquipBestMiners()
+        end
+
+        local equipNowNonce = math.floor(tonumber(controls.equipBestNowNonce) or 0)
+        if equipNowNonce > 0 and equipNowNonce ~= mam.lastEquipBestNonce then
+            mam.lastEquipBestNonce = equipNowNonce
+            STATE.spawn(function()
+                runEquipBestMiners()
+                queueNotify("Crew Management", "Equipped best miners.", 3)
+            end)
+        end
+
+        local previewNonce = math.floor(tonumber(controls.previewBetterMinerNonce) or 0)
+        if previewNonce > 0 and previewNonce ~= mam.lastPreviewMinerNonce then
+            mam.lastPreviewMinerNonce = previewNonce
+            STATE.spawn(function()
+                runPreviewBetterMiner()
+            end)
+        end
+
+        local nextBuyPick = controls.autoBuyPickaxes == true
+        if nextBuyPick and not mam.autoBuyPickaxes then
+            mam.autoBuyPickaxes = true
+            startAutoBuyPickaxesLoop()
+        elseif not nextBuyPick and mam.autoBuyPickaxes then
+            stopAutoBuyPickaxes()
+        end
+
+        local nextEquipPick = controls.autoEquipBestPickaxes == true
+        if nextEquipPick and not mam.autoEquipBestPickaxes then
+            mam.autoEquipBestPickaxes = true
+            startAutoEquipBestPickaxesLoop()
+        elseif not nextEquipPick and mam.autoEquipBestPickaxes then
+            stopAutoEquipBestPickaxes()
+        end
+
+        local nextEquipAces = controls.autoEquipBestAces == true
+        if nextEquipAces and not mam.autoEquipBestAces then
+            mam.autoEquipBestAces = true
+            startAutoEquipBestAcesLoop()
+        elseif not nextEquipAces and mam.autoEquipBestAces then
+            stopAutoEquipBestAces()
+        end
+
+        local wasUpgradeActive = isAnyAutoUpgradeEnabled()
+        mam.upgradeDamage = controls.upgradeDamage == true
+        mam.upgradeWalkSpeed = controls.upgradeWalkSpeed == true
+        mam.upgradeMiningSpeed = controls.upgradeMiningSpeed == true
+        local nowUpgradeActive = isAnyAutoUpgradeEnabled()
+        if nowUpgradeActive and not wasUpgradeActive then
+            startAutoUpgradeLoop()
+        elseif not nowUpgradeActive and wasUpgradeActive then
+            autoUpgradeRunToken = autoUpgradeRunToken + 1
+        end
+
+        -- 11. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
             if mam.autoAcceptTrade then table.insert(activeList, "Accept") end
@@ -3143,6 +3691,8 @@ function M.init(ctx)
             if mam.autoTradeItem then table.insert(activeList, "Items") end
             if mam.autoTapRock or mam.autoTakeChest or mam.autoFocusCrew then table.insert(activeList, "Mining") end
             if nowSellActive then table.insert(activeList, "Sell") end
+            if mam.autoEquipBestMiners or mam.autoBuyPickaxes or mam.autoEquipBestPickaxes or mam.autoEquipBestAces then table.insert(activeList, "Crew") end
+            if nowUpgradeActive then table.insert(activeList, "Upgrade") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -3386,6 +3936,11 @@ function M.init(ctx)
         stopHoldPickstorm()
         stopStayAtSellStand()
         stopAutoSell()
+        stopAutoEquipBestMiners()
+        stopAutoBuyPickaxes()
+        stopAutoEquipBestPickaxes()
+        stopAutoEquipBestAces()
+        stopAutoUpgrade()
         stopAutoReadyLoop()
         tradeSessionOwner = nil
         currentSession = nil
