@@ -158,12 +158,9 @@ function M.init(ctx)
 
     local function notifyFeatureAllComplete(controlKey, title, summaryMsg)
         clearLiveBatch(nil)
+        -- User-controlled toggles: NEVER auto-disable remote toggles; only log informational completion event
         if Telemetry and type(Telemetry.pushEvent) == "function" then
-            pcall(Telemetry.pushEvent, "INFO", string.format("[%s] %s", tostring(title), tostring(summaryMsg)), nil, {
-                autoCompletedControls = {
-                    [controlKey] = false,
-                },
-            })
+            pcall(Telemetry.pushEvent, "INFO", string.format("[%s] %s", tostring(title), tostring(summaryMsg)), nil)
         end
     end
 
@@ -1661,6 +1658,7 @@ function M.init(ctx)
             local consecutiveFails = 0
             local completedBatches = 0
             local totalUnitsTradedInRun = 0
+            local announcedComplete = false
 
             while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
                 local ready, readyErr = isTradingReady()
@@ -1712,19 +1710,21 @@ function M.init(ctx)
                     updateStatusQueueCard()
 
                     if not activeZone or #eligible == 0 then
+                        clearLiveBatch("AUTO_TRADE_INDEX")
                         local summaryMsg = completedBatches > 0
-                            and string.format("All Complete! Sent %d units across %d batch%s (%s).",
+                            and string.format("All Complete! Sent %d units across %d batch%s (%s). Standing by (toggle ON).",
                                 totalUnitsTradedInRun, completedBatches, completedBatches == 1 and "" or "es", tostring(mam.selectedZoneLabel))
-                            or ("All Complete! No eligible units left in " .. tostring(mam.selectedZoneLabel))
+                            or ("All Complete! No eligible units left in " .. tostring(mam.selectedZoneLabel) .. ". Standing by (toggle ON).")
                         setTradeStatus(summaryMsg)
-                        STATE.notify("Auto Trade Index", summaryMsg, 4)
-                        stopAutoTrade("All selected zones completed")
-                        notifyFeatureAllComplete("autoTradeIndex", "Auto Trade Index", summaryMsg)
-                        if autoTradeToggle and autoTradeToggle.Set then
-                            pcall(function() autoTradeToggle:Set(false) end)
+                        if not announcedComplete then
+                            announcedComplete = true
+                            STATE.notify("Auto Trade Index", summaryMsg, 4)
+                            notifyFeatureAllComplete("autoTradeIndex", "Auto Trade Index", summaryMsg)
                         end
-                        break
+                        task.wait(3.0)
+                        continue
                     end
+                    announcedComplete = false
 
                     local maxStacks = math.min(DEFAULT_BATCH_SIZE, math.max(1, getTradeMaxStacks()))
                     local remainingBatchesInZone = math.ceil(#eligible / maxStacks)
@@ -2100,6 +2100,7 @@ function M.init(ctx)
         STATE.spawn(function()
             local consecutiveFails = 0
             local completedBatches = 0
+            local announcedComplete = false
 
             while STATE.alive() and mam.autoTradeItem and autoTradeItemRunToken == token do
                 local ready, readyErr = isTradingReady()
@@ -2125,24 +2126,26 @@ function M.init(ctx)
                     updateItemQueueCard()
 
                     if #batch == 0 then
+                        clearLiveBatch("AUTO_TRADE_ITEM")
                         local orderedLeft = getOrderedItemQueue()
                         local doneMsg
                         if #orderedLeft == 0 then
                             doneMsg = completedBatches > 0
-                                and string.format("All Complete! All queued items sent across %d batch%s.", completedBatches, completedBatches == 1 and "" or "es")
-                                or "All Complete! Item queue is empty."
+                                and string.format("All Complete! All queued items sent across %d batch%s. Standing by (toggle ON).", completedBatches, completedBatches == 1 and "" or "es")
+                                or "Standing by (toggle ON) — Item queue is empty."
                         else
-                            doneMsg = "All Complete — Remaining queued items have 0 available stock in inventory."
+                            doneMsg = "Standing by (toggle ON) — Remaining queued items have 0 available stock in inventory."
                         end
                         setItemTradeStatus(doneMsg)
-                        STATE.notify("Auto Trade Item", doneMsg, 4)
-                        stopAutoTradeItem("Item queue finished")
-                        notifyFeatureAllComplete("autoTradeItems", "Auto Trade Item", doneMsg)
-                        if autoTradeItemToggle and autoTradeItemToggle.Set then
-                            pcall(function() autoTradeItemToggle:Set(false) end)
+                        if not announcedComplete then
+                            announcedComplete = true
+                            STATE.notify("Auto Trade Item", doneMsg, 4)
+                            notifyFeatureAllComplete("autoTradeItems", "Auto Trade Item", doneMsg)
                         end
-                        break
+                        task.wait(3.0)
+                        continue
                     end
+                    announcedComplete = false
 
                     local orderedLeftNow = getOrderedItemQueue()
                     local maxStacksItem = math.min(DEFAULT_BATCH_SIZE, math.max(1, getTradeMaxStacks()))
@@ -2296,10 +2299,11 @@ function M.init(ctx)
                     setTradeStatus("Live Trade Back paused — " .. tostring(readyErr))
                     task.wait(2.0)
                 elseif #mam.tradeBackQueue == 0 then
-                    -- If we already finished returning all live-received items and no incoming trade is open -> All Complete!
+                    -- If we finished returning all live-received items and no incoming trade is open,
+                    -- notify completion and return cleanly to Live Listening standby (toggle stays ON).
                     if completedBatches > 0 and not currentSession then
                         local doneMsg = string.format(
-                            "All Complete! Returned %d live-received stack%s across %d batch%s.",
+                            "All Complete! Returned %d live-received stack%s across %d batch%s. Listening for next live trade (toggle ON).",
                             totalReturnedStacks,
                             totalReturnedStacks == 1 and "" or "s",
                             completedBatches,
@@ -2307,9 +2311,9 @@ function M.init(ctx)
                         )
                         setTradeStatus(doneMsg)
                         STATE.notify("Live Trade Back", doneMsg, 4)
-                        stopAutoTradeBack("All live items returned")
                         notifyFeatureAllComplete("autoTradeBackIndex", "Live Trade Back", doneMsg)
-                        break
+                        completedBatches = 0
+                        totalReturnedStacks = 0
                     end
 
                     -- Otherwise stay in Live Listening mode (no old history read)
@@ -2432,21 +2436,15 @@ function M.init(ctx)
 
         STATE.spawn(function()
             local totalClaimed = 0
-            local claimPasses = 0
+            local announcedClaimDone = false
 
             while STATE.alive() and mam.autoClaimIndexRewards and autoClaimIndexRunToken == token do
-                claimPasses = claimPasses + 1
                 local mirc = getModule("MineIndexRewardsConfig")
                 local mg = getMineData()
 
                 if type(mirc) ~= "table" or not mg or type(mirc.Keys) ~= "function" or type(mirc.State) ~= "function" then
                     setTradeStatus("Auto Claimed Rewards Index — Waiting for Index Rewards module...")
-                    task.wait(2.0)
-                    if claimPasses >= 5 then
-                        stopAutoClaimIndexRewards("Index Rewards module unavailable")
-                        notifyFeatureAllComplete("autoClaimIndexRewards", "Auto Claimed Rewards Index", "Index Rewards module unavailable.")
-                        break
-                    end
+                    task.wait(3.0)
                 else
                     local claimEventName = (type(mirc.Events) == "table" and mirc.Events.Claim) or "MineIndexClaim"
                     local okKeys, categories = pcall(mirc.Keys)
@@ -2485,15 +2483,19 @@ function M.init(ctx)
 
                     if claimedThisPass == 0 then
                         local doneMsg = totalClaimed > 0
-                            and string.format("All Complete! Claimed %d unlocked Index Reward%s.", totalClaimed, totalClaimed == 1 and "" or "s")
-                            or "All Complete! No claimable Index Rewards available."
+                            and string.format("All Claimed! Collected %d unlocked Index Reward%s. Standing by (toggle ON).", totalClaimed, totalClaimed == 1 and "" or "s")
+                            or "Standing by (toggle ON) — No claimable Index Rewards right now."
                         setTradeStatus(doneMsg)
-                        STATE.notify("Auto Claimed Rewards Index", doneMsg, 4)
-                        stopAutoClaimIndexRewards("All claimable rewards collected")
-                        notifyFeatureAllComplete("autoClaimIndexRewards", "Auto Claimed Rewards Index", doneMsg)
-                        break
+                        if not announcedClaimDone then
+                            announcedClaimDone = true
+                            if totalClaimed > 0 then
+                                STATE.notify("Auto Claimed Rewards Index", doneMsg, 4)
+                                notifyFeatureAllComplete("autoClaimIndexRewards", "Auto Claimed Rewards Index", doneMsg)
+                            end
+                        end
+                        task.wait(8.0)
                     else
-                        -- Brief settle before verifying if any newly unlocked rewards remain
+                        announcedClaimDone = false
                         task.wait(1.0)
                     end
                 end
