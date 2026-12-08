@@ -2460,19 +2460,136 @@ function M.init(ctx)
     local autoUpgradeRunToken = 0
     local autoRollMutationRunToken = 0
 
-    local function findSellStandCFrame()
+    -- =========================================================================
+    -- Item Buyer (Sell Stand) Proximity Helpers
+    -- The server rejects MineSellItems with "Walk up to the item buyer to sell."
+    -- unless the character is within the SellPrompt activation range. These helpers
+    -- compute a safe standing spot in front of the buyer and confirm the position
+    -- is stable (replicated) before any sell request is sent.
+    -- =========================================================================
+    local SELL_RANGE_MARGIN = 4 -- studs kept inside the prompt range for server tolerance
+    local sellTravelActive = false -- mutex: Auto Sell travel/sell in progress
+
+    local function getSellStandInfo()
         local stand = workspace:FindFirstChild("SellStand")
-        if stand then
-            local prompt = stand:FindFirstChild("SellPrompt", true)
-            if prompt and prompt.Parent and prompt.Parent:IsA("BasePart") then
-                return CFrame.new(prompt.Parent.Position + Vector3.new(0, 1, -4))
-            end
+        if not stand then
+            return nil
+        end
+        local prompt = stand:FindFirstChild("SellPrompt", true)
+        local anchorPart = (prompt and prompt.Parent and prompt.Parent:IsA("BasePart")) and prompt.Parent or nil
+        local anchorPos
+        if anchorPart then
+            anchorPos = anchorPart.Position
+        else
             local okP, cf = pcall(function() return stand:GetPivot() end)
-            if okP and cf then
-                return cf + Vector3.new(0, 2, -4)
+            if not okP or not cf then
+                return nil
+            end
+            anchorPos = cf.Position
+        end
+        local range = 14
+        if prompt and prompt:IsA("ProximityPrompt") and tonumber(prompt.MaxActivationDistance) then
+            range = math.max(6, tonumber(prompt.MaxActivationDistance))
+        end
+
+        -- Face the hub side (Sell wayfinding trail) so we never land inside the stand geometry
+        local dir = nil
+        local mw = workspace:FindFirstChild("MineWorld")
+        local trail = mw and mw:FindFirstChild("Hub") and mw.Hub:FindFirstChild("HubWayfinding")
+        trail = trail and trail:FindFirstChild("Trails") and trail.Trails:FindFirstChild("Sell")
+        if trail then
+            local okT, tcf = pcall(function() return trail:GetPivot() end)
+            if okT and tcf then
+                local d = tcf.Position - anchorPos
+                d = Vector3.new(d.X, 0, d.Z)
+                if d.Magnitude > 0.5 then
+                    dir = d.Unit
+                end
             end
         end
-        return nil
+        if not dir and anchorPart then
+            local lv = anchorPart.CFrame.LookVector
+            local flat = Vector3.new(lv.X, 0, lv.Z)
+            if flat.Magnitude > 0.1 then
+                dir = flat.Unit
+            end
+        end
+        dir = dir or Vector3.new(-1, 0, 0)
+
+        local standXZ = anchorPos + dir * 6
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local excl = { stand }
+        if LocalPlayer.Character then
+            table.insert(excl, LocalPlayer.Character)
+        end
+        params.FilterDescendantsInstances = excl
+        local hit = workspace:Raycast(standXZ + Vector3.new(0, 10, 0), Vector3.new(0, -60, 0), params)
+        local groundY = hit and (hit.Position.Y + 3) or (anchorPos.Y)
+        local finalPos = Vector3.new(standXZ.X, groundY, standXZ.Z)
+        return {
+            cframe = CFrame.lookAt(finalPos, Vector3.new(anchorPos.X, finalPos.Y, anchorPos.Z)),
+            anchorPos = anchorPos,
+            range = range,
+        }
+    end
+
+    local function isNearSellStand(info)
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if not info or not hrp then
+            return false
+        end
+        return (hrp.Position - info.anchorPos).Magnitude <= (info.range - SELL_RANGE_MARGIN)
+    end
+
+    -- Moves the character to the item buyer (if needed) and waits until the position is
+    -- stable inside the prompt range. Returns ok, savedCFrame (only when we actually moved), reason.
+    local function travelToSellStand(isValid)
+        local info = getSellStandInfo()
+        if not info then
+            return false, nil, "Item buyer not found"
+        end
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not hrp or not hum or hum.Health <= 0 then
+            return false, nil, "Character not ready"
+        end
+        if isNearSellStand(info) then
+            return true, nil, nil
+        end
+
+        local savedCF = hrp.CFrame
+        for attempt = 1, 3 do
+            if not isValid() then
+                return false, savedCF, "Cancelled"
+            end
+            if hum.Sit then
+                hum.Sit = false
+            end
+            pcall(function()
+                char:PivotTo(info.cframe)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+            end)
+            -- Require the position to stay valid long enough for the server to replicate it
+            local holdNeeded = 0.45 + attempt * 0.25
+            local deadline = os.clock() + holdNeeded + 1.5
+            local stableSince = nil
+            while isValid() and os.clock() < deadline do
+                if isNearSellStand(info) then
+                    stableSince = stableSince or os.clock()
+                    if os.clock() - stableSince >= holdNeeded then
+                        return true, savedCF, nil
+                    end
+                else
+                    stableSince = nil
+                end
+                task.wait(0.1)
+            end
+        end
+        return false, savedCF, "Could not reach item buyer"
     end
 
     local function isSpecialRockNode(node)
@@ -2739,11 +2856,17 @@ function M.init(ctx)
         local token = staySellRunToken
         STATE.spawn(function()
             while STATE.alive() and mam.stayAtSellStand and staySellRunToken == token do
-                local standCF = findSellStandCFrame()
-                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                if standCF and hrp then
-                    if (hrp.Position - standCF.Position).Magnitude > 8 then
-                        pcall(function() hrp.CFrame = standCF end)
+                -- Auto Sell owns the character while it is travelling/selling (no tug-of-war)
+                local inTradeHub = LocalPlayer:GetAttribute("MineInTradeHub") == true
+                if not sellTravelActive and not inTradeHub and currentSession == nil then
+                    local info = getSellStandInfo()
+                    local char = LocalPlayer.Character
+                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                    if info and hrp and not isNearSellStand(info) then
+                        pcall(function()
+                            char:PivotTo(info.cframe)
+                            hrp.AssemblyLinearVelocity = Vector3.zero
+                        end)
                     end
                 end
                 task.wait(1.5)
@@ -2762,76 +2885,131 @@ function M.init(ctx)
         mam.autoSellOres = false
         mam.autoSellJunk = false
         mam.autoSellUnits = false
+        sellTravelActive = false
+    end
+
+    -- Builds the list of sellable keys respecting every Auto Sell filter/guard.
+    -- Returns keysToSell (array) and totalUnits (sum of SellCount for those keys).
+    local function collectAutoSellKeys(mg, inv)
+        local keysToSell = {}
+        local totalUnits = 0
+        local ok, entries = pcall(inv.Collect, mg, "All")
+        if not ok or type(entries) ~= "table" then
+            return keysToSell, 0
+        end
+        local hotbarMap = getHotbarSlotMap(mg)
+        local lockedSet = getLockedEquippedKeySet(mg)
+        local hasSellRarities = type(mam.sellCharacterRarities) == "table" and next(mam.sellCharacterRarities) ~= nil
+        for _, e in ipairs(entries) do
+            if type(e) == "table" and type(e.Key) == "string" and (tonumber(e.Worth) or 0) > 0 then
+                local sellCnt = tonumber(e.SellCount or e.Count) or 0
+                if sellCnt > 0 then
+                    local include = false
+                    if e.Kind == "Ore" and mam.autoSellOres then
+                        include = true
+                    elseif e.Kind == "Junk" and mam.autoSellJunk then
+                        include = true
+                    elseif e.Kind == "Character" and mam.autoSellUnits and hasSellRarities then
+                        local rLow = string.lower(tostring(e.Rarity or "Common"))
+                        if rLow == "mythic" then rLow = "mythical" end
+                        local okUnit = (mam.sellCharacterRarities[rLow] == true) and lockedSet[e.Key] ~= true
+                        if okUnit and mam.protectUpgradedUnits then
+                            local unitName = tostring(e.Name or e.Display or e.Key)
+                            local isPlain = (e.Key == unitName) and (e.Key:find("|", 1, true) == nil)
+                            local inHotbar = hotbarMap[e.Key] ~= nil
+                            local hasSpecialTag = unitName:find("(", 1, true) ~= nil
+                            okUnit = isPlain and (not inHotbar) and (not hasSpecialTag)
+                        end
+                        include = okUnit
+                    end
+                    if include then
+                        table.insert(keysToSell, e.Key)
+                        totalUnits = totalUnits + sellCnt
+                    end
+                end
+            end
+        end
+        return keysToSell, totalUnits
     end
 
     local function startAutoSellLoop()
         autoSellRunToken = autoSellRunToken + 1
         local token = autoSellRunToken
         STATE.spawn(function()
-            while STATE.alive() and isAnyAutoSellEnabled() and autoSellRunToken == token do
+            local failStreak = 0
+            local backoffUntil = 0
+            local function isValid()
+                return STATE.alive() and isAnyAutoSellEnabled() and autoSellRunToken == token
+            end
+
+            while isValid() do
                 local pausedForTrade = mam.pauseSellDuringTrade == true and (currentSession ~= nil or tradeSessionOwner ~= nil)
-                if not pausedForTrade then
+                local inTradeHub = LocalPlayer:GetAttribute("MineInTradeHub") == true
+                if not pausedForTrade and not inTradeHub and os.clock() >= backoffUntil then
                     local mg = getMineData()
                     local inv = getModule("MineInventory")
                     if mg and mg.TutorialDone == true and inv and type(inv.Collect) == "function" then
-                        local ok, entries = pcall(inv.Collect, mg, "All")
-                        if ok and type(entries) == "table" then
-                            local hotbarMap = getHotbarSlotMap(mg)
-                            local lockedSet = getLockedEquippedKeySet(mg)
-                            local hasSellRarities = type(mam.sellCharacterRarities) == "table" and next(mam.sellCharacterRarities) ~= nil
-                            local keysToSell = {}
-                            for _, e in ipairs(entries) do
-                                if type(e) == "table" and type(e.Key) == "string" and (tonumber(e.Worth) or 0) > 0 then
-                                    local sellCnt = tonumber(e.SellCount or e.Count) or 0
-                                    if sellCnt > 0 then
-                                        if e.Kind == "Ore" and mam.autoSellOres then
-                                            table.insert(keysToSell, e.Key)
-                                        elseif e.Kind == "Junk" and mam.autoSellJunk then
-                                            table.insert(keysToSell, e.Key)
-                                        elseif e.Kind == "Character" and mam.autoSellUnits and hasSellRarities then
-                                            local rLow = string.lower(tostring(e.Rarity or "Common"))
-                                            if rLow == "mythic" then rLow = "mythical" end
-                                            local isLocked = lockedSet[e.Key] == true
-                                            local okUnit = (mam.sellCharacterRarities[rLow] == true) and not isLocked
-                                            if okUnit and mam.protectUpgradedUnits then
-                                                local unitName = tostring(e.Name or e.Display or e.Key)
-                                                local isPlain = (e.Key == unitName) and (e.Key:find("|", 1, true) == nil)
-                                                local inHotbar = hotbarMap[e.Key] ~= nil
-                                                local hasSpecialTag = unitName:find("(", 1, true) ~= nil
-                                                okUnit = isPlain and (not inHotbar) and (not hasSpecialTag)
-                                            end
-                                            if okUnit then
-                                                table.insert(keysToSell, e.Key)
+                        local keysToSell, unitsBefore = collectAutoSellKeys(mg, inv)
+                        if #keysToSell > 0 then
+                            sellTravelActive = true
+                            local reached, savedCF, reason = travelToSellStand(isValid)
+                            local sold = false
+                            if reached and isValid() then
+                                -- Re-collect right before selling so filters/stock are fresh
+                                local mgNow = getMineData() or mg
+                                local keysNow, unitsNow = collectAutoSellKeys(mgNow, inv)
+                                if #keysNow > 0 then
+                                    unitsBefore = unitsNow
+                                    sendGameEvent("MineSellItems", keysNow)
+                                    -- Verify the server actually accepted the sale (inventory shrinks)
+                                    local verifyDeadline = os.clock() + 2.0
+                                    while isValid() and os.clock() < verifyDeadline do
+                                        task.wait(0.2)
+                                        local mgAfter = getMineData()
+                                        if mgAfter then
+                                            local _, unitsAfter = collectAutoSellKeys(mgAfter, inv)
+                                            if unitsAfter < unitsBefore then
+                                                sold = true
+                                                break
                                             end
                                         end
                                     end
+                                else
+                                    sold = true -- nothing left to sell (already sold elsewhere)
                                 end
                             end
-                            if #keysToSell > 0 then
-                                local standCF = findSellStandCFrame()
-                                local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-                                local savedCF = nil
-                                if standCF and hrp and not mam.stayAtSellStand then
-                                    if (hrp.Position - standCF.Position).Magnitude > 12 then
-                                        savedCF = hrp.CFrame
-                                        pcall(function() hrp.CFrame = standCF end)
-                                        task.wait(0.2)
-                                    end
-                                end
-                                sendGameEvent("MineSellItems", keysToSell)
-                                if savedCF and hrp and hrp.Parent then
-                                    task.wait(0.35)
-                                    if STATE.alive() and not mam.stayAtSellStand and hrp.Parent then
-                                        pcall(function() hrp.CFrame = savedCF end)
-                                    end
+
+                            if sold then
+                                failStreak = 0
+                            else
+                                -- Out of range / rejected: controlled backoff (10s, 20s, 40s, max 60s) instead of spamming
+                                failStreak = math.min(4, failStreak + 1)
+                                backoffUntil = os.clock() + math.min(60, 5 * (2 ^ failStreak))
+                                if failStreak == 1 and Telemetry and type(Telemetry.pushEvent) == "function" then
+                                    pcall(Telemetry.pushEvent, "WARN", "[Auto Sell] " .. tostring(reason or "Item buyer rejected the sale (out of range)") .. " - retrying with backoff.", nil)
                                 end
                             end
+
+                            -- Return to the original spot unless the user wants to stay at the Sell Stand
+                            if savedCF and not mam.stayAtSellStand and STATE.alive() then
+                                task.wait(0.25)
+                                local char = LocalPlayer.Character
+                                local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                                if hrp and currentSession == nil then
+                                    pcall(function()
+                                        char:PivotTo(savedCF)
+                                        hrp.AssemblyLinearVelocity = Vector3.zero
+                                    end)
+                                end
+                            end
+                            sellTravelActive = false
                         end
                     end
                 end
                 local waitSec = math.max(5, math.min(120, tonumber(mam.sellIntervalSec) or 10))
                 task.wait(waitSec)
             end
+            sellTravelActive = false
         end)
     end
 
