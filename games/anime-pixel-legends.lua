@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.6 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.7 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -51,7 +51,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.6"
+    local HUB_VERSION = ctx.version or "v1.3.7"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -892,11 +892,30 @@ function M.init(ctx)
                             elseif not wbIsUp and apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "World Boss" then
                                 apl.activeBattleOwner = nil
                             end
-                        elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
-                            local okG, resG = safeInvoke("Guild", "boss")
-                            if okG and type(resG) == "table" and resG.ok == true then
-                                apl.activeBattleOwner = "EVENT"
-                                apl.activeModeLabel = "Guild Boss"
+                        elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" and not isCoolingDown("guild_boss") then
+                            local curModeNow = detectPlayMode(d)
+                            if curModeNow ~= "Guild Boss" then
+                                local gBoss = apl.lastGuildBossView
+                                local canFight = true
+                                if type(gBoss) == "table" then
+                                    canFight = (gBoss.dead ~= true) and ((tonumber(gBoss.tries) or 0) > 0)
+                                end
+                                if canFight then
+                                    setCooldown("guild_boss", 20)
+                                    local okG, resG = safeInvoke("Guild", "bossstart")
+                                    if okG and type(resG) == "table" and resG.ok == true then
+                                        apl.activeBattleOwner = "EVENT"
+                                        apl.activeModeLabel = "Guild Boss"
+                                        apl.lastGuildBossView = nil
+                                    elseif apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "Guild Boss" then
+                                        apl.activeBattleOwner = nil
+                                    end
+                                else
+                                    if apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "Guild Boss" then
+                                        apl.activeBattleOwner = nil
+                                    end
+                                    setCooldown("guild_boss", 60)
+                                end
                             end
                         elseif c.autoRaid then
                             local rDiff = tonumber(tostring(c.raidDifficulty or "1"):match("(%d+)")) or 1
@@ -1741,26 +1760,111 @@ function M.init(ctx)
                     if c.autoJoinGuild and (type(d.guild) ~= "string" or d.guild == "") and type(c.guildIdToJoin) == "string" and c.guildIdToJoin ~= "" then
                         safeInvoke("Guild", "join", c.guildIdToJoin)
                     end
-                    if c.autoGuildClaimsCheckIn and type(d.guild) == "string" and d.guild ~= "" and not isCoolingDown("guild_checkin") then
-                        local okC, resC = safeInvoke("Guild", "checkin")
-                        setCooldown("guild_checkin", (okC and type(resC) == "table" and resC.ok) and 600 or 180)
-                    end
-                    if c.dailyGuildDonation and type(d.guild) == "string" and d.guild ~= "" and not isCoolingDown("guild_donate") then
-                        local okD, resD = safeInvoke("Guild", "donate", tonumber(c.dailyDonationAmount) or 1000)
-                        setCooldown("guild_donate", (okD and type(resD) == "table" and resD.ok) and 600 or 180)
-                    end
-                    if c.autoGuildShop and type(d.guild) == "string" and d.guild ~= "" and type(c.guildShopItems) == "table" and #c.guildShopItems > 0 and not isCoolingDown("guild_shop") then
-                        local keepTok = math.max(0, math.floor(tonumber(c.keepGuildTokens) or 0))
-                        local curTok = tonumber(d.guildTokens) or 0
-                        if curTok > keepTok then
-                            setCooldown("guild_shop", 30)
-                            for _, itemId in ipairs(c.guildShopItems) do
-                                local idStr = tostring(itemId or "")
-                                if idStr ~= "" then
-                                    safeInvoke("TokenShop", "buy", "guild", idStr)
-                                    task.wait(0.35)
+                    local inGuild = type(d.guild) == "string" and d.guild ~= ""
+                    if inGuild and (c.autoGuildClaimsCheckIn or c.autoGuildBoss) and not isCoolingDown("guild_view") then
+                        setCooldown("guild_view", 45)
+                        local okV, resV = safeInvoke("Guild", "view")
+                        if okV and type(resV) == "table" and resV.ok == true then
+                            local g = type(resV.guild) == "table" and resV.guild or {}
+                            apl.lastGuildBossView = type(g.boss) == "table" and g.boss or nil
+                            if c.autoGuildClaimsCheckIn then
+                                if resV.checked == false then
+                                    safeInvoke("Guild", "checkin")
+                                    task.wait(0.25)
+                                end
+                                if type(g.boss) == "table" and (g.boss.claim == true or (tonumber(g.boss.pend) or 0) > 0) then
+                                    safeInvoke("Guild", "bossclaim")
+                                    task.wait(0.25)
+                                end
+                                if type(g.quests) == "table" and type(g.quests.list) == "table" then
+                                    for _, q in ipairs(g.quests.list) do
+                                        if type(q) == "table" and not q.got and (tonumber(q.have) or 0) >= (tonumber(q.goal) or 1) and q.id then
+                                            safeInvoke("Guild", "quest", q.id)
+                                            task.wait(0.25)
+                                        end
+                                    end
+                                end
+                                if type(g.milestones) == "table" then
+                                    for _, m in ipairs(g.milestones) do
+                                        if type(m) == "table" and not m.got and (tonumber(m.have) or 0) >= (tonumber(m.goal) or 1) and m.id then
+                                            safeInvoke("Guild", "milestone", m.id)
+                                            task.wait(0.25)
+                                        end
+                                    end
+                                end
+                                if type(g.chest) == "table" and g.chest.claim == true then
+                                    safeInvoke("Guild", "claim")
+                                    task.wait(0.25)
                                 end
                             end
+                        end
+                    end
+                    if c.dailyGuildDonation and inGuild and not isCoolingDown("guild_donate") then
+                        local amt = math.max(1000, math.floor(tonumber(c.dailyDonationAmount) or 1000))
+                        if (tonumber(d.gems) or 0) >= (effectiveGemReserve(0) + amt) then
+                            local okD, resD = safeInvoke("Guild", "donate", amt)
+                            setCooldown("guild_donate", (okD and type(resD) == "table" and resD.ok) and 600 or 180)
+                        else
+                            setCooldown("guild_donate", 60)
+                        end
+                    end
+                    if c.autoGuildShop and inGuild and type(c.guildShopItems) == "table" and #c.guildShopItems > 0 and not isCoolingDown("guild_shop") then
+                        local tokMod = getShared("TokenShop")
+                        local guildMod = getShared("Guild")
+                        local metaMod = getShared("Meta")
+                        local tavMod = getShared("Tavern")
+                        local keepTok = math.max(0, math.floor(tonumber(c.keepGuildTokens) or 0))
+                        local curTok = (tokMod and type(tokMod.Coins) == "function" and select(2, pcall(tokMod.Coins, d, "guild"))) or tonumber(d.guildTokens) or 0
+                        local shopAliasMap = {
+                            ["xp scroll"] = "scroll",
+                            ["5 large xp scrolls"] = "scroll",
+                            ["scroll"] = "scroll",
+                            ["crest token"] = "crest",
+                            ["25 crest tokens"] = "crest",
+                            ["crest"] = "crest",
+                            ["ore pack"] = "ore",
+                            ["500 ore"] = "ore",
+                            ["ore"] = "ore",
+                            ["pet egg"] = "egg",
+                            ["egg"] = "egg",
+                            ["elemental key"] = "ekey",
+                            ["ekey"] = "ekey",
+                            ["guild loot bag"] = "bag",
+                            ["bag"] = "bag",
+                            ["mythic token"] = "mtoken",
+                            ["mtoken"] = "mtoken",
+                        }
+                        if curTok > keepTok then
+                            setCooldown("guild_shop", 30)
+                            local nowUnix = (tavMod and type(tavMod.Now) == "function" and select(2, pcall(tavMod.Now))) or getServerNow(d)
+                            local weekId = (guildMod and metaMod and type(guildMod.Week) == "function" and type(metaMod.Day) == "function" and select(2, pcall(guildMod.Week, metaMod.Day(nowUnix)))) or nil
+                            local shopItems = (tokMod and type(tokMod.Shops) == "table" and type(tokMod.Shops.guild) == "table" and tokMod.Shops.guild.items) or {}
+                            local priceById = {}
+                            for _, it in ipairs(shopItems) do
+                                if type(it) == "table" and it.id then
+                                    priceById[it.id] = tonumber(it.price) or 0
+                                end
+                            end
+                            for _, rawName in ipairs(c.guildShopItems) do
+                                local mappedId = shopAliasMap[string.lower(tostring(rawName or ""))] or tostring(rawName or "")
+                                local itemPrice = priceById[mappedId]
+                                if mappedId ~= "" and itemPrice and curTok >= (keepTok + itemPrice) then
+                                    local stockLeft = 1
+                                    if tokMod and type(tokMod.Left) == "function" and weekId then
+                                        local okL, leftCnt = pcall(tokMod.Left, d, "guild", mappedId, weekId, d.day)
+                                        stockLeft = (okL and tonumber(leftCnt)) or 0
+                                    end
+                                    if stockLeft > 0 then
+                                        local okBuy, resBuy = safeInvoke("TokenShop", "buy", "guild", mappedId)
+                                        if okBuy and type(resBuy) == "table" and resBuy.ok == true then
+                                            curTok = curTok - itemPrice
+                                        end
+                                        task.wait(0.35)
+                                    end
+                                end
+                            end
+                        else
+                            setCooldown("guild_shop", 30)
                         end
                     end
                     if c.autoOpenGuildAndWbBags then
@@ -1825,16 +1929,21 @@ function M.init(ctx)
                             end
                         end
                     end
+                    local ramenMod = getShared("Ramen")
                     if c.autoCookSelectedMeals and type(c.mealsToCook) == "string" and c.mealsToCook ~= "" then
-                        local haveFood = type(d.foods) == "table" and (tonumber(d.foods[c.mealsToCook]) or 0) or 0
+                        local haveFood = (ramenMod and type(ramenMod.Food) == "function" and select(2, pcall(ramenMod.Food, d, c.mealsToCook)))
+                            or (type(d.foods) == "table" and (tonumber(d.foods[c.mealsToCook]) or 0)) or 0
                         local targetBag = math.max(0, math.floor(tonumber(c.keepCookedMealsInBag) or 2))
-                        if haveFood < targetBag then
+                        local maxCookable = (ramenMod and type(ramenMod.MaxCook) == "function" and select(2, pcall(ramenMod.MaxCook, d, c.mealsToCook))) or 0
+                        if haveFood < targetBag and maxCookable >= 1 then
                             safeInvoke("Ramen", "cook", c.mealsToCook, 1)
                         end
                     end
                     if c.autoEatWhenMealExpires and type(c.mealToEat) == "string" and c.mealToEat ~= "" then
-                        local mealActive = type(d.meal) == "table" and next(d.meal) ~= nil
-                        if not mealActive then
+                        local curActiveMeal = ramenMod and type(ramenMod.Meal) == "function" and select(2, pcall(ramenMod.Meal, d)) or nil
+                        local haveFood = (ramenMod and type(ramenMod.Food) == "function" and select(2, pcall(ramenMod.Food, d, c.mealToEat)))
+                            or (type(d.foods) == "table" and (tonumber(d.foods[c.mealToEat]) or 0)) or 0
+                        if not curActiveMeal and haveFood >= 1 then
                             safeInvoke("Ramen", "eat", c.mealToEat, 1)
                         end
                     end
