@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.0 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.1 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -13,6 +13,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
@@ -52,7 +53,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.0"
+    local HUB_VERSION = ctx.version or "v1.3.1"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -1635,38 +1636,44 @@ function M.init(ctx)
         return false
     end
 
-    -- Event-driven TradeEv listener (zero metamethod hooks, cleaned up via STATE.connect)
-    local tradeEvRemote = getRemote("TradeEv", "Event")
-    if tradeEvRemote and tradeEvRemote:IsA("RemoteEvent") then
-        STATE.connect(tradeEvRemote.OnClientEvent, function(evType, payload)
-            if not STATE.alive() then return end
-            local c = apl.cfg or {}
-            if evType == "request" and type(payload) == "table" and payload.fromId then
-                local fromName = tostring(payload.from or "")
-                local acceptMode = string.lower(tostring(c.tradeAcceptFrom or "Whitelist"))
-                local allowed = (acceptMode == "anyone" or acceptMode == "all") or isWhitelistedTrader(c, fromName)
-                if c.tradeAutoAccept and allowed then
-                    STATE.spawn(function()
-                        task.wait(0.35)
-                        safeInvoke("Trade", "yes", payload.fromId)
-                    end)
-                elseif c.tradeAutoDeclineOutsideWhitelist and not allowed then
-                    STATE.spawn(function()
-                        task.wait(0.35)
-                        safeInvoke("Trade", "no", payload.fromId)
-                    end)
-                end
-            elseif (evType == "open" or evType == "update") and type(payload) == "table" then
-                local maxTrades = math.max(0, math.floor(tonumber(c.tradeTradesBeforeReset) or 0))
-                local underCap = (maxTrades == 0) or (apl.sessionTrades < maxTrades)
-                if c.tradeAutoReady and underCap and payload.youReady == false then
-                    STATE.spawn(function()
-                        task.wait(0.45)
-                        safeInvoke("Trade", "ready", true)
-                    end)
-                end
-            elseif evType == "done" then
-                apl.sessionTrades = apl.sessionTrades + 1
+    -- TradeEv binding is deferred inside STATE.spawn AFTER HUD.create so requiring
+    -- game ModuleScripts never downgrades the main M.init() executor thread identity.
+    local function bindTradeEvents()
+        STATE.spawn(function()
+            local remFolder = ReplicatedStorage:FindFirstChild("Remotes")
+            local tradeEvRemote = (remFolder and remFolder:FindFirstChild("TradeEv")) or getRemote("TradeEv", "Event")
+            if tradeEvRemote and tradeEvRemote:IsA("RemoteEvent") then
+                STATE.connect(tradeEvRemote.OnClientEvent, function(evType, payload)
+                    if not STATE.alive() then return end
+                    local c = apl.cfg or {}
+                    if evType == "request" and type(payload) == "table" and payload.fromId then
+                        local fromName = tostring(payload.from or "")
+                        local acceptMode = string.lower(tostring(c.tradeAcceptFrom or "Whitelist"))
+                        local allowed = (acceptMode == "anyone" or acceptMode == "all") or isWhitelistedTrader(c, fromName)
+                        if c.tradeAutoAccept and allowed then
+                            STATE.spawn(function()
+                                task.wait(0.35)
+                                safeInvoke("Trade", "yes", payload.fromId)
+                            end)
+                        elseif c.tradeAutoDeclineOutsideWhitelist and not allowed then
+                            STATE.spawn(function()
+                                task.wait(0.35)
+                                safeInvoke("Trade", "no", payload.fromId)
+                            end)
+                        end
+                    elseif (evType == "open" or evType == "update") and type(payload) == "table" then
+                        local maxTrades = math.max(0, math.floor(tonumber(c.tradeTradesBeforeReset) or 0))
+                        local underCap = (maxTrades == 0) or (apl.sessionTrades < maxTrades)
+                        if c.tradeAutoReady and underCap and payload.youReady == false then
+                            STATE.spawn(function()
+                                task.wait(0.45)
+                                safeInvoke("Trade", "ready", true)
+                            end)
+                        end
+                    elseif evType == "done" then
+                        apl.sessionTrades = apl.sessionTrades + 1
+                    end
+                end)
             end
         end)
     end
@@ -1814,10 +1821,10 @@ function M.init(ctx)
             if wantTrade then table.insert(activeList, "Trade") end
             if #activeList > 0 then
                 apl.activeModeLabel = table.concat(activeList, ", ")
-                hudView.setWebStatus("Web Control: Active (" .. apl.activeModeLabel .. ")", true)
+                apl.pendingWebStatus = { text = "Web Control: Active (" .. apl.activeModeLabel .. ")", active = true }
             else
                 apl.activeModeLabel = "Standby"
-                hudView.setWebStatus("Web Control: Connected (Standby)", false)
+                apl.pendingWebStatus = { text = "Web Control: Connected (Standby)", active = false }
             end
         end
     end
@@ -1827,13 +1834,50 @@ function M.init(ctx)
     end
     if Telemetry and type(Telemetry.onVersionSync) == "function" then
         Telemetry.onVersionSync(function(ver)
-            if hudView and type(hudView.setVersion) == "function" then
-                hudView.setVersion(ver)
+            -- Informational only (zero forced reconnect; old sessions stay active until user reconnects)
+            if hudView and type(hudView.setVersion) == "function" and type(ver) == "string" and ver ~= "" then
+                apl.pendingHudVersion = ver
             end
         end)
     end
 
-    -- HUD Live Stats Loop (3s)
+    -- Bind game TradeEv listener AFTER HUD.create in an isolated coroutine (never downgrades M.init() identity)
+    bindTradeEvents()
+
+    -- Pure-Executor HUD Bridge:
+    -- 1) Worker coroutine reads game ModuleScript data into a plain Lua table (may lower worker thread identity to 2).
+    -- 2) Pure-executor RenderStepped flushes queued HUD updates at executor identity 8 (zero 'lacking capability Plugin').
+    apl.hudSnapshot = nil
+    apl.hudSnapshotDirty = false
+    apl.pendingHudVersion = nil
+    apl.pendingWebStatus = nil
+
+    STATE.connect(RunService.RenderStepped, function()
+        if not STATE.alive() or not hudView then return end
+        if apl.pendingHudVersion then
+            local v = apl.pendingHudVersion
+            apl.pendingHudVersion = nil
+            if type(hudView.setVersion) == "function" then
+                pcall(hudView.setVersion, v)
+            end
+        end
+        if apl.pendingWebStatus then
+            local ws = apl.pendingWebStatus
+            apl.pendingWebStatus = nil
+            if type(hudView.setWebStatus) == "function" then
+                pcall(hudView.setWebStatus, ws.text, ws.active)
+            end
+        end
+        if apl.hudSnapshotDirty and type(apl.hudSnapshot) == "table" then
+            apl.hudSnapshotDirty = false
+            local snap = apl.hudSnapshot
+            if type(hudView.setStatTiles) == "function" then
+                pcall(hudView.setStatTiles, snap.tiles, snap.badge, snap.sub)
+            end
+        end
+    end)
+
+    -- HUD Live Stats Collector Loop (3s, isolated worker thread)
     STATE.spawn(function()
         while STATE.alive() do
             pcall(function()
@@ -1846,16 +1890,19 @@ function M.init(ctx)
                 local fighters = (d and countTable(d.owned)) or 0
                 local playMode, playDetail = detectPlayMode(d)
                 local playModeLabel = playDetail and (playMode .. " — " .. playDetail) or playMode
-                if hudView and type(hudView.setStatTiles) == "function" then
-                    hudView.setStatTiles({
+                apl.hudSnapshot = {
+                    tiles = {
                         { label = "Gems", value = formatNumber(gems), accent = "pink" },
                         { label = "Team Power", value = formatNumber(power), accent = "success" },
                         { label = "Wave", value = "Wave " .. tostring(wave), accent = "cyan" },
                         { label = "Fighters", value = tostring(fighters), accent = "blue" },
                         { label = "Crest Tokens", value = formatNumber(crestTokens), accent = "cyan" },
                         { label = "Ore", value = formatNumber(ore), accent = "warn" },
-                    }, "OWNER TEST", "Play Mode: " .. playModeLabel)
-                end
+                    },
+                    badge = "OWNER TEST",
+                    sub = "Play Mode: " .. playModeLabel,
+                }
+                apl.hudSnapshotDirty = true
             end)
             task.wait(3.0)
         end
