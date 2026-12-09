@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.3"
+    local HUB_VERSION = ctx.version or "v2.8.4"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -3303,16 +3303,28 @@ function M.init(ctx)
         equipBestRunToken = equipBestRunToken + 1
         local token = equipBestRunToken
         STATE.spawn(function()
-            local lastInvSig = nil
+            local lastBlockedSig = nil
+            local blockedUntil = 0
             while STATE.alive() and mam.autoEquipBestMiners and equipBestRunToken == token do
                 local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
                 if not busyTrading and not sellTravelActive then
                     local mg = getMineData()
                     if mg and mg.TutorialDone == true then
                         local hasBetter, invSig = hasBetterMinerAvailable(mg)
-                        if hasBetter or (invSig ~= "" and invSig ~= lastInvSig) then
-                            lastInvSig = invSig
+                        local now = os.clock()
+                        if hasBetter and (invSig ~= lastBlockedSig or now >= blockedUntil) then
                             runEquipBestMiners()
+                            task.wait(0.45)
+                            local d2After = getFullPlayerData(true)
+                            local mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
+                            local stillBetter = mgAfter and select(1, hasBetterMinerAvailable(mgAfter))
+                            if stillBetter then
+                                lastBlockedSig = invSig
+                                blockedUntil = os.clock() + 45
+                            else
+                                lastBlockedSig = nil
+                                blockedUntil = 0
+                            end
                         end
                     end
                 end
@@ -3500,14 +3512,37 @@ function M.init(ctx)
         mam.autoEquipBestPickaxes = false
     end
 
+    local function resolveHolderPickaxeName(cfg, hv)
+        if type(hv) ~= "table" then
+            return "Wooden Pickaxe"
+        end
+        if type(hv.Pickaxe) == "string" and hv.Pickaxe ~= "" then
+            return hv.Pickaxe
+        end
+        if cfg and type(cfg.GetHolderPickaxe) == "function" then
+            local okP, res = pcall(cfg.GetHolderPickaxe, hv)
+            if okP then
+                if type(res) == "table" and type(res.Name) == "string" and res.Name ~= "" then
+                    return res.Name
+                elseif type(res) == "string" and res ~= "" then
+                    return res
+                end
+            end
+        end
+        return "Wooden Pickaxe"
+    end
+
     local function startAutoEquipBestPickaxesLoop()
         equipPickaxeRunToken = equipPickaxeRunToken + 1
         local token = equipPickaxeRunToken
         STATE.spawn(function()
+            local pickEquipCooldownUntil = {}
             while STATE.alive() and mam.autoEquipBestPickaxes and equipPickaxeRunToken == token do
                 local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
                 local mg = (not busyTrading) and getMineData() or nil
                 local cfg = getModule("MineConfig")
+                local now = os.clock()
+                local equippedAny = false
                 if mg and mg.TutorialDone == true and cfg and type(cfg.Pickaxes) == "table" and type(mg.Holders) == "table" and type(mg.Pickaxes) == "table" then
                     local multByName = {}
                     for _, p in ipairs(cfg.Pickaxes) do
@@ -3531,11 +3566,12 @@ function M.init(ctx)
                     local holders = {}
                     for hk, hv in pairs(mg.Holders) do
                         if type(hk) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
-                            local curPick = (type(cfg.GetHolderPickaxe) == "function" and select(2, pcall(cfg.GetHolderPickaxe, hv))) or hv.Pickaxe or "Wooden Pickaxe"
+                            local curPick = resolveHolderPickaxeName(cfg, hv)
                             table.insert(holders, {
                                 key = hk,
-                                power = getUnitPowerScore(hv.CharName),
-                                curPick = tostring(curPick),
+                                power = getUnitPowerScore(hv.CharName, hv.Level),
+                                curPick = curPick,
+                                curMult = multByName[curPick] or 1,
                             })
                         end
                     end
@@ -3545,8 +3581,8 @@ function M.init(ctx)
                     end)
 
                     if #ownedPicks > 0 and #holders > 0 then
-                        -- Count how many copies of each pickaxe are currently held by holders
-                        -- so we NEVER trigger "Every X Pickaxe you own is already in someone's hands"
+                        -- Count actual worn pickaxe names accurately (GetHolderPickaxe returns a table, not a string)
+                        -- so we NEVER fire MineEquipPickaxe when all owned copies are already in holders' hands.
                         local ownedByName = {}
                         for _, op in ipairs(ownedPicks) do
                             ownedByName[op.name] = op.count
@@ -3573,20 +3609,34 @@ function M.init(ctx)
                                     break
                                 end
                             end
-                            if desiredPick and h.curPick ~= desiredPick then
+                            local desiredMult = desiredPick and (multByName[desiredPick] or 1) or 0
+                            if desiredPick and h.curPick ~= desiredPick and desiredMult > h.curMult and (pickEquipCooldownUntil[desiredPick] or 0) <= os.clock() then
                                 local freeCopies = (ownedByName[desiredPick] or 0) - (wornByName[desiredPick] or 0)
                                 if freeCopies > 0 then
-                                    wornByName[h.curPick] = math.max(0, (wornByName[h.curPick] or 1) - 1)
-                                    wornByName[desiredPick] = (wornByName[desiredPick] or 0) + 1
-                                    h.curPick = desiredPick
+                                    local prevPick = h.curPick
                                     sendGameEvent("MineEquipPickaxe", h.key, desiredPick)
-                                    task.wait(0.25)
+                                    equippedAny = true
+                                    task.wait(0.35)
+                                    local d2After = getFullPlayerData(true)
+                                    local mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
+                                    local hvAfter = mgAfter and type(mgAfter.Holders) == "table" and mgAfter.Holders[h.key] or nil
+                                    local newPick = hvAfter and resolveHolderPickaxeName(cfg, hvAfter) or prevPick
+                                    if newPick == desiredPick then
+                                        wornByName[prevPick] = math.max(0, (wornByName[prevPick] or 1) - 1)
+                                        wornByName[desiredPick] = (wornByName[desiredPick] or 0) + 1
+                                        h.curPick = desiredPick
+                                        h.curMult = desiredMult
+                                    else
+                                        -- Server rejected equip (already in hands or locked): cool down 30s & stop pass (zero toast spam)
+                                        pickEquipCooldownUntil[desiredPick] = os.clock() + 30
+                                        break
+                                    end
                                 end
                             end
                         end
                     end
                 end
-                task.wait(4.0)
+                task.wait(equippedAny and 4.0 or 8.0)
             end
         end)
     end
