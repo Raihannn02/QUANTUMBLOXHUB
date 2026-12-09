@@ -140,81 +140,6 @@ function M.init(ctx)
         return nil
     end
 
-    local function detectPlayMode(d)
-        local storyUI = getStoryUI()
-        if storyUI and type(storyUI.InStory) == "function" then
-            local ok, inS = pcall(storyUI.InStory)
-            if ok and inS == true then
-                local stageNum = apl.lastStoryStage
-                local diffName = apl.lastStoryDiffName
-                if stageNum then
-                    local suffix = (diffName and diffName ~= "" and diffName ~= "Normal")
-                        and (" (" .. tostring(diffName) .. ")") or ""
-                    return "Story", "Stage " .. tostring(stageNum) .. suffix
-                end
-                return "Story", "Active Stage"
-            end
-        end
-
-        local rushUI = getClientMod("BossRushUI")
-        if rushUI and type(rushUI.InRush) == "function" then
-            local ok, inR = pcall(rushUI.InRush)
-            if ok and inR == true then
-                return "Boss Rush", tostring(apl.cfg.bossRushTarget or "Active")
-            end
-        end
-
-        local raidUI = getClientMod("RaidUI")
-        if raidUI and type(raidUI.InRaid) == "function" then
-            local ok, inRaid = pcall(raidUI.InRaid)
-            if ok and inRaid == true then
-                return "Raids", tostring(apl.cfg.raidBoss or "Active")
-            end
-        end
-
-        local elemUI = getClientMod("ElemRushUI")
-        if elemUI and type(elemUI.InFight) == "function" then
-            local ok, inElem = pcall(elemUI.InFight)
-            if ok and inElem == true then
-                return "Elemental Rush", tostring(apl.cfg.elementalBoss or "Active")
-            end
-        end
-
-        local dungUI = getClientMod("DungeonUI")
-        if dungUI and type(dungUI.InFight) == "function" then
-            local ok, inDung = pcall(dungUI.InFight)
-            if ok and inDung == true then
-                return "Dungeon", "Active"
-            end
-        end
-
-        local arenaUI = getClientMod("ArenaUI")
-        if arenaUI and type(arenaUI.InArena) == "function" then
-            local ok, inArena = pcall(arenaUI.InArena)
-            if ok and inArena == true then
-                return "Arena", "Active"
-            end
-        end
-
-        if apl.activeBattleOwner == "EVENT" and type(apl.activeModeLabel) == "string" then
-            local low = string.lower(apl.activeModeLabel)
-            if low:find("world boss") then
-                return "World Boss", "Active"
-            elseif low:find("guild boss") then
-                return "Guild Boss", "Active"
-            elseif low:find("dummy") then
-                return "DPS Dummy", "Testing"
-            end
-        end
-
-        local wave = d and tonumber(d.wave) or 0
-        if wave > 0 then
-            return "Infinite", "Wave " .. tostring(math.floor(wave))
-        end
-
-        return "Idle / Lobby", "Standby"
-    end
-
     local function getShared(name)
         if cachedShared[name] ~= nil then
             return cachedShared[name] or nil
@@ -278,6 +203,116 @@ function M.init(ctx)
             end
         end
         return nil
+    end
+
+    local function detectHudBannerMode()
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local rb = pg and pg:FindFirstChild("RollBrawl")
+        if not rb then
+            return nil, nil
+        end
+        local scanned = 0
+        for _, inst in ipairs(rb:GetDescendants()) do
+            scanned = scanned + 1
+            if scanned > 250 then
+                break
+            end
+            if inst:IsA("TextLabel") and inst.Visible then
+                local txt = tostring(inst.Text or "")
+                if txt ~= "" and #txt <= 48 then
+                    local up = string.upper(txt)
+                    -- Only trust top-center battle banner (avoid lobby countdown buttons like "WORLD BOSS IN 14:10")
+                    if up:find("WORLD BOSS") and not up:find(" IN ") and not up:find("NEXT") and not up:find("SOON") then
+                        return "World Boss", "Active Fight"
+                    elseif up:find("GUILD BOSS") and not up:find(" IN ") then
+                        return "Guild Boss", "Active Fight"
+                    elseif up:find("DPS DUMMY") and not up:find("MINUTE") then
+                        return "DPS Dummy", "Testing"
+                    end
+                end
+            end
+        end
+        return nil, nil
+    end
+
+    local function detectPlayMode(d)
+        local storyUI = getStoryUI()
+        if storyUI and type(storyUI.InStory) == "function" then
+            local ok, inS = pcall(storyUI.InStory)
+            if ok and inS == true then
+                local stageNum = apl.lastStoryStage
+                local diffName = apl.lastStoryDiffName
+                if stageNum then
+                    local suffix = (diffName and diffName ~= "" and diffName ~= "Normal")
+                        and (" (" .. tostring(diffName) .. ")") or ""
+                    return "Story", "Stage " .. tostring(stageNum) .. suffix
+                end
+                return "Story", "Active Stage"
+            end
+        end
+
+        local rushUI = getClientMod("BossRushUI")
+        if rushUI and type(rushUI.InRush) == "function" then
+            local ok, inR = pcall(rushUI.InRush)
+            if ok and inR == true then
+                return "Boss Rush", tostring(apl.cfg.bossRushTarget or "Active")
+            end
+        end
+
+        local raidUI = getClientMod("RaidUI")
+        if raidUI and type(raidUI.InRaid) == "function" then
+            local ok, inRaid = pcall(raidUI.InRaid)
+            if ok and inRaid == true then
+                return "Raids", tostring(apl.cfg.raidBoss or "Active")
+            end
+        end
+
+        local elemUI = getClientMod("ElemRushUI")
+        if elemUI and type(elemUI.InFight) == "function" then
+            local ok, inElem = pcall(elemUI.InFight)
+            if ok and inElem == true then
+                return "Elemental Rush", tostring(apl.cfg.elementalBoss or "Active")
+            end
+        end
+
+        local dungUI = getClientMod("DungeonUI")
+        if dungUI and type(dungUI.InFight) == "function" then
+            local ok, inDung = pcall(dungUI.InFight)
+            if ok and inDung == true then
+                return "Dungeon", "Active"
+            end
+        end
+
+        local arenaUI = getClientMod("ArenaUI")
+        if arenaUI and type(arenaUI.InArena) == "function" then
+            local ok, inArena = pcall(arenaUI.InArena)
+            if ok and inArena == true then
+                return "Arena", "Active"
+            end
+        end
+
+        if apl.activeBattleOwner == "EVENT" and type(apl.activeModeLabel) == "string" then
+            local low = string.lower(apl.activeModeLabel)
+            if low:find("world boss") then
+                return "World Boss", "Active Fight"
+            elseif low:find("guild boss") then
+                return "Guild Boss", "Active Fight"
+            elseif low:find("dummy") then
+                return "DPS Dummy", "Testing"
+            end
+        end
+
+        local okHudMode, hudMode, hudDetail = pcall(detectHudBannerMode)
+        if okHudMode and hudMode then
+            return hudMode, hudDetail
+        end
+
+        local wave = d and tonumber(d.wave) or 0
+        if wave > 0 then
+            return "Infinite", "Wave " .. tostring(math.floor(wave))
+        end
+
+        return "Idle / Lobby", "Standby"
     end
 
     local function getNet()
