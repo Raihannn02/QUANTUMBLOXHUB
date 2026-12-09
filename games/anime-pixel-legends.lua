@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.2 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.3 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.2"
+    local HUB_VERSION = ctx.version or "v1.2.3"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -434,9 +434,11 @@ function M.init(ctx)
                         safeInvoke("Story", "leave")
                     end
                     -- Auto Story (official Story:InvokeServer("start", stageNum, diffId) + StoryUI.SetAuto)
-                    -- Respects Story Power Gate, Fallback to Infinite Waves, World 2 stages, and Mode Priority.
+                    -- Respects Story Power Gate, Fallback to Infinite Waves, World 2 stages, active Boss/Event fights, and Mode Priority.
                     local resting = c.restAfterRepeatedLosses and os.clock() < apl.restUntil
-                    local eventPriorityBusy = (c.modePriority == "Event First") and (apl.activeBattleOwner == "EVENT")
+                    local curLiveMode = detectPlayMode(d)
+                    local inActiveBossEvent = (curLiveMode == "World Boss" or curLiveMode == "Boss Rush" or curLiveMode == "Raids" or curLiveMode == "Elemental Rush" or curLiveMode == "Guild Boss")
+                    local eventPriorityBusy = inActiveBossEvent or ((c.modePriority == "Event First") and (apl.activeBattleOwner == "EVENT"))
                     if c.autoStory and not resting and not eventPriorityBusy and not isCoolingDown("auto_story") then
                         local storyMod = getShared("Story")
                         local storyUI = getStoryUI()
@@ -618,7 +620,8 @@ function M.init(ctx)
                         local limit = math.max(0, math.floor(tonumber(c.sessionSummonLimit) or 0))
                         local amt, bannerId, modeArg, featuredArg, tierId = resolveSummonArgs(c, false)
                         local underLimit = (limit == 0) or (apl.sessionSummons < limit)
-                        if underLimit and gems > reserve + 50 then
+                        local minGemCost = (amt >= 10) and 500 or 50
+                        if underLimit and gems >= (reserve + minGemCost) then
                             local defs = getShared("Defs")
                             local waitGap = (defs and type(defs.SummonWait) == "function" and select(2, pcall(defs.SummonWait, amt))) or 3
                             setCooldown("gem_summon", math.max(2.5, tonumber(waitGap) or 3))
@@ -659,12 +662,13 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Craft Selected Gear (check map fragments reserve first)
+                    -- Auto Craft Selected Gear (check map fragments reserve, copy limit & bag capacity first)
                     if c.autoCraftSelectedGear and type(c.gearTypesToCraft) == "table" and #c.gearTypesToCraft > 0 and not isCoolingDown("craft_gear") then
                         local frags = sumTableValues(d.frags)
                         local keepFrags = math.max(0, math.floor(tonumber(c.keepMapFragmentsInReserve) or 0))
-                        if frags > keepFrags then
-                            setCooldown("craft_gear", 10)
+                        local bagCount = countTable(d.gear)
+                        if frags > keepFrags and bagCount < 95 then
+                            setCooldown("craft_gear", 12)
                             safeInvoke("Gear", "craft", c.gearTypesToCraft[1])
                         end
                     end
@@ -698,11 +702,18 @@ function M.init(ctx)
                                 apl.activeModeLabel = "Boss Rush (" .. tostring(c.bossRushTarget or "bijuu") .. ")"
                             end
                         elseif c.autoWorldBoss and type(d.wb) == "table" then
-                            local okW, resW = safeInvoke("WorldBoss", "fight")
-                            if okW and type(resW) == "table" and resW.ok == true then
-                                apl.activeBattleOwner = "EVENT"
-                                apl.activeModeLabel = "World Boss"
-                            elseif apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "World Boss" then
+                            local wbMod = getShared("WorldBoss")
+                            local wbIsUp = (not wbMod) or (type(wbMod.Up) ~= "function") or (select(2, pcall(wbMod.Up, nowSec)) == true)
+                            local curModeNow = detectPlayMode(d)
+                            if wbIsUp and curModeNow ~= "World Boss" then
+                                local okW, resW = safeInvoke("WorldBoss", "fight")
+                                if okW and type(resW) == "table" and resW.ok == true then
+                                    apl.activeBattleOwner = "EVENT"
+                                    apl.activeModeLabel = "World Boss"
+                                elseif apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "World Boss" then
+                                    apl.activeBattleOwner = nil
+                                end
+                            elseif not wbIsUp and apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "World Boss" then
                                 apl.activeBattleOwner = nil
                             end
                         elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
@@ -1025,7 +1036,6 @@ function M.init(ctx)
 
                     -- 4G. Auto Sell / Salvage Unwanted Gear (official Gear:InvokeServer("salvagemany", idList))
                     if (c.autoSellGear or c.autoSalvageExtraGear) and equipMod and type(d.gear) == "table" and not isCoolingDown("sell_gear") then
-                        setCooldown("sell_gear", 18)
                         local equipMap = type(d.equip) == "table" and d.equip or {}
                         local wornSet = {}
                         for _, slots in pairs(equipMap) do
@@ -1040,55 +1050,70 @@ function M.init(ctx)
                             [4] = "Legendary", [5] = "Mythic", [6] = "Secret",
                             [7] = "Divine", [8] = "Limited",
                         }
+                        local totalBagGear = 0
                         local byType = {}
                         for gid, g in pairs(d.gear) do
                             if type(g) == "table" then
+                                totalBagGear = totalBagGear + 1
                                 local tKey = tostring(g.t or "unknown")
                                 byType[tKey] = byType[tKey] or {}
                                 local okP, pw = pcall(equipMod.Power, g)
                                 table.insert(byType[tKey], { id = gid, g = g, power = (okP and tonumber(pw)) or 0 })
                             end
                         end
+                        -- Keep ONLY 1 best copy per gear type when keepBestCopyPerGearType is ON (never multiply by Crafting's ownedCopiesToKeepPerGearType)
                         local protectedIds = {}
-                        local keepCopies = math.max(0, math.floor(tonumber(c.ownedCopiesToKeepPerGearType) or 2))
-                        for _, list in pairs(byType) do
-                            table.sort(list, function(a, b) return a.power > b.power end)
-                            local protectCount = c.keepBestCopyPerGearType and math.max(1, keepCopies) or keepCopies
-                            for i = 1, math.min(protectCount, #list) do
-                                protectedIds[list[i].id] = true
+                        if c.keepBestCopyPerGearType then
+                            for _, list in pairs(byType) do
+                                table.sort(list, function(a, b) return a.power > b.power end)
+                                if list[1] then
+                                    protectedIds[list[1].id] = true
+                                end
                             end
                         end
+                        -- Overflow safety valve: if bag >= 85/100, allow clearing unworn/unlocked/un-upgraded Common (r==1) pieces even if only 1 copy exists
+                        local bagCrowded = totalBagGear >= 85
                         local sellList = {}
                         for gid, g in pairs(d.gear) do
-                            if type(g) == "table" and not wornSet[gid] and not g.lk and not protectedIds[gid] then
+                            if type(g) == "table" and not wornSet[gid] and not g.lk then
+                                local rNum = tonumber(g.r) or 1
+                                local isProtected = protectedIds[gid] and not (bagCrowded and rNum == 1)
                                 local isUpgraded = (tonumber(g.l) or 0) > 0
-                                if not (c.keepUpgradedGear and isUpgraded) then
-                                    local rName = rarityNames[tonumber(g.r) or 1] or "Common"
+                                if not isProtected and not (c.keepUpgradedGear and isUpgraded) then
+                                    local rName = rarityNames[rNum] or "Common"
                                     local okGr, gr = pcall(equipMod.Grade, g)
                                     local grId = (okGr and type(gr) == "table" and gr.id) or "D"
-                                    local matchRarity = (c.autoSellGear and listContainsIgnoreCase(c.gearRaritiesToSell, rName))
-                                        or (c.autoSalvageExtraGear and listContainsIgnoreCase(c.gearSalvageRarities, rName))
-                                    local matchGrade = c.autoSellGear and type(c.gearGradesToSell) == "table" and #c.gearGradesToSell > 0
-                                        and listContainsIgnoreCase(c.gearGradesToSell, grId)
+                                    local hasRarityFilter = c.autoSellGear and type(c.gearRaritiesToSell) == "table" and #c.gearRaritiesToSell > 0
+                                    local hasGradeFilter = c.autoSellGear and type(c.gearGradesToSell) == "table" and #c.gearGradesToSell > 0
+                                    local matchSellRarity = hasRarityFilter and listContainsIgnoreCase(c.gearRaritiesToSell, rName)
+                                    local matchSellGrade = hasGradeFilter and listContainsIgnoreCase(c.gearGradesToSell, grId)
+                                    local matchSalvageRarity = c.autoSalvageExtraGear and listContainsIgnoreCase(c.gearSalvageRarities, rName)
+
                                     local shouldSell = false
-                                    if c.autoSellGear and type(c.gearRaritiesToSell) == "table" and #c.gearRaritiesToSell > 0 then
-                                        if type(c.gearGradesToSell) == "table" and #c.gearGradesToSell > 0 then
-                                            shouldSell = matchRarity and matchGrade
-                                        else
-                                            shouldSell = matchRarity
-                                        end
-                                    elseif matchRarity then
+                                    if matchSalvageRarity then
                                         shouldSell = true
+                                    elseif c.autoSellGear then
+                                        if hasRarityFilter and hasGradeFilter then
+                                            -- If bag is crowded and item is Common (r==1) in selected rarities, clear regardless of grade; otherwise match rarity & grade
+                                            shouldSell = (matchSellRarity and matchSellGrade) or (bagCrowded and rNum == 1 and matchSellRarity)
+                                        elseif hasRarityFilter then
+                                            shouldSell = matchSellRarity
+                                        elseif hasGradeFilter then
+                                            shouldSell = matchSellGrade
+                                        end
                                     end
                                     if shouldSell then
                                         table.insert(sellList, gid)
-                                        if #sellList >= 25 then break end
+                                        if #sellList >= 40 then break end
                                     end
                                 end
                             end
                         end
                         if #sellList > 0 then
+                            setCooldown("sell_gear", 10)
                             safeInvoke("Gear", "salvagemany", sellList)
+                        else
+                            setCooldown("sell_gear", 20)
                         end
                     end
 
