@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.4 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.5 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.4"
+    local HUB_VERSION = ctx.version or "v1.2.5"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -205,49 +205,82 @@ function M.init(ctx)
         return nil
     end
 
-    local function detectHudBannerMode()
+    local function titleCase(str)
+        if type(str) ~= "string" or str == "" then return "" end
+        return (str:lower():gsub("(%a)([%w_']*)", function(a, b)
+            return a:upper() .. b
+        end))
+    end
+
+    -- O(1) live reader for the game's top-center battle banner (PlayerGui.RollBrawl.HUD.panel)
+    -- Captures the exact live stage code (e.g. "STAGE 8-5"), wave ("WAVE 1/3"), map ("DEATH CITY"), or boss/event title
+    -- even when the user switches stages or modes manually.
+    local function readTopBattleBanner()
         local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
         local rb = pg and pg:FindFirstChild("RollBrawl")
-        if not rb then
-            return nil, nil
+        local hud = rb and rb:FindFirstChild("HUD")
+        local panel = hud and hud:FindFirstChild("panel")
+        if not panel or not panel.Visible then
+            return nil
         end
-        local scanned = 0
-        for _, inst in ipairs(rb:GetDescendants()) do
-            scanned = scanned + 1
-            if scanned > 250 then
-                break
-            end
-            if inst:IsA("TextLabel") and inst.Visible then
-                local txt = tostring(inst.Text or "")
-                if txt ~= "" and #txt <= 48 then
+        local title, waveTxt, mapTxt = nil, nil, nil
+        for _, ch in ipairs(panel:GetChildren()) do
+            if ch:IsA("TextLabel") and ch.Visible then
+                local txt = tostring(ch.Text or ""):gsub("^%s+", ""):gsub("%s+$", "")
+                if txt ~= "" then
                     local up = string.upper(txt)
-                    -- Only trust top-center battle banner (avoid lobby countdown buttons like "WORLD BOSS IN 14:10")
-                    if up:find("WORLD BOSS") and not up:find(" IN ") and not up:find("NEXT") and not up:find("SOON") then
-                        return "World Boss", "Active Fight"
-                    elseif up:find("GUILD BOSS") and not up:find(" IN ") then
-                        return "Guild Boss", "Active Fight"
-                    elseif up:find("DPS DUMMY") and not up:find("MINUTE") then
-                        return "DPS Dummy", "Testing"
+                    if up:find("^WAVE%s+%d+/%d+") then
+                        waveTxt = txt
+                    elseif up:find("^STAGE%s+") or up:find("^HARD%s+") or up:find("^NIGHTMARE%s+") or up:find("^ABYSS%s+") or up:find("BOSS") or up:find("RAID") or up:find("RUSH") or up:find("DUMMY") or up:find("DUNGEON") or up:find("ARENA") or up:find("^WAVE%s+%d+") then
+                        if not title then title = txt end
+                    elseif not up:find("^BEST%s+") and not up:find("^%d+[,%d]*$") then
+                        if not mapTxt then mapTxt = txt end
                     end
                 end
             end
         end
-        return nil, nil
+        return { title = title, wave = waveTxt, map = mapTxt }
+    end
+
+    local function formatOfficialStage(stageIdx, diffName)
+        local storyMod = getShared("Story")
+        if storyMod and type(storyMod.Stage) == "function" and tonumber(stageIdx) then
+            local okS, st = pcall(storyMod.Stage, tonumber(stageIdx))
+            if okS and type(st) == "table" and st.code then
+                local ch = (type(storyMod.Chapters) == "table" and st.chapter) and storyMod.Chapters[st.chapter] or nil
+                local mapName = (type(ch) == "table" and ch.name) and titleCase(ch.name) or nil
+                local diffPrefix = (diffName and diffName ~= "" and diffName ~= "Normal") and (tostring(diffName) .. " ") or "Stage "
+                if mapName and mapName ~= "" then
+                    return diffPrefix .. tostring(st.code) .. " • " .. mapName, diffPrefix .. tostring(st.code)
+                end
+                return diffPrefix .. tostring(st.code), diffPrefix .. tostring(st.code)
+            end
+        end
+        if tonumber(stageIdx) then
+            return "Stage " .. tostring(stageIdx), "Stage " .. tostring(stageIdx)
+        end
+        return "Active Stage", "Active Stage"
     end
 
     local function detectPlayMode(d)
+        local okB, banner = pcall(readTopBattleBanner)
+        banner = (okB and type(banner) == "table") and banner or nil
+        local bTitle = banner and banner.title or nil
+        local bTitleUp = bTitle and string.upper(bTitle) or ""
+        local bWave = banner and banner.wave or nil
+        local bMap = (banner and banner.map and banner.map ~= "") and titleCase(banner.map) or nil
+
         local storyUI = getStoryUI()
         if storyUI and type(storyUI.InStory) == "function" then
             local ok, inS = pcall(storyUI.InStory)
             if ok and inS == true then
-                local stageNum = apl.lastStoryStage
-                local diffName = apl.lastStoryDiffName
-                if stageNum then
-                    local suffix = (diffName and diffName ~= "" and diffName ~= "Normal")
-                        and (" (" .. tostring(diffName) .. ")") or ""
-                    return "Story", "Stage " .. tostring(stageNum) .. suffix
+                if bTitle and (bTitleUp:find("STAGE") or bTitleUp:find("HARD") or bTitleUp:find("NIGHTMARE") or bTitleUp:find("ABYSS")) then
+                    local cleanTitle = titleCase(bTitle)
+                    local detail = bMap and (cleanTitle .. " • " .. bMap) or cleanTitle
+                    return "Story", detail, cleanTitle, bWave
                 end
-                return "Story", "Active Stage"
+                local fullStage, shortStage = formatOfficialStage(apl.lastStoryStage, apl.lastStoryDiffName)
+                return "Story", fullStage, shortStage, bWave
             end
         end
 
@@ -255,7 +288,7 @@ function M.init(ctx)
         if rushUI and type(rushUI.InRush) == "function" then
             local ok, inR = pcall(rushUI.InRush)
             if ok and inR == true then
-                return "Boss Rush", tostring(apl.cfg.bossRushTarget or "Active")
+                return "Boss Rush", bMap or titleCase(tostring(apl.cfg.bossRushTarget or "Active")), "Boss Rush", bWave
             end
         end
 
@@ -263,7 +296,7 @@ function M.init(ctx)
         if raidUI and type(raidUI.InRaid) == "function" then
             local ok, inRaid = pcall(raidUI.InRaid)
             if ok and inRaid == true then
-                return "Raids", tostring(apl.cfg.raidBoss or "Active")
+                return "Raids", bMap or titleCase(tostring(apl.cfg.raidBoss or "Active")), "Raids", bWave
             end
         end
 
@@ -271,7 +304,7 @@ function M.init(ctx)
         if elemUI and type(elemUI.InFight) == "function" then
             local ok, inElem = pcall(elemUI.InFight)
             if ok and inElem == true then
-                return "Elemental Rush", tostring(apl.cfg.elementalBoss or "Active")
+                return "Elemental Rush", bMap or titleCase(tostring(apl.cfg.elementalBoss or "Active")), "Elemental Rush", bWave
             end
         end
 
@@ -279,7 +312,7 @@ function M.init(ctx)
         if dungUI and type(dungUI.InFight) == "function" then
             local ok, inDung = pcall(dungUI.InFight)
             if ok and inDung == true then
-                return "Dungeon", "Active"
+                return "Dungeon", bMap or "Active", "Dungeon", bWave
             end
         end
 
@@ -287,32 +320,37 @@ function M.init(ctx)
         if arenaUI and type(arenaUI.InArena) == "function" then
             local ok, inArena = pcall(arenaUI.InArena)
             if ok and inArena == true then
-                return "Arena", "Active"
+                return "Arena", bMap or "Active", "Arena", bWave
             end
+        end
+
+        -- Direct top-center banner detection for World Boss, Guild Boss, DPS Dummy (works for manual OR auto)
+        if bTitleUp:find("WORLD BOSS") and not bTitleUp:find(" IN ") then
+            return "World Boss", bMap or "Active Fight", "World Boss", bWave
+        elseif bTitleUp:find("GUILD BOSS") and not bTitleUp:find(" IN ") then
+            return "Guild Boss", bMap or "Active Fight", "Guild Boss", bWave
+        elseif bTitleUp:find("DPS DUMMY") or bTitleUp:find("DUMMY") then
+            return "DPS Dummy", bMap or "Testing", "DPS Dummy", bWave
         end
 
         if apl.activeBattleOwner == "EVENT" and type(apl.activeModeLabel) == "string" then
             local low = string.lower(apl.activeModeLabel)
             if low:find("world boss") then
-                return "World Boss", "Active Fight"
+                return "World Boss", "Active Fight", "World Boss", bWave
             elseif low:find("guild boss") then
-                return "Guild Boss", "Active Fight"
+                return "Guild Boss", "Active Fight", "Guild Boss", bWave
             elseif low:find("dummy") then
-                return "DPS Dummy", "Testing"
+                return "DPS Dummy", "Testing", "DPS Dummy", bWave
             end
-        end
-
-        local okHudMode, hudMode, hudDetail = pcall(detectHudBannerMode)
-        if okHudMode and hudMode then
-            return hudMode, hudDetail
         end
 
         local wave = d and tonumber(d.wave) or 0
         if wave > 0 then
-            return "Infinite", "Wave " .. tostring(math.floor(wave))
+            local wStr = "Wave " .. tostring(math.floor(wave))
+            return "Infinite", wStr, wStr, nil
         end
 
-        return "Idle / Lobby", "Standby"
+        return "Idle / Lobby", "Standby", "Lobby", nil
     end
 
     local function getNet()
@@ -1583,11 +1621,15 @@ function M.init(ctx)
             local totalSummons = (d and tonumber(d.rolls)) or 0
             local totalKills = (d and tonumber(d.totalKills)) or 0
             local tradesCount = (d and tonumber(d.trades)) or apl.sessionTrades
-            local playMode, playDetail = detectPlayMode(d)
+            local playMode, playDetail, shortStage, liveWave = detectPlayMode(d)
             local playModeFull = playDetail and (playMode .. " — " .. playDetail) or playMode
-            local progressStr = (playMode == "Story" and apl.lastStoryStage)
-                and string.format("Stage %d • Best W%d • Lv %d", apl.lastStoryStage, best, level)
-                or string.format("Wave %d (Best %d) • Lv %d", wave, best, level)
+            local progressStr
+            if playMode == "Story" then
+                local wTag = (liveWave and liveWave ~= "") and (" (" .. liveWave:gsub("^WAVE%s+", "W"):gsub("^Wave%s+", "W") .. ")") or ""
+                progressStr = string.format("%s%s • Best W%d • Lv %d", tostring(shortStage or "Story"), wTag, best, level)
+            else
+                progressStr = string.format("Wave %d (Best %d) • Lv %d", wave, best, level)
+            end
             return {
                 currency = gems,
                 currencyFormatted = formatNumber(gems) .. " G",
