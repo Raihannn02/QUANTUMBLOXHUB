@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.0 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.1 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.0"
+    local HUB_VERSION = ctx.version or "v1.2.1"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -116,11 +116,104 @@ function M.init(ctx)
         apl.cooldownUntil[key] = os.clock() + math.max(1, tonumber(sec) or 10)
     end
 
-    -- Safe module cache (Client.UI, Client.StoryUI, Shared.Net, Shared.Defs, Shared.Story, Shared.BossRush)
+    -- Safe module cache (Client.UI, Client.StoryUI, Client.*UI, Shared.Net, Shared.Defs, Shared.Story, Shared.BossRush)
     local cachedClientUI = nil
     local cachedStoryUI = nil
     local cachedNet = nil
     local cachedShared = {}
+    local cachedClientMods = {}
+
+    local function getClientMod(name)
+        if cachedClientMods[name] ~= nil then
+            return cachedClientMods[name] or nil
+        end
+        local clientFolder = ReplicatedStorage:FindFirstChild("Client")
+        local modScript = clientFolder and clientFolder:FindFirstChild(name)
+        if modScript then
+            local ok, mod = pcall(require, modScript)
+            if ok and type(mod) == "table" then
+                cachedClientMods[name] = mod
+                return mod
+            end
+        end
+        cachedClientMods[name] = false
+        return nil
+    end
+
+    local function detectPlayMode(d)
+        local storyUI = getStoryUI()
+        if storyUI and type(storyUI.InStory) == "function" then
+            local ok, inS = pcall(storyUI.InStory)
+            if ok and inS == true then
+                local stageNum = apl.lastStoryStage
+                local diffName = apl.lastStoryDiffName
+                if stageNum then
+                    local suffix = (diffName and diffName ~= "" and diffName ~= "Normal")
+                        and (" (" .. tostring(diffName) .. ")") or ""
+                    return "Story", "Stage " .. tostring(stageNum) .. suffix
+                end
+                return "Story", "Active Stage"
+            end
+        end
+
+        local rushUI = getClientMod("BossRushUI")
+        if rushUI and type(rushUI.InRush) == "function" then
+            local ok, inR = pcall(rushUI.InRush)
+            if ok and inR == true then
+                return "Boss Rush", tostring(apl.cfg.bossRushTarget or "Active")
+            end
+        end
+
+        local raidUI = getClientMod("RaidUI")
+        if raidUI and type(raidUI.InRaid) == "function" then
+            local ok, inRaid = pcall(raidUI.InRaid)
+            if ok and inRaid == true then
+                return "Raids", tostring(apl.cfg.raidBoss or "Active")
+            end
+        end
+
+        local elemUI = getClientMod("ElemRushUI")
+        if elemUI and type(elemUI.InFight) == "function" then
+            local ok, inElem = pcall(elemUI.InFight)
+            if ok and inElem == true then
+                return "Elemental Rush", tostring(apl.cfg.elementalBoss or "Active")
+            end
+        end
+
+        local dungUI = getClientMod("DungeonUI")
+        if dungUI and type(dungUI.InFight) == "function" then
+            local ok, inDung = pcall(dungUI.InFight)
+            if ok and inDung == true then
+                return "Dungeon", "Active"
+            end
+        end
+
+        local arenaUI = getClientMod("ArenaUI")
+        if arenaUI and type(arenaUI.InArena) == "function" then
+            local ok, inArena = pcall(arenaUI.InArena)
+            if ok and inArena == true then
+                return "Arena", "Active"
+            end
+        end
+
+        if apl.activeBattleOwner == "EVENT" and type(apl.activeModeLabel) == "string" then
+            local low = string.lower(apl.activeModeLabel)
+            if low:find("world boss") then
+                return "World Boss", "Active"
+            elseif low:find("guild boss") then
+                return "Guild Boss", "Active"
+            elseif low:find("dummy") then
+                return "DPS Dummy", "Testing"
+            end
+        end
+
+        local wave = d and tonumber(d.wave) or 0
+        if wave > 0 then
+            return "Infinite", "Wave " .. tostring(math.floor(wave))
+        end
+
+        return "Idle / Lobby", "Standby"
+    end
 
     local function getShared(name)
         if cachedShared[name] ~= nil then
@@ -380,6 +473,8 @@ function M.init(ctx)
                                 setCooldown("auto_story", 8)
                             end
                         elseif not inStory then
+                            apl.lastStoryStage = targetStage
+                            apl.lastStoryDiffName = tostring(c.storyDifficulty or "Normal")
                             apl.activeBattleOwner = "STORY"
                             apl.activeModeLabel = c.replaySameStage
                                 and ("Story Replay S" .. tostring(targetStage))
@@ -392,6 +487,8 @@ function M.init(ctx)
                                 apl.activeBattleOwner = nil
                             end
                         else
+                            apl.lastStoryStage = targetStage
+                            apl.lastStoryDiffName = tostring(c.storyDifficulty or "Normal")
                             apl.activeBattleOwner = "STORY"
                             apl.activeModeLabel = c.replaySameStage
                                 and ("In Story Replay S" .. tostring(targetStage))
@@ -1277,6 +1374,8 @@ function M.init(ctx)
                 local crestTokens = (d and tonumber(d.crestTokens)) or 0
                 local ore = (d and tonumber(d.ore)) or 0
                 local fighters = (d and countTable(d.owned)) or 0
+                local playMode, playDetail = detectPlayMode(d)
+                local playModeLabel = playDetail and (playMode .. " — " .. playDetail) or playMode
                 if hudView and type(hudView.setStatTiles) == "function" then
                     hudView.setStatTiles({
                         { label = "Gems", value = formatNumber(gems), accent = "pink" },
@@ -1285,7 +1384,7 @@ function M.init(ctx)
                         { label = "Fighters", value = tostring(fighters), accent = "blue" },
                         { label = "Crest Tokens", value = formatNumber(crestTokens), accent = "cyan" },
                         { label = "Ore", value = formatNumber(ore), accent = "warn" },
-                    }, "OWNER TEST", "Mode: " .. tostring(apl.activeModeLabel))
+                    }, "OWNER TEST", "Play Mode: " .. playModeLabel)
                 end
             end)
             task.wait(3.0)
@@ -1316,6 +1415,11 @@ function M.init(ctx)
             local totalSummons = (d and tonumber(d.rolls)) or 0
             local totalKills = (d and tonumber(d.totalKills)) or 0
             local tradesCount = (d and tonumber(d.trades)) or apl.sessionTrades
+            local playMode, playDetail = detectPlayMode(d)
+            local playModeFull = playDetail and (playMode .. " — " .. playDetail) or playMode
+            local progressStr = (playMode == "Story" and apl.lastStoryStage)
+                and string.format("Stage %d • Best W%d • Lv %d", apl.lastStoryStage, best, level)
+                or string.format("Wave %d (Best %d) • Lv %d", wave, best, level)
             return {
                 currency = gems,
                 currencyFormatted = formatNumber(gems) .. " G",
@@ -1342,8 +1446,8 @@ function M.init(ctx)
                     ["Total Kills"] = totalKills,
                     Trades = tradesCount,
                 },
-                progress = string.format("Wave %d (Best %d) • Lv %d", wave, best, level),
-                activity = tostring(apl.activeModeLabel or "Standby"),
+                progress = progressStr,
+                activity = playModeFull,
             }
         end)
     end
@@ -1352,6 +1456,7 @@ function M.init(ctx)
         stopAllLoops()
         table.clear(apl.cooldownUntil)
         table.clear(cachedShared)
+        table.clear(cachedClientMods)
         cachedClientUI = nil
         cachedStoryUI = nil
         cachedNet = nil
