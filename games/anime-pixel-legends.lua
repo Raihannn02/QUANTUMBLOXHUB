@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.5 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.6 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.5"
+    local HUB_VERSION = ctx.version or "v1.2.6"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -841,8 +841,62 @@ function M.init(ctx)
         end
         local evoBonus = (type(d.evo) == "table" and d.evo[fid] == true) and 1.45 or 1.0
         local dupesBonus = 1 + math.min(20, (type(d.owned) == "table" and tonumber(d.owned[fid]) or 0)) * 0.04
-        -- Prioritize higher rarity tiers strongly (Mythic/Secret/Divine always outrank lower rarities even at Lv 1)
-        return (rarityScore * rarityScore * 450 + lv * 4.0) * evoBonus * dupesBonus
+        -- Cubic rarity weighting guarantees higher tiers (Divine > Secret > Mythic > Legendary > Epic)
+        -- always enter the best lineup even at Lv 1, while lv/evo/dupes rank fighters within the same tier.
+        return (rarityScore * rarityScore * rarityScore * 300 + lv * 4.0) * evoBonus * dupesBonus
+    end
+
+    local function computeBestTeam(d)
+        if type(d) ~= "table" or type(d.owned) ~= "table" then
+            return {}, 0
+        end
+        local teamArr = type(d.team) == "table" and d.team or {}
+        local scored = {}
+        for fid in pairs(d.owned) do
+            table.insert(scored, { id = fid, score = getFighterScore(d, fid) })
+        end
+        table.sort(scored, function(a, b) return a.score > b.score end)
+        local maxSlots = math.max(4, #teamArr)
+        local bestTeam = {}
+        local bestScore = 0
+        for i = 1, math.min(maxSlots, #scored) do
+            table.insert(bestTeam, scored[i].id)
+            bestScore = bestScore + scored[i].score
+        end
+        return bestTeam, bestScore
+    end
+
+    local function equipSmartTeamIfBetter(d, c, force)
+        if type(d) ~= "table" or type(d.owned) ~= "table" then
+            return false
+        end
+        local teamArr = type(d.team) == "table" and d.team or {}
+        local bestTeam, bestScore = computeBestTeam(d)
+        if #bestTeam == 0 then
+            return false
+        end
+        local curScore = 0
+        local curSet = {}
+        for _, fid in ipairs(teamArr) do
+            curSet[fid] = true
+            curScore = curScore + getFighterScore(d, fid)
+        end
+        local differs = (#bestTeam ~= #teamArr)
+        if not differs then
+            for _, fid in ipairs(bestTeam) do
+                if not curSet[fid] then
+                    differs = true
+                    break
+                end
+            end
+        end
+        local minGainPct = math.max(0, tonumber(c.minTeamPowerGainPct) or 1)
+        local gainOk = force or (curScore <= 0) or ((bestScore - curScore) / curScore * 100 >= minGainPct)
+        if differs and gainOk then
+            safeFire("SetTeam", bestTeam)
+            return true
+        end
+        return false
     end
 
     local function startHeroesLoop()
@@ -857,11 +911,27 @@ function M.init(ctx)
                     local equipMod = getShared("Equip")
                     local petsMod = getShared("Pets")
                     local teamArr = type(d.team) == "table" and d.team or {}
+                    local bestTeamArr = computeBestTeam(d)
+                    -- Priority roster = bestTeam first (so brand-new Mythic/Secret units get trained, duped & awakened immediately), then current team
+                    local priorityRoster = {}
+                    local seenPri = {}
+                    for _, fid in ipairs(bestTeamArr) do
+                        if not seenPri[fid] then
+                            seenPri[fid] = true
+                            table.insert(priorityRoster, fid)
+                        end
+                    end
+                    for _, fid in ipairs(teamArr) do
+                        if not seenPri[fid] then
+                            seenPri[fid] = true
+                            table.insert(priorityRoster, fid)
+                        end
+                    end
 
                     -- 4A. Auto Spend Duplicates (official Level:InvokeServer("dupe", fighterId))
                     if c.autoSpendDuplicates and type(d.dupes) == "table" and not isCoolingDown("spend_dupes") then
                         local keepDupes = math.max(0, math.floor(tonumber(c.keepDuplicatesPerFighter) or 0))
-                        local candidates = c.spendDuplicatesOnTeamOnly and teamArr or nil
+                        local candidates = c.spendDuplicatesOnTeamOnly and priorityRoster or nil
                         local targetFid = nil
                         if candidates then
                             for _, fid in ipairs(candidates) do
@@ -887,10 +957,11 @@ function M.init(ctx)
                         end
                     end
 
-                    -- 4B. Auto Use XP Scrolls (official Level:InvokeServer("scroll", fighterId, scrollId, qty))
-                    if c.autoUseXpScrolls and type(d.scrolls) == "table" and #teamArr > 0 and not isCoolingDown("use_scrolls") then
+                    -- 4B. Auto Use XP Scrolls + Best Potential Training (official Level:InvokeServer("scroll", fighterId, scrollId, qty))
+                    if (c.autoUseXpScrolls or c.trainFutureUpgradeWithScrolls) and type(d.scrolls) == "table" and #priorityRoster > 0 and not isCoolingDown("use_scrolls") then
                         local keepScrolls = math.max(0, math.floor(tonumber(c.keepScrollsInReserve) or 0))
-                        local targetLv = math.max(1, math.floor(tonumber(c.scrollTargetLevel) or 40))
+                        local targetLv = math.max(1, math.floor(tonumber(c.scrollTargetLevel) or 60))
+                        local potTarget = math.max(targetLv, math.floor(tonumber(c.potentialTrainingTargetLevel) or 80))
                         local prefMap = { small = "s", medium = "m", large = "l" }
                         local prefId = prefMap[string.lower(tostring(c.scrollSize or "Small"))] or "s"
                         local scrollOrder = { prefId, "s", "m", "l" }
@@ -905,7 +976,8 @@ function M.init(ctx)
                         end
                         if chosenScrollId and availScrolls > 0 then
                             local targetFid = nil
-                            for _, fid in ipairs(teamArr) do
+                            -- Feed highest-priority (Mythic/Secret/Divine in bestTeam) fighters FIRST!
+                            for _, fid in ipairs(priorityRoster) do
                                 local curLv, capLv = 1, 60
                                 if defs and type(defs.LevelOf) == "function" then
                                     local okL, l, cap = pcall(defs.LevelOf, d, fid)
@@ -914,55 +986,31 @@ function M.init(ctx)
                                         capLv = tonumber(cap) or 60
                                     end
                                 end
-                                if curLv < math.min(capLv, targetLv) then
+                                local desiredLv = c.trainFutureUpgradeWithScrolls and potTarget or targetLv
+                                if curLv < math.min(capLv, desiredLv) then
                                     targetFid = fid
                                     break
                                 end
                             end
-                            if not targetFid and c.trainFutureUpgradeWithScrolls and type(d.owned) == "table" then
-                                -- Find highest-rarity bench unit below potentialTrainingTargetLevel
-                                local potTarget = math.max(1, math.floor(tonumber(c.potentialTrainingTargetLevel) or 60))
-                                local bestBenchFid, bestBenchSr = nil, 0
-                                local teamSet = {}
-                                for _, fid in ipairs(teamArr) do teamSet[fid] = true end
-                                for fid in pairs(d.owned) do
-                                    if not teamSet[fid] then
-                                        local sr = (defs and type(defs.SortRarity) == "function" and select(2, pcall(defs.SortRarity, fid))) or 0
-                                        local curLv, capLv = 1, 60
-                                        if defs and type(defs.LevelOf) == "function" then
-                                            local okL, l, cap = pcall(defs.LevelOf, d, fid)
-                                            if okL then
-                                                curLv = tonumber(l) or 1
-                                                capLv = tonumber(cap) or 60
-                                            end
-                                        end
-                                        if (tonumber(sr) or 0) > bestBenchSr and curLv < math.min(capLv, potTarget) then
-                                            bestBenchSr = tonumber(sr) or 0
-                                            bestBenchFid = fid
-                                        end
-                                    end
-                                end
-                                targetFid = bestBenchFid
-                            end
                             if targetFid then
                                 local useQty = availScrolls >= 10 and 10 or 1
-                                setCooldown("use_scrolls", 2.5)
+                                setCooldown("use_scrolls", 2.0)
                                 local okSc, resSc = safeInvoke("Level", "scroll", targetFid, chosenScrollId, useQty)
                                 if not (okSc and type(resSc) == "table" and resSc.ok) then
-                                    setCooldown("use_scrolls", 10)
+                                    setCooldown("use_scrolls", 8)
                                 end
                             end
                         end
                     end
 
-                    -- 4C. Auto Craft Awakening Medals & Auto Awaken Team (official Evolve remote)
-                    if (c.autoCraftAwakeningMedals or c.autoAwakenTeam) and #teamArr > 0 and not isCoolingDown("awaken_team") then
-                        for _, fid in ipairs(teamArr) do
+                    -- 4C. Auto Craft Awakening Medals & Auto Awaken Team (official Evolve remote — covers bestTeam + active team)
+                    if (c.autoCraftAwakeningMedals or c.autoAwakenTeam) and #priorityRoster > 0 and not isCoolingDown("awaken_team") then
+                        for _, fid in ipairs(priorityRoster) do
                             if not (type(d.evo) == "table" and d.evo[fid] == true) then
                                 if c.autoAwakenTeam and defs and type(defs.CanAwaken) == "function" then
                                     local okC, canAw = pcall(defs.CanAwaken, d, fid)
                                     if okC and canAw then
-                                        setCooldown("awaken_team", 6)
+                                        setCooldown("awaken_team", 5)
                                         safeInvoke("Evolve", fid)
                                         break
                                     end
@@ -977,86 +1025,75 @@ function M.init(ctx)
                     end
 
                     -- 4D. Auto Equip Smart Team (official SetTeam:FireServer(teamArray))
+                    -- Runs safely in Story & Infinite Waves; only pauses during timed Boss/Event fights.
                     if c.autoEquipSmartTeam and type(d.owned) == "table" and not isCoolingDown("smart_team") then
-                        local storyUI = getStoryUI()
-                        local inStory = storyUI and type(storyUI.InStory) == "function" and select(2, pcall(storyUI.InStory)) == true
-                        -- Avoid interrupting active Story/Event battles mid-wave unless team is incomplete
-                        if (not inStory and apl.activeBattleOwner ~= "EVENT") or #teamArr < 4 then
-                            local scored = {}
-                            for fid in pairs(d.owned) do
-                                table.insert(scored, { id = fid, score = getFighterScore(d, fid) })
-                            end
-                            table.sort(scored, function(a, b) return a.score > b.score end)
-                            local maxSlots = math.max(4, #teamArr)
-                            local bestTeam = {}
-                            local bestScore = 0
-                            for i = 1, math.min(maxSlots, #scored) do
-                                table.insert(bestTeam, scored[i].id)
-                                bestScore = bestScore + scored[i].score
-                            end
-                            local curScore = 0
-                            local curSet = {}
-                            for _, fid in ipairs(teamArr) do
-                                curSet[fid] = true
-                                curScore = curScore + getFighterScore(d, fid)
-                            end
-                            local differs = (#bestTeam ~= #teamArr)
-                            if not differs then
-                                for _, fid in ipairs(bestTeam) do
-                                    if not curSet[fid] then differs = true break end
-                                end
-                            end
-                            local minGainPct = math.max(0, tonumber(c.minTeamPowerGainPct) or 1)
-                            local gainOk = (curScore <= 0) or ((bestScore - curScore) / curScore * 100 >= minGainPct)
-                            if differs and gainOk and #bestTeam > 0 then
-                                setCooldown("smart_team", 30)
-                                safeFire("SetTeam", bestTeam)
-                            else
-                                setCooldown("smart_team", 20)
-                            end
+                        local curModeNow = detectPlayMode(d)
+                        local inTimedEvent = (curModeNow == "World Boss" or curModeNow == "Boss Rush" or curModeNow == "Raids" or curModeNow == "Elemental Rush" or curModeNow == "Guild Boss" or curModeNow == "Dungeon" or curModeNow == "Arena")
+                        if not inTimedEvent or #teamArr < 4 then
+                            local swapped = equipSmartTeamIfBetter(d, c, false)
+                            setCooldown("smart_team", swapped and 25 or 15)
                         end
                     end
 
-                    -- 4E. Auto Equip Best Gear (official Gear:InvokeServer("equip", fighterId, slotIdx, gearId))
+                    -- 4E. Auto Equip Best Gear (transfers strong gear off benched fighters -> equips highest-power gear on active team)
                     if c.autoEquipBestGear and equipMod and type(d.gear) == "table" and #teamArr > 0 and not isCoolingDown("best_gear") then
-                        setCooldown("best_gear", 15)
+                        setCooldown("best_gear", 10)
                         local equipMap = type(d.equip) == "table" and d.equip or {}
-                        local wornSet = {}
-                        for _, slots in pairs(equipMap) do
-                            if type(slots) == "table" then
-                                for _, gid in pairs(slots) do
-                                    if type(gid) == "string" then wornSet[gid] = true end
-                                end
-                            end
-                        end
-                        -- Collect unworn gear sorted by Equip.Power descending
-                        local freeGear = {}
-                        for gid, g in pairs(d.gear) do
-                            if not wornSet[gid] and type(g) == "table" then
-                                local okP, pw = pcall(equipMod.Power, g)
-                                table.insert(freeGear, { id = gid, power = (okP and tonumber(pw)) or 0 })
-                            end
-                        end
-                        table.sort(freeGear, function(a, b) return a.power > b.power end)
-                        if #freeGear > 0 then
-                            local bestFree = freeGear[1]
-                            for _, fid in ipairs(teamArr) do
-                                local slots = type(equipMap[fid]) == "table" and equipMap[fid] or {}
-                                local equipped = false
-                                for slotIdx = 1, 2 do
-                                    local curGid = slots[slotIdx]
-                                    local curPow = -1
-                                    if curGid and d.gear[curGid] then
-                                        local okCP, cp = pcall(equipMod.Power, d.gear[curGid])
-                                        curPow = (okCP and tonumber(cp)) or 0
-                                    end
-                                    if bestFree.power > curPow then
-                                        safeInvoke("Gear", "equip", fid, slotIdx, bestFree.id)
-                                        equipped = true
+                        local teamSet = {}
+                        for _, fid in ipairs(teamArr) do teamSet[fid] = true end
+
+                        -- First unequip any gear left on benched fighters so newly swapped Mythics/Secrets inherit the strongest upgraded gear!
+                        local unequippedBench = false
+                        for wearerFid, slots in pairs(equipMap) do
+                            if not teamSet[wearerFid] and type(slots) == "table" then
+                                for slotIdx, gid in pairs(slots) do
+                                    if type(gid) == "string" and gid ~= "" then
+                                        safeInvoke("Gear", "unequip", wearerFid, slotIdx)
+                                        unequippedBench = true
                                         break
                                     end
                                 end
-                                if equipped then break end
+                                if unequippedBench then break end
+                            end
+                        end
+
+                        if not unequippedBench then
+                            local wornSet = {}
+                            for _, slots in pairs(equipMap) do
+                                if type(slots) == "table" then
+                                    for _, gid in pairs(slots) do
+                                        if type(gid) == "string" then wornSet[gid] = true end
+                                    end
+                                end
+                            end
+                            local freeGear = {}
+                            for gid, g in pairs(d.gear) do
+                                if not wornSet[gid] and type(g) == "table" then
+                                    local okP, pw = pcall(equipMod.Power, g)
+                                    table.insert(freeGear, { id = gid, power = (okP and tonumber(pw)) or 0 })
+                                end
+                            end
+                            table.sort(freeGear, function(a, b) return a.power > b.power end)
+                            if #freeGear > 0 then
+                                local bestFree = freeGear[1]
+                                for _, fid in ipairs(teamArr) do
+                                    local slots = type(equipMap[fid]) == "table" and equipMap[fid] or {}
+                                    local equipped = false
+                                    for slotIdx = 1, 2 do
+                                        local curGid = slots[slotIdx]
+                                        local curPow = -1
+                                        if curGid and d.gear[curGid] then
+                                            local okCP, cp = pcall(equipMod.Power, d.gear[curGid])
+                                            curPow = (okCP and tonumber(cp)) or 0
+                                        end
+                                        if bestFree.power > curPow then
+                                            safeInvoke("Gear", "equip", fid, slotIdx, bestFree.id)
+                                            equipped = true
+                                            break
+                                        end
+                                    end
+                                    if equipped then break end
+                                end
                             end
                         end
                     end
@@ -1536,6 +1573,12 @@ function M.init(ctx)
             safeInvoke("Rush", "start", tostring(nextApl.bossRushTarget or "bijuu"))
         end)
         handleOneShotNonce(nextApl, "leaveBossRushNonce", function() safeInvoke("Rush", "leave") end)
+        handleOneShotNonce(nextApl, "equipSmartTeamNowNonce", function()
+            local d = getPlayerData()
+            if d then
+                equipSmartTeamIfBetter(d, nextApl, true)
+            end
+        end)
         handleOneShotNonce(nextApl, "resetAuctionSpendCounterNonce", function() apl.sessionAuctionSpend = 0 end)
         handleOneShotNonce(nextApl, "resetTradeReadyCounterNonce", function() apl.sessionTrades = 0 end)
 
