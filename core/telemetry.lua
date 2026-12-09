@@ -17,9 +17,9 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 18
-local DEFAULT_IDLE_INTERVAL = 32
-local MIN_INTERVAL = 10
+local DEFAULT_ACTIVE_INTERVAL = 20
+local DEFAULT_IDLE_INTERVAL = 38
+local MIN_INTERVAL = 12
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
@@ -54,6 +54,7 @@ local function createTelemetry(STATE, defaultGameId)
     local nextAllowedPushAt = 0
     local pendingEvents = {}
     local flushScheduled = false
+    local httpInFlight = false
     local started = false
 
     local function readConfig()
@@ -186,19 +187,26 @@ local function createTelemetry(STATE, defaultGameId)
         if not requestFn or not cfg or not LocalPlayer then
             return false
         end
+        if httpInFlight then
+            return false
+        end
         local now = os.clock()
         if now < nextAllowedPushAt then
             return false
         end
 
         local serverPlayers = {}
+        local playerCount = 0
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
-                table.insert(serverPlayers, {
-                    username = p.Name,
-                    displayName = p.DisplayName,
-                    userId = p.UserId,
-                })
+                playerCount = playerCount + 1
+                if playerCount <= 25 then
+                    table.insert(serverPlayers, {
+                        username = p.Name,
+                        displayName = p.DisplayName,
+                        userId = p.UserId,
+                    })
+                end
             end
         end
 
@@ -246,6 +254,7 @@ local function createTelemetry(STATE, defaultGameId)
             return false
         end
 
+        httpInFlight = true
         local okReq, res = pcall(requestFn, {
             Url = cfg.endpoint,
             Method = "POST",
@@ -255,6 +264,7 @@ local function createTelemetry(STATE, defaultGameId)
             },
             Body = body,
         })
+        httpInFlight = false
 
         local statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
         if okReq and statusCode >= 200 and statusCode < 300 then
@@ -441,34 +451,38 @@ local function createTelemetry(STATE, defaultGameId)
             end
         end)
 
-        -- Adaptive heartbeat loop (15s active when metrics change, 25s idle keepalive when unchanged)
+        -- Adaptive heartbeat loop (only collects metrics when a push window is actually due —
+        -- eliminates 2-second inventory scan + GC/thread storms on multi-instance Android cloud phones)
         STATE.spawn(function()
-            task.wait(1)
+            task.wait(1.2)
+            local lastCheckedAt = 0
             while STATE.alive() and genv.__QBH_TELEMETRY_TOKEN__ == runToken do
                 local cfg = readConfig()
                 if cfg and requestFn then
-                    local metrics = collectMetrics()
-                    local fp = buildFingerprint(metrics)
                     local now = os.clock()
                     local elapsed = now - telemetry.lastPushAt
                     local hasPendingEvent = #pendingEvents > 0
-                    local changed = (fp ~= lastFingerprint)
+                    local dueInitial = (telemetry.lastPushAt == 0)
+                    local dueIdle = (elapsed >= cfg.idleInterval)
+                    local dueActiveCheck = (elapsed >= cfg.activeInterval) and ((now - lastCheckedAt) >= cfg.activeInterval)
 
-                    local shouldPush = (telemetry.lastPushAt == 0)
-                        or hasPendingEvent
-                        or (changed and elapsed >= cfg.activeInterval)
-                        or (elapsed >= cfg.idleInterval)
-
-                    if shouldPush and now >= nextAllowedPushAt then
-                        local ev = hasPendingEvent and table.remove(pendingEvents, 1) or nil
-                        if sendPayload(cfg, metrics, ev) then
-                            lastFingerprint = fp
+                    if (dueInitial or hasPendingEvent or dueIdle or dueActiveCheck) and not httpInFlight and now >= nextAllowedPushAt then
+                        lastCheckedAt = now
+                        local metrics = collectMetrics()
+                        local fp = buildFingerprint(metrics)
+                        local changed = (fp ~= lastFingerprint)
+                        local shouldPush = dueInitial or hasPendingEvent or dueIdle or (changed and elapsed >= cfg.activeInterval)
+                        if shouldPush then
+                            local ev = hasPendingEvent and table.remove(pendingEvents, 1) or nil
+                            if sendPayload(cfg, metrics, ev) then
+                                lastFingerprint = fp
+                            end
                         end
                     end
-                    task.wait(2)
+                    task.wait(hasPendingEvent and 2 or 4)
                 else
                     -- Standby mode when QBH_CONFIG.ApiKey is not set (0 HTTP requests)
-                    task.wait(5)
+                    task.wait(6)
                 end
             end
         end)

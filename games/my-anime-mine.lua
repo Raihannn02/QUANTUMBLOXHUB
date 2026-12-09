@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.7.3"
+    local HUB_VERSION = ctx.version or "v2.8.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -357,7 +357,8 @@ function M.init(ctx)
         if not gs or type(gs.SendEvent) ~= "function" then
             return false, "GameState.SendEvent is unavailable"
         end
-        -- Global Anti-Flood Event Pacer (prevents Error Code 256 burst disconnects on multi-instance cloud phones)
+        -- Atomic Anti-Flood Event Pacer (reserves slot BEFORE yielding so concurrent loops never
+        -- wake on the same frame and burst GamestateEvent; pauses non-critical remotes during Sell teleport)
         local evStr = tostring(eventName or "")
         local isCritical = evStr:sub(1, 9) == "MineTrade"
             or evStr == "MineSellItems"
@@ -365,26 +366,25 @@ function M.init(ctx)
             or evStr == "MineRespondGift"
             or evStr == "RespondGift"
         if not isCritical then
-            local now = os.clock()
-            if (now - (mam._evWindowStart or 0)) >= 1.0 then
-                mam._evWindowStart = now
-                mam._evWindowCount = 0
+            if sellTravelActive then
+                local waitEnd = os.clock() + 3.0
+                while STATE.alive() and sellTravelActive and os.clock() < waitEnd do
+                    task.wait(0.15)
+                end
+                if not STATE.alive() then
+                    return false, "Module stopped"
+                end
             end
-            if (mam._evWindowCount or 0) >= 6 then
-                local waitLeft = math.max(0.08, 1.02 - (now - mam._evWindowStart))
-                task.wait(waitLeft)
-                now = os.clock()
-                mam._evWindowStart = now
-                mam._evWindowCount = 0
-            elseif (now - (mam._evLastAt or 0)) < 0.09 then
-                task.wait(0.09 - (now - (mam._evLastAt or 0)))
-                now = os.clock()
+            local now = os.clock()
+            local slotAt = math.max(now, mam._evNextSlotAt or 0)
+            mam._evNextSlotAt = slotAt + 0.14
+            local delaySec = slotAt - now
+            if delaySec > 0.005 then
+                task.wait(delaySec)
             end
             if not STATE.alive() then
                 return false, "Module stopped"
             end
-            mam._evLastAt = now
-            mam._evWindowCount = (mam._evWindowCount or 0) + 1
         end
         local ok, err = pcall(gs.SendEvent, eventName, ...)
         if not ok then
@@ -2789,16 +2789,18 @@ function M.init(ctx)
         local token = tapRockRunToken
         STATE.spawn(function()
             while STATE.alive() and mam.autoTapRock and tapRockRunToken == token do
-                if type(fireclickdetector) == "function" then
+                local inTradeHub = LocalPlayer:GetAttribute("MineInTradeHub") == true
+                local onPlotOrStay = (LocalPlayer:GetAttribute("MinePlotIndex") ~= nil) or mam.stayAtSellStand == true
+                if not sellTravelActive and not inTradeHub and onPlotOrStay and type(fireclickdetector) == "function" then
                     local node = pickTargetRockNode(mam.tapTarget or "lowest_hp")
-                    if node then
+                    if node and node.Parent and (tonumber(node:GetAttribute("NodeHP")) or 0) > 0 then
                         local cd = node:FindFirstChild("NodeClick") or node:FindFirstChildWhichIsA("ClickDetector", true)
-                        if cd and cd:IsA("ClickDetector") then
+                        if cd and cd.Parent and cd:IsA("ClickDetector") then
                             pcall(fireclickdetector, cd)
                         end
                     end
                 end
-                local waitSec = math.max(0.2, math.min(5, tonumber(mam.tapIntervalSec) or 0.5))
+                local waitSec = math.max(0.35, math.min(5, tonumber(mam.tapIntervalSec) or 0.5))
                 task.wait(waitSec)
             end
         end)
@@ -2888,7 +2890,8 @@ function M.init(ctx)
                     end
                     task.wait(4.0)
                 else
-                    task.wait(8.0)
+                    -- Tutorial is already finished; stop polling to save threads & CPU on cloud phones
+                    break
                 end
             end
         end)
@@ -5730,23 +5733,14 @@ function M.init(ctx)
         Telemetry.onRemoteConfig(applyRemoteControls)
     end
     -- =========================================================================
-    -- Live Telemetry (Pure-Executor UI Flush Loop + Separate Game Data Sync)
+    -- Live Telemetry (Reuses Core Telemetry FPS — zero duplicate RenderStepped)
     -- =========================================================================
-    local fpsFrames = 0
-    local fpsLastCheck = os.clock()
-    local fpsSampled = false
-
-    STATE.connect(RunService.RenderStepped, function(dt)
-        if not fpsSampled and type(dt) == "number" and dt > 0 then
-            fpsSampled = true
-            mam.fps = math.clamp(math.floor(1 / dt + 0.5), 1, 999)
-        end
-        fpsFrames = fpsFrames + 1
-        local now = os.clock()
-        if now - fpsLastCheck >= 1.5 then
-            mam.fps = math.clamp(math.floor(fpsFrames / (now - fpsLastCheck) + 0.5), 1, 999)
-            fpsFrames = 0
-            fpsLastCheck = now
+    STATE.spawn(function()
+        while STATE.alive() do
+            if Telemetry and type(Telemetry.getFps) == "function" then
+                mam.fps = Telemetry.getFps()
+            end
+            task.wait(2.0)
         end
     end)
 
@@ -6045,30 +6039,53 @@ function M.init(ctx)
                 or 0
             local dice = (mg and tonumber(mg.EnchantDice)) or 0
             local scrolls = (mg and tonumber(mg.SummonScrolls)) or 0
-            local foundCount = getIndexStats()
-            local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
-            local tradeableItems = collectTradeableItems()
-            local invCounts = {
-                Units = totalOwnedAll,
-                Artifacts = #tradeableItems,
-            }
-            local addedInv = 0
-            for _, item in ipairs(tradeableItems) do
-                local disp = tostring(item.display or item.key or "")
-                local dispLow = string.lower(disp)
-                local st = math.max(0, math.floor(tonumber(item.stock) or 0))
-                if dispLow == "gems" and st > gems then
-                    gems = st
-                elseif dispLow:find("enchanted dice", 1, true) and st > dice then
-                    dice = st
-                elseif dispLow:find("summon scroll", 1, true) and st > scrolls then
-                    scrolls = st
+
+            -- Cache heavy inventory & unit scans (15s TTL) so telemetry heartbeats stay ultra-light on Android cloud phones
+            local nowInv = os.clock()
+            local invCache = mam._telemetryInvCache
+            if not invCache or (nowInv - (invCache.at or 0)) >= 15 then
+                local foundCount = getIndexStats()
+                local _, totalOwnedAll = collectTradeableUnits(mam.targetUserId, "ALL")
+                local tradeableItems = collectTradeableItems()
+                local invCounts = {
+                    Units = totalOwnedAll,
+                    Artifacts = #tradeableItems,
+                }
+                local addedInv = 0
+                local maxGems, maxDice, maxScrolls = gems, dice, scrolls
+                for _, item in ipairs(tradeableItems) do
+                    local disp = tostring(item.display or item.key or "")
+                    local dispLow = string.lower(disp)
+                    local st = math.max(0, math.floor(tonumber(item.stock) or 0))
+                    if dispLow == "gems" and st > maxGems then
+                        maxGems = st
+                    elseif dispLow:find("enchanted dice", 1, true) and st > maxDice then
+                        maxDice = st
+                    elseif dispLow:find("summon scroll", 1, true) and st > maxScrolls then
+                        maxScrolls = st
+                    end
+                    if disp ~= "" and #disp <= 48 and addedInv < 50 then
+                        invCounts[disp] = st
+                        addedInv = addedInv + 1
+                    end
                 end
-                if disp ~= "" and #disp <= 48 and addedInv < 60 then
-                    invCounts[disp] = st
-                    addedInv = addedInv + 1
-                end
+                invCache = {
+                    at = nowInv,
+                    foundCount = foundCount,
+                    totalOwnedAll = totalOwnedAll,
+                    invCounts = invCounts,
+                    gems = maxGems,
+                    dice = maxDice,
+                    scrolls = maxScrolls,
+                }
+                mam._telemetryInvCache = invCache
             end
+            if invCache.gems and invCache.gems > gems then gems = invCache.gems end
+            if invCache.dice and invCache.dice > dice then dice = invCache.dice end
+            if invCache.scrolls and invCache.scrolls > scrolls then scrolls = invCache.scrolls end
+            local foundCount = invCache.foundCount or 0
+            local totalOwnedAll = invCache.totalOwnedAll or 0
+            local invCounts = invCache.invCounts or {}
             invCounts["Gems"] = tonumber(gems) or 0
             invCounts["Enchanted Dice"] = tonumber(dice) or 0
             invCounts["Summon Scroll"] = tonumber(scrolls) or 0
