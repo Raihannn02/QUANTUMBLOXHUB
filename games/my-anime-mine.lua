@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.0"
+    local HUB_VERSION = ctx.version or "v2.8.1"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -2793,14 +2793,14 @@ function M.init(ctx)
                 local onPlotOrStay = (LocalPlayer:GetAttribute("MinePlotIndex") ~= nil) or mam.stayAtSellStand == true
                 if not sellTravelActive and not inTradeHub and onPlotOrStay and type(fireclickdetector) == "function" then
                     local node = pickTargetRockNode(mam.tapTarget or "lowest_hp")
-                    if node and node.Parent and (tonumber(node:GetAttribute("NodeHP")) or 0) > 0 then
+                    if node and node.Parent and node.Name:match("^Node(%d+)$") and (tonumber(node:GetAttribute("NodeHP")) or 0) > 0 then
                         local cd = node:FindFirstChild("NodeClick") or node:FindFirstChildWhichIsA("ClickDetector", true)
-                        if cd and cd.Parent and cd:IsA("ClickDetector") then
-                            pcall(fireclickdetector, cd)
+                        if cd and cd.Parent and cd:IsA("ClickDetector") and (tonumber(cd.MaxActivationDistance) or 0) > 0 then
+                            pcall(fireclickdetector, cd, 0)
                         end
                     end
                 end
-                local waitSec = math.max(0.35, math.min(5, tonumber(mam.tapIntervalSec) or 0.5))
+                local waitSec = math.max(0.5, math.min(5, tonumber(mam.tapIntervalSec) or 0.5))
                 task.wait(waitSec)
             end
         end)
@@ -3075,7 +3075,20 @@ function M.init(ctx)
                                 local keysNow, unitsNow = collectAutoSellKeys(mgNow, inv)
                                 if #keysNow > 0 then
                                     unitsBefore = unitsNow
-                                    sendGameEvent("MineSellItems", keysNow)
+                                    -- Chunk MineSellItems into safe batches (max 60 keys) so oversized arrays never trip RakNet limits
+                                    local CHUNK_SIZE = 60
+                                    for startIdx = 1, #keysNow, CHUNK_SIZE do
+                                        if not isValid() then break end
+                                        local batch = {}
+                                        local endIdx = math.min(#keysNow, startIdx + CHUNK_SIZE - 1)
+                                        for j = startIdx, endIdx do
+                                            table.insert(batch, keysNow[j])
+                                        end
+                                        sendGameEvent("MineSellItems", batch)
+                                        if endIdx < #keysNow then
+                                            task.wait(0.25)
+                                        end
+                                    end
                                     -- Verify the server actually accepted the sale (inventory shrinks)
                                     local verifyDeadline = os.clock() + 2.0
                                     while isValid() and os.clock() < verifyDeadline do
@@ -5037,7 +5050,32 @@ function M.init(ctx)
     -- PERFORMANCE & SETTINGS (Anti AFK, FPS Boost, Low Graphics, Auto Reconnect)
     -- Uses weak-key tables (__mode = "k") so destroyed Instances never leak RAM
     -- =========================================================================
-    STATE.connect(LocalPlayer.Idled, function()
+    PR.disabledIdledConns = {}
+    local function syncAntiAfkIdledConnections(enabled)
+        if type(getconnections) ~= "function" then return end
+        if enabled then
+            local ok, conns = pcall(getconnections, LocalPlayer.Idled)
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if conn and conn ~= PR.ownIdledConn and type(conn.Disable) == "function" then
+                        local okDis = pcall(function() conn:Disable() end)
+                        if okDis then
+                            PR.disabledIdledConns[conn] = true
+                        end
+                    end
+                end
+            end
+        else
+            for conn in pairs(PR.disabledIdledConns) do
+                if conn and type(conn.Enable) == "function" then
+                    pcall(function() conn:Enable() end)
+                end
+            end
+            table.clear(PR.disabledIdledConns)
+        end
+    end
+
+    PR.ownIdledConn = STATE.connect(LocalPlayer.Idled, function()
         if not STATE.alive() or mam.antiAfk ~= true then return end
         pcall(function()
             local vu = game:GetService("VirtualUser")
@@ -5693,6 +5731,7 @@ function M.init(ctx)
 
         -- 10f. Performance & Settings Controls (Anti AFK, FPS Boost, Low Graphics, Auto Reconnect)
         mam.antiAfk = controls.antiAfk == true
+        syncAntiAfkIdledConnections(mam.antiAfk)
         mam.autoReconnect = controls.autoReconnect == true
         local nextFpsBoost = controls.fpsBoost == true
         if nextFpsBoost ~= mam.fpsBoost then
@@ -5969,6 +6008,7 @@ function M.init(ctx)
         PR.stopRewards()
         PR.setFpsBoost(false)
         PR.setLowGraphics(false)
+        syncAntiAfkIdledConnections(false)
         mam.antiAfk = false
         mam.fpsBoost = false
         mam.lowGraphics = false

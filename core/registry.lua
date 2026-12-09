@@ -32,7 +32,7 @@ Registry.GAMES = {
     {
         id = "my-anime-mine",
         name = "My Anime Mine",
-        version = "v2.8.0",
+        version = "v2.8.1",
         minimalistHud = true,
         placeIds = { 79389059854988 },
         gameIds = { 10740316645 },

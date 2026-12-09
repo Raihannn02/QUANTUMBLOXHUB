@@ -17,9 +17,9 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 20
-local DEFAULT_IDLE_INTERVAL = 38
-local MIN_INTERVAL = 12
+local DEFAULT_ACTIVE_INTERVAL = 30
+local DEFAULT_IDLE_INTERVAL = 48
+local MIN_INTERVAL = 15
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
@@ -55,6 +55,8 @@ local function createTelemetry(STATE, defaultGameId)
     local pendingEvents = {}
     local flushScheduled = false
     local httpInFlight = false
+    local lastPlayersHash = ""
+    local playersForceSyncAt = 0
     local started = false
 
     local function readConfig()
@@ -195,19 +197,28 @@ local function createTelemetry(STATE, defaultGameId)
             return false
         end
 
-        local serverPlayers = {}
+        local serverPlayers = nil
+        local playerIds = {}
+        local rawPlayers = {}
         local playerCount = 0
         for _, p in ipairs(Players:GetPlayers()) do
             if p ~= LocalPlayer then
                 playerCount = playerCount + 1
                 if playerCount <= 25 then
-                    table.insert(serverPlayers, {
+                    table.insert(playerIds, tostring(p.UserId))
+                    table.insert(rawPlayers, {
                         username = p.Name,
                         displayName = p.DisplayName,
                         userId = p.UserId,
                     })
                 end
             end
+        end
+        local playersHash = table.concat(playerIds, ",")
+        if playersHash ~= lastPlayersHash or (now - playersForceSyncAt) >= 120 or telemetry.pushCount == 0 then
+            serverPlayers = rawPlayers
+            lastPlayersHash = playersHash
+            playersForceSyncAt = now
         end
 
         local numericCurrency = tonumber(metrics.currency) or 0
@@ -260,11 +271,13 @@ local function createTelemetry(STATE, defaultGameId)
             Method = "POST",
             Headers = {
                 ["Content-Type"] = "application/json",
+                ["Connection"] = "close",
                 ["x-api-key"] = cfg.apiKey,
             },
             Body = body,
         })
         httpInFlight = false
+        body = nil
 
         local statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
         if okReq and statusCode >= 200 and statusCode < 300 then
