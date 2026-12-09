@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.5.0"
+    local HUB_VERSION = ctx.version or "v2.6.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -150,6 +150,11 @@ function M.init(ctx)
     mam.antiAfk = false
     mam.fpsBoost = false
     mam.lowGraphics = false
+    mam.autoReconnect = false
+    mam._evWindowStart = 0
+    mam._evWindowCount = 0
+    mam._evLastAt = 0
+    mam._plotNodesFolder = nil
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -350,6 +355,35 @@ function M.init(ctx)
         local gs = getModule("GameState")
         if not gs or type(gs.SendEvent) ~= "function" then
             return false, "GameState.SendEvent is unavailable"
+        end
+        -- Global Anti-Flood Event Pacer (prevents Error Code 256 burst disconnects on multi-instance cloud phones)
+        local evStr = tostring(eventName or "")
+        local isCritical = evStr:sub(1, 9) == "MineTrade"
+            or evStr == "MineSellItems"
+            or evStr == "MineTeleport"
+            or evStr == "MineRespondGift"
+            or evStr == "RespondGift"
+        if not isCritical then
+            local now = os.clock()
+            if (now - (mam._evWindowStart or 0)) >= 1.0 then
+                mam._evWindowStart = now
+                mam._evWindowCount = 0
+            end
+            if (mam._evWindowCount or 0) >= 6 then
+                local waitLeft = math.max(0.08, 1.02 - (now - mam._evWindowStart))
+                task.wait(waitLeft)
+                now = os.clock()
+                mam._evWindowStart = now
+                mam._evWindowCount = 0
+            elseif (now - (mam._evLastAt or 0)) < 0.09 then
+                task.wait(0.09 - (now - (mam._evLastAt or 0)))
+                now = os.clock()
+            end
+            if not STATE.alive() then
+                return false, "Module stopped"
+            end
+            mam._evLastAt = now
+            mam._evWindowCount = (mam._evWindowCount or 0) + 1
         end
         local ok, err = pcall(gs.SendEvent, eventName, ...)
         if not ok then
@@ -2685,6 +2719,11 @@ function M.init(ctx)
     end
 
     local function findMyPlotNodes()
+        local cached = mam._plotNodesFolder
+        if cached and cached.Parent then
+            return cached:GetChildren()
+        end
+        mam._plotNodesFolder = nil
         local mw = workspace:FindFirstChild("MineWorld")
         local plots = mw and mw:FindFirstChild("Plots")
         if not plots then
@@ -2693,7 +2732,11 @@ function M.init(ctx)
         for _, plot in ipairs(plots:GetChildren()) do
             if plot:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
                 local nf = plot:FindFirstChild("Nodes")
-                return nf and nf:GetChildren() or {}
+                if nf then
+                    mam._plotNodesFolder = nf
+                    return nf:GetChildren()
+                end
+                return {}
             end
         end
         return {}
@@ -4708,7 +4751,8 @@ function M.init(ctx)
     end)
 
     -- =========================================================================
-    -- PERFORMANCE & SETTINGS (Anti AFK, FPS Boost, Low Graphics — Safe & Reversible)
+    -- PERFORMANCE & SETTINGS (Anti AFK, FPS Boost, Low Graphics, Auto Reconnect)
+    -- Uses weak-key tables (__mode = "k") so destroyed Instances never leak RAM
     -- =========================================================================
     STATE.connect(LocalPlayer.Idled, function()
         if not STATE.alive() or mam.antiAfk ~= true then return end
@@ -4719,14 +4763,34 @@ function M.init(ctx)
         end)
     end)
 
+    PR.lastReconnectAt = 0
+    pcall(function()
+        local GuiService = game:GetService("GuiService")
+        local TeleportService = game:GetService("TeleportService")
+        STATE.connect(GuiService.ErrorMessageChanged, function(msg)
+            if not STATE.alive() or mam.autoReconnect ~= true then return end
+            if type(msg) ~= "string" or msg == "" then return end
+            local now = os.clock()
+            if (now - (PR.lastReconnectAt or 0)) < 12 then return end
+            PR.lastReconnectAt = now
+            STATE.spawn(function()
+                task.wait(4)
+                if not STATE.alive() or mam.autoReconnect ~= true then return end
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+            end)
+        end)
+    end)
+
     function PR.setFpsBoost(enabled)
         local Lighting = game:GetService("Lighting")
         if enabled then
             if not PR.savedFpsState then
                 PR.savedFpsState = {
                     globalShadows = Lighting.GlobalShadows,
-                    fx = {},
-                    effects = {},
+                    fx = setmetatable({}, { __mode = "k" }),
+                    effects = setmetatable({}, { __mode = "k" }),
                 }
             end
             pcall(function() Lighting.GlobalShadows = false end)
@@ -4780,8 +4844,8 @@ function M.init(ctx)
                 PR.savedLowGfxState = {
                     quality = curQ,
                     fogEnd = Lighting.FogEnd,
-                    parts = {},
-                    decals = {},
+                    parts = setmetatable({}, { __mode = "k" }),
+                    decals = setmetatable({}, { __mode = "k" }),
                 }
             end
             pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
@@ -5295,8 +5359,9 @@ function M.init(ctx)
             end
         end
 
-        -- 10f. Performance & Settings Controls (Anti AFK, FPS Boost, Low Graphics)
+        -- 10f. Performance & Settings Controls (Anti AFK, FPS Boost, Low Graphics, Auto Reconnect)
         mam.antiAfk = controls.antiAfk == true
+        mam.autoReconnect = controls.autoReconnect == true
         local nextFpsBoost = controls.fpsBoost == true
         if nextFpsBoost ~= mam.fpsBoost then
             mam.fpsBoost = nextFpsBoost
@@ -5323,7 +5388,7 @@ function M.init(ctx)
             if mam.autoSummon or mam.autoRollEnchant or mam.autoEquipBestEnchants then table.insert(activeList, "Summon") end
             if nowProgressActive then table.insert(activeList, "Progress") end
             if nowRewardsActive or mam.autoClaimIndexRewards or mam.autoDeclineGiftRequests then table.insert(activeList, "Rewards") end
-            if mam.antiAfk or mam.fpsBoost or mam.lowGraphics then table.insert(activeList, "Perf") end
+            if mam.antiAfk or mam.fpsBoost or mam.lowGraphics or mam.autoReconnect then table.insert(activeList, "Perf") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -5349,7 +5414,7 @@ function M.init(ctx)
         end
         fpsFrames = fpsFrames + 1
         local now = os.clock()
-        if now - fpsLastCheck >= 0.75 then
+        if now - fpsLastCheck >= 1.5 then
             mam.fps = math.clamp(math.floor(fpsFrames / (now - fpsLastCheck) + 0.5), 1, 999)
             fpsFrames = 0
             fpsLastCheck = now
@@ -5527,21 +5592,21 @@ function M.init(ctx)
         startAutoReadyLoop()
     end
 
-    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (identity stays 8)
+    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (reduced wakeup frequency for cloud phones)
     STATE.spawn(function()
         local lastFastAt = 0
         while STATE.alive() do
             local now = os.clock()
-            if now - lastFastAt >= 1 then
+            if now - lastFastAt >= 2.0 then
                 lastFastAt = now
                 updateFastTelemetry()
             end
             flushPendingUI()
-            task.wait(0.25)
+            task.wait(0.5)
         end
     end)
 
-    -- Loop 2 (Game Data Thread): Inventory, Index, RecentTrades & pending Auto Accept check (3s)
+    -- Loop 2 (Game Data Thread): Adaptive 3s while trading / 8s while farming or idle (saves CPU & RAM)
     STATE.spawn(function()
         syncSentFromRecentTrades()
         pcall(function()
@@ -5552,7 +5617,8 @@ function M.init(ctx)
             if mam.autoAcceptTrade and pendingRequest then
                 pcall(tryAutoAcceptPendingRequest)
             end
-            task.wait(3)
+            local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
+            task.wait(isTrading and 3.0 or 8.0)
         end
     end)
 
@@ -5583,6 +5649,8 @@ function M.init(ctx)
         mam.antiAfk = false
         mam.fpsBoost = false
         mam.lowGraphics = false
+        mam.autoReconnect = false
+        mam._plotNodesFolder = nil
         table.clear(PR.sessionRedeemedCodes)
         stopAutoReadyLoop()
         tradeSessionOwner = nil

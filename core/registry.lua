@@ -32,7 +32,7 @@ Registry.GAMES = {
     {
         id = "my-anime-mine",
         name = "My Anime Mine",
-        version = "v2.5.0",
+        version = "v2.6.0",
         placeIds = { 79389059854988 },
         gameIds = { 10740316645 },
         path = "games/my-anime-mine.lua",
