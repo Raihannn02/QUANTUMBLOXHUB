@@ -1,18 +1,17 @@
 --[[
-    QUANTUMBLOXHUB — Clean Workspace HUD & Top-Center Runtime Pill (v4.1.0)
+    QUANTUMBLOXHUB — Clean Workspace HUD & Top-Center Runtime Pill (v4.2.0)
     Modern, clean, responsive Midnight Navy + Sky Cyan overlay using assets/logo.png.
 
     Features:
       - Unified GothamSSm Typography across all headings, labels, metrics, and stats.
       - Pure Geometric Vector Icons (zero Unicode box/missing-glyph artifacts).
-      - Single-Item Sidebar: focused "Dashboard" item + live Roblox Headshot Avatar card.
-      - Clean Content Hierarchy:
-          * Official Game Banner (Game Icon + Name + Server Players + clean "CONNECTED" badge)
-          * 3-Column Core Metric Cards: FRAME RATE (FPS), LATENCY (ms), SESSION (real-time)
-          * Spacious 3x2 Player Statistics Grid (game-specific live metrics, zero trade clutter)
+      - Mobile & Multi-Tab Friendly:
+          * Auto-starts minimized to compact floating Pill on Touch/narrow/split-screen viewports
+          * Compact Pill chip + adaptive UIScale on narrow split screens (0 HUD obstruction)
+          * Compact single-column full Dashboard (< 640px) with 0.30 min UIScale & viewport drag-clamp
+          * Ghost Mode transparency toggle in Quick-Peek for 6+ multi-tab cloud phones
+      - Single-Item Sidebar: focused "Dashboard" item + live Roblox Headshot Avatar card (Desktop).
       - Pure-Executor HUD Bridge: stats flushed strictly on executor RenderStepped thread.
-      - Responsive UIScale adapting smoothly to Fullscreen & Windowed / Non-Fullscreen.
-      - Minimize to Top-Center Pill with Live Total Runtime + Quick-Peek Dropdown.
       - Full STATE.connect & STATE.onCleanup teardown (0 zombie threads, 0 console errors).
 ]]
 
@@ -300,21 +299,24 @@ function HUD.create(STATE, UI, opts)
     screenGui.Parent = parent
 
     -- =========================================================================
-    -- 1. WIDE WORKSPACE WINDOW (Base 860 x 476, dynamically scaled to Viewport)
+    -- 1. RESPONSIVE WORKSPACE WINDOW (Wide 860x476 Desktop / Compact 540x404 Split)
     -- =========================================================================
-    local BASE_W, BASE_H = 860, 476
+    local WIDE_W, WIDE_H = 860, 476
+    local COMPACT_W, COMPACT_H = 540, 404
     local SIDEBAR_W = 200
     local TOPBAR_H = 48
+    local activeCardW, activeCardH = WIDE_W, WIDE_H
 
     local card = Instance.new("Frame")
     card.Name = "HudCard"
     card.AnchorPoint = Vector2.new(0.5, 0.5)
-    card.Size = UDim2.fromOffset(BASE_W, BASE_H)
-    card.Position = UDim2.new(0.5, 0, 0.49, 0)
+    card.Size = UDim2.fromOffset(WIDE_W, WIDE_H)
+    card.Position = UDim2.new(0.5, 0, 0.5, 0)
     card.BackgroundColor3 = COLORS.Bg
     card.BackgroundTransparency = 0.03
     card.BorderSizePixel = 0
     card.ClipsDescendants = true
+    card.Visible = false
     card.Parent = screenGui
     addCorner(card, 16)
     addStroke(card, COLORS.AccentCyan, 1.3, 0.55)
@@ -592,6 +594,7 @@ function HUD.create(STATE, UI, opts)
     bannerTitle.Text = gameName
     applyFont(bannerTitle, FONTS.Bold, 16, COLORS.TextPrimary)
     bannerTitle.TextXAlignment = Enum.TextXAlignment.Left
+    bannerTitle.TextTruncate = Enum.TextTruncate.AtEnd
     bannerTitle.Parent = gameBanner
 
     local bannerMeta = Instance.new("TextLabel")
@@ -601,6 +604,7 @@ function HUD.create(STATE, UI, opts)
     bannerMeta.Text = string.format("%d / %d players  |  PlaceId %s", #Players:GetPlayers(), Players.MaxPlayers or 12, tostring(game.PlaceId))
     applyFont(bannerMeta, FONTS.Medium, 11, COLORS.TextMuted)
     bannerMeta.TextXAlignment = Enum.TextXAlignment.Left
+    bannerMeta.TextTruncate = Enum.TextTruncate.AtEnd
     bannerMeta.Parent = gameBanner
 
     -- Clean CONNECTED Badge (replaces WEB SYNCING)
@@ -752,19 +756,29 @@ function HUD.create(STATE, UI, opts)
     -- =========================================================================
     -- 2. TOP-CENTER MINIMIZED PILL + QUICK-PEEK TELEMETRY DROPDOWN
     -- =========================================================================
+    local PILL_WIDE_W, PILL_WIDE_H = 296, 42
+    local PILL_COMPACT_W, PILL_COMPACT_H = 198, 34
+    local PEEK_W, PEEK_H = 284, 178
+    local activePillW, activePillH = PILL_WIDE_W, PILL_WIDE_H
+
     local miniContainer = Instance.new("Frame")
     miniContainer.Name = "TopCenterRuntimePill"
     miniContainer.AnchorPoint = Vector2.new(0.5, 0)
     miniContainer.Position = UDim2.new(0.5, 0, 0, 8)
-    miniContainer.Size = UDim2.fromOffset(296, 42)
+    miniContainer.Size = UDim2.fromOffset(PILL_WIDE_W, PILL_WIDE_H)
     miniContainer.BackgroundTransparency = 1
     miniContainer.Visible = false
     miniContainer.Parent = screenGui
 
+    local miniScale = Instance.new("UIScale")
+    miniScale.Scale = 1
+    miniScale.Parent = miniContainer
+
     local miniPill = Instance.new("TextButton")
     miniPill.Name = "PillBar"
-    miniPill.Size = UDim2.fromOffset(296, 42)
-    miniPill.Position = UDim2.fromOffset(0, 0)
+    miniPill.AnchorPoint = Vector2.new(0.5, 0)
+    miniPill.Size = UDim2.fromOffset(PILL_WIDE_W, PILL_WIDE_H)
+    miniPill.Position = UDim2.new(0.5, 0, 0, 0)
     miniPill.BackgroundColor3 = COLORS.Bg
     miniPill.BackgroundTransparency = 0.04
     miniPill.BorderSizePixel = 0
@@ -772,7 +786,7 @@ function HUD.create(STATE, UI, opts)
     miniPill.AutoButtonColor = false
     miniPill.Parent = miniContainer
     addCorner(miniPill, 14)
-    addStroke(miniPill, COLORS.AccentCyan, 1.3, 0.45)
+    local miniPillStroke = addStroke(miniPill, COLORS.AccentCyan, 1.3, 0.45)
 
     local miniLogo = buildLogoBadge(miniPill, 26, 7, logoAsset)
     miniLogo.Position = UDim2.fromOffset(10, 8)
@@ -815,8 +829,9 @@ function HUD.create(STATE, UI, opts)
     -- Expandable Quick-Peek Dropdown below the Top-Center Pill
     local peekCard = Instance.new("Frame")
     peekCard.Name = "QuickPeekCard"
-    peekCard.Size = UDim2.fromOffset(296, 146)
-    peekCard.Position = UDim2.fromOffset(0, 48)
+    peekCard.AnchorPoint = Vector2.new(0.5, 0)
+    peekCard.Size = UDim2.fromOffset(PEEK_W, PEEK_H)
+    peekCard.Position = UDim2.new(0.5, 0, 0, PILL_WIDE_H + 6)
     peekCard.BackgroundColor3 = COLORS.Bg
     peekCard.BackgroundTransparency = 0.03
     peekCard.BorderSizePixel = 0
@@ -827,7 +842,7 @@ function HUD.create(STATE, UI, opts)
 
     -- 2 Mini Metric Tiles inside Peek Dropdown (FPS + LATENCY)
     local peekFpsBox = Instance.new("Frame")
-    peekFpsBox.Size = UDim2.new(0.5, -15, 0, 56)
+    peekFpsBox.Size = UDim2.new(0.5, -15, 0, 54)
     peekFpsBox.Position = UDim2.fromOffset(10, 10)
     peekFpsBox.BackgroundColor3 = COLORS.Card
     peekFpsBox.BorderSizePixel = 0
@@ -846,7 +861,7 @@ function HUD.create(STATE, UI, opts)
 
     local peekFpsVal = Instance.new("TextLabel")
     peekFpsVal.Size = UDim2.new(1, -16, 0, 24)
-    peekFpsVal.Position = UDim2.fromOffset(10, 24)
+    peekFpsVal.Position = UDim2.fromOffset(10, 22)
     peekFpsVal.BackgroundTransparency = 1
     peekFpsVal.Text = "60"
     applyFont(peekFpsVal, FONTS.Bold, 18, COLORS.Success)
@@ -854,7 +869,7 @@ function HUD.create(STATE, UI, opts)
     peekFpsVal.Parent = peekFpsBox
 
     local peekPingBox = Instance.new("Frame")
-    peekPingBox.Size = UDim2.new(0.5, -15, 0, 56)
+    peekPingBox.Size = UDim2.new(0.5, -15, 0, 54)
     peekPingBox.Position = UDim2.new(0.5, 5, 0, 10)
     peekPingBox.BackgroundColor3 = COLORS.Card
     peekPingBox.BorderSizePixel = 0
@@ -873,7 +888,7 @@ function HUD.create(STATE, UI, opts)
 
     local peekPingVal = Instance.new("TextLabel")
     peekPingVal.Size = UDim2.new(1, -16, 0, 24)
-    peekPingVal.Position = UDim2.fromOffset(10, 24)
+    peekPingVal.Position = UDim2.fromOffset(10, 22)
     peekPingVal.BackgroundTransparency = 1
     peekPingVal.Text = "0ms"
     applyFont(peekPingVal, FONTS.Bold, 18, COLORS.AccentCyan)
@@ -882,16 +897,16 @@ function HUD.create(STATE, UI, opts)
 
     -- CONNECTED status row inside Peek Dropdown
     local peekStatusRow = Instance.new("Frame")
-    peekStatusRow.Size = UDim2.new(1, -20, 0, 26)
-    peekStatusRow.Position = UDim2.fromOffset(10, 74)
+    peekStatusRow.Size = UDim2.new(1, -20, 0, 24)
+    peekStatusRow.Position = UDim2.fromOffset(10, 70)
     peekStatusRow.BackgroundColor3 = COLORS.Inset
     peekStatusRow.BorderSizePixel = 0
     peekStatusRow.Parent = peekCard
     addCorner(peekStatusRow, 7)
 
     local peekBadge = Instance.new("TextLabel")
-    peekBadge.Size = UDim2.fromOffset(82, 18)
-    peekBadge.Position = UDim2.fromOffset(5, 4)
+    peekBadge.Size = UDim2.fromOffset(82, 16)
+    peekBadge.Position = UDim2.fromOffset(4, 4)
     peekBadge.BackgroundColor3 = COLORS.SuccessBg
     peekBadge.Text = "CONNECTED"
     applyFont(peekBadge, FONTS.Bold, 9, COLORS.Success)
@@ -911,7 +926,7 @@ function HUD.create(STATE, UI, opts)
     -- Clean Restore Button (zero Unicode arrow boxes)
     local restoreBtn = Instance.new("TextButton")
     restoreBtn.Size = UDim2.new(1, -20, 0, 32)
-    restoreBtn.Position = UDim2.fromOffset(10, 106)
+    restoreBtn.Position = UDim2.fromOffset(10, 100)
     restoreBtn.BackgroundColor3 = COLORS.Surface
     restoreBtn.Text = "Back to Dashboard"
     applyFont(restoreBtn, FONTS.Bold, 11, COLORS.AccentCyan)
@@ -920,25 +935,265 @@ function HUD.create(STATE, UI, opts)
     addCorner(restoreBtn, 8)
     addStroke(restoreBtn, COLORS.AccentCyan, 1, 0.55)
 
+    -- Ghost Mode Toggle (Ultra-subtle pill opacity for dense multi-tab views)
+    local ghostBtn = Instance.new("TextButton")
+    ghostBtn.Size = UDim2.new(1, -20, 0, 30)
+    ghostBtn.Position = UDim2.fromOffset(10, 138)
+    ghostBtn.BackgroundColor3 = COLORS.Inset
+    ghostBtn.Text = "Ghost Mode: OFF"
+    applyFont(ghostBtn, FONTS.SemiBold, 10, COLORS.TextMuted)
+    ghostBtn.AutoButtonColor = false
+    ghostBtn.Parent = peekCard
+    addCorner(ghostBtn, 8)
+    local ghostStroke = addStroke(ghostBtn, COLORS.Border, 1, 0.35)
+
     -- =========================================================================
-    -- 3. DYNAMIC FULLSCREEN / WINDOWED RESPONSIVE SCALING
+    -- 3. DYNAMIC FULLSCREEN / MULTI-TAB RESPONSIVE LAYOUT & SCALING
     -- =========================================================================
-    local function applyResponsiveScale()
+    local function getViewportSize()
         local cam = workspace.CurrentCamera
         if not cam then
+            return Vector2.new(0, 0)
+        end
+        return cam.ViewportSize
+    end
+
+    local function shouldStartMinimized()
+        if opts.startMinimized ~= nil then
+            return opts.startMinimized == true
+        end
+        if UserInputService.TouchEnabled then
+            return true
+        end
+        local vp = getViewportSize()
+        if vp.X > 0 and vp.Y > 0 and (vp.X < 900 or vp.Y < 560) then
+            return true
+        end
+        return false
+    end
+
+    local minimized = shouldStartMinimized()
+    local peekOpen = false
+    local ghostMode = false
+    local compactCardActive = nil
+    local compactPillActive = nil
+    local expandListeners = {}
+    local savedWidePos = card.Position
+    local savedMiniPos = UDim2.new(0.5, 0, 0, 6)
+    local miniHasCustomPos = false
+
+    local function clampCardPosition(targetPos)
+        local vp = getViewportSize()
+        if vp.X <= 0 or vp.Y <= 0 then
+            return targetPos
+        end
+        local halfW = (activeCardW * cardScale.Scale) * 0.5
+        local halfH = (activeCardH * cardScale.Scale) * 0.5
+        local minX = math.min(vp.X * 0.5, halfW + 4)
+        local maxX = math.max(vp.X * 0.5, vp.X - halfW - 4)
+        local minY = math.min(vp.Y * 0.5, halfH + 4)
+        local maxY = math.max(vp.Y * 0.5, vp.Y - halfH - 4)
+        local absX = targetPos.X.Scale * vp.X + targetPos.X.Offset
+        local absY = targetPos.Y.Scale * vp.Y + targetPos.Y.Offset
+        return UDim2.new(
+            0,
+            math.floor(math.clamp(absX, minX, maxX) + 0.5),
+            0,
+            math.floor(math.clamp(absY, minY, maxY) + 0.5)
+        )
+    end
+
+    local function getMiniDimensions()
+        local w = peekOpen and math.max(activePillW, PEEK_W) or activePillW
+        local h = peekOpen and (activePillH + 6 + PEEK_H) or activePillH
+        return w, h
+    end
+
+    local function clampMiniPosition(targetPos)
+        local vp = getViewportSize()
+        if vp.X <= 0 or vp.Y <= 0 then
+            return targetPos
+        end
+        local w, h = getMiniDimensions()
+        local halfW = (w * miniScale.Scale) * 0.5
+        local scaledH = h * miniScale.Scale
+        local minX = math.min(vp.X * 0.5, halfW + 4)
+        local maxX = math.max(vp.X * 0.5, vp.X - halfW - 4)
+        local maxY = math.max(4, vp.Y - scaledH - 6)
+        local absX = targetPos.X.Scale * vp.X + targetPos.X.Offset
+        local absY = targetPos.Y.Scale * vp.Y + targetPos.Y.Offset
+        return UDim2.new(
+            0,
+            math.floor(math.clamp(absX, minX, maxX) + 0.5),
+            0,
+            math.floor(math.clamp(absY, 4, maxY) + 0.5)
+        )
+    end
+
+    local function applyCardLayout(compact)
+        if compactCardActive == compact then
             return
         end
-        local vp = cam.ViewportSize
+        compactCardActive = compact
+        activeCardW = compact and COMPACT_W or WIDE_W
+        activeCardH = compact and COMPACT_H or WIDE_H
+        sidebar.Visible = not compact
+        if compact then
+            topBrand.Size = UDim2.fromOffset(124, 28)
+            topBrand.Position = UDim2.fromOffset(48, 10)
+            topGamePill.Position = UDim2.fromOffset(176, 11)
+            topGamePill.Size = UDim2.fromOffset(200, 26)
+            topFpsLbl.Position = UDim2.new(1, -156, 0, 11)
+            content.Size = UDim2.new(1, -28, 1, -(TOPBAR_H + 22))
+            content.Position = UDim2.fromOffset(14, TOPBAR_H + 10)
+            pageSub.Visible = false
+            gameBanner.Position = UDim2.fromOffset(0, 32)
+            gameBanner.Size = UDim2.new(1, 0, 0, 66)
+            metricsRow.Position = UDim2.fromOffset(0, 108)
+            metricsRow.Size = UDim2.new(1, 0, 0, 76)
+            statsHeading.Position = UDim2.fromOffset(0, 194)
+            tileGrid.Position = UDim2.fromOffset(0, 216)
+            tileGrid.Size = UDim2.new(1, 0, 0, 124)
+            statsFallbackVal.Position = UDim2.fromOffset(0, 216)
+            statsFallbackVal.Size = UDim2.new(1, 0, 0, 124)
+            for idx = 1, 6 do
+                local row = math.floor((idx - 1) / 3)
+                local col = (idx - 1) % 3
+                local t = tileRefs[idx].frame
+                t.Size = UDim2.new(1 / 3, -6, 0, 58)
+                t.Position = UDim2.new(col / 3, col == 0 and 0 or (col == 1 and 3 or 6), 0, row * 64)
+            end
+        else
+            topBrand.Size = UDim2.fromOffset(148, 28)
+            topBrand.Position = UDim2.fromOffset(50, 10)
+            topGamePill.Position = UDim2.fromOffset(SIDEBAR_W + 18, 11)
+            topGamePill.Size = UDim2.fromOffset(168, 26)
+            topFpsLbl.Position = UDim2.new(1, -162, 0, 11)
+            content.Size = UDim2.new(1, -(SIDEBAR_W + 36), 1, -(TOPBAR_H + 34))
+            content.Position = UDim2.fromOffset(SIDEBAR_W + 18, TOPBAR_H + 16)
+            pageSub.Visible = true
+            gameBanner.Position = UDim2.fromOffset(0, 52)
+            gameBanner.Size = UDim2.new(1, 0, 0, 74)
+            metricsRow.Position = UDim2.fromOffset(0, 138)
+            metricsRow.Size = UDim2.new(1, 0, 0, 86)
+            statsHeading.Position = UDim2.fromOffset(0, 238)
+            tileGrid.Position = UDim2.fromOffset(0, 264)
+            tileGrid.Size = UDim2.new(1, 0, 0, 138)
+            statsFallbackVal.Position = UDim2.fromOffset(0, 264)
+            statsFallbackVal.Size = UDim2.new(1, 0, 0, 138)
+            for idx = 1, 6 do
+                local row = math.floor((idx - 1) / 3)
+                local col = (idx - 1) % 3
+                local t = tileRefs[idx].frame
+                t.Size = UDim2.new(1 / 3, -7, 0, 64)
+                t.Position = UDim2.new(col / 3, col == 0 and 0 or (col == 1 and 3 or 7), 0, row * 72)
+            end
+        end
+        if not minimized then
+            card.Size = UDim2.fromOffset(activeCardW, activeCardH)
+        end
+    end
+
+    local function applyPillLayout(compact)
+        if compactPillActive == compact then
+            return
+        end
+        compactPillActive = compact
+        activePillW = compact and PILL_COMPACT_W or PILL_WIDE_W
+        activePillH = compact and PILL_COMPACT_H or PILL_WIDE_H
+        miniPill.Size = UDim2.fromOffset(activePillW, activePillH)
+        peekCard.Position = UDim2.new(0.5, 0, 0, activePillH + 6)
+        if compact then
+            miniLogo.Size = UDim2.fromOffset(22, 22)
+            miniLogo.Position = UDim2.fromOffset(8, 6)
+            miniTitle.Text = "QB HUB"
+            miniTitle.Size = UDim2.fromOffset(66, 18)
+            miniTitle.Position = UDim2.fromOffset(36, 8)
+            miniSub.Visible = false
+            miniRuntime.Position = UDim2.new(1, -90, 0, 0)
+            miniRuntime.Size = UDim2.fromOffset(58, 34)
+            miniChevronSlot.Position = UDim2.new(1, -28, 0, 0)
+            miniChevronSlot.Size = UDim2.fromOffset(24, 34)
+        else
+            miniLogo.Size = UDim2.fromOffset(26, 26)
+            miniLogo.Position = UDim2.fromOffset(10, 8)
+            miniTitle.Text = "QUANTUMBLOXHUB"
+            miniTitle.Size = UDim2.fromOffset(136, 16)
+            miniTitle.Position = UDim2.fromOffset(44, 6)
+            miniSub.Visible = true
+            miniRuntime.Position = UDim2.new(1, -102, 0, 0)
+            miniRuntime.Size = UDim2.fromOffset(68, 42)
+            miniChevronSlot.Position = UDim2.new(1, -30, 0, 0)
+            miniChevronSlot.Size = UDim2.fromOffset(26, 42)
+        end
+    end
+
+    local function applyGhostVisuals()
+        if ghostMode then
+            miniPill.BackgroundTransparency = 0.62
+            miniPillStroke.Transparency = 0.78
+            miniTitle.TextTransparency = 0.32
+            miniSub.TextTransparency = 0.42
+            miniRuntime.TextTransparency = 0.25
+            ghostBtn.Text = "Ghost Mode: ON"
+            ghostBtn.TextColor3 = COLORS.AccentCyan
+            ghostStroke.Color = COLORS.AccentCyan
+        else
+            miniPill.BackgroundTransparency = 0.04
+            miniPillStroke.Transparency = 0.45
+            miniTitle.TextTransparency = 0
+            miniSub.TextTransparency = 0
+            miniRuntime.TextTransparency = 0
+            ghostBtn.Text = "Ghost Mode: OFF"
+            ghostBtn.TextColor3 = COLORS.TextMuted
+            ghostStroke.Color = COLORS.Border
+        end
+    end
+
+    local function applyResponsiveScale()
+        local vp = getViewportSize()
         if vp.X <= 0 or vp.Y <= 0 then
             return
         end
-        local maxScaleW = (vp.X * 0.74) / BASE_W
-        local maxScaleH = (vp.Y * 0.70) / BASE_H
-        local targetScale = math.clamp(math.min(maxScaleW, maxScaleH), 0.58, 1.24)
-        cardScale.Scale = targetScale
+        local wantCompactCard = (vp.X < 640 or vp.Y < 420)
+        local wantCompactPill = (vp.X < 620)
+        applyCardLayout(wantCompactCard)
+        applyPillLayout(wantCompactPill)
+
+        local maxScaleW = (vp.X * (wantCompactCard and 0.90 or 0.78)) / activeCardW
+        local maxScaleH = (vp.Y * (wantCompactCard and 0.84 or 0.74)) / activeCardH
+        cardScale.Scale = math.clamp(math.min(maxScaleW, maxScaleH), 0.30, 1.24)
+        if not minimized then
+            card.Position = clampCardPosition(card.Position)
+            savedWidePos = card.Position
+        end
+
+        local miniW, miniH = getMiniDimensions()
+        miniContainer.Size = UDim2.fromOffset(miniW, miniH)
+        local pillMaxW = vp.X * (peekOpen and 0.88 or 0.62)
+        local pillMaxH = vp.Y * (peekOpen and 0.84 or 0.22)
+        miniScale.Scale = math.clamp(math.min(pillMaxW / miniW, pillMaxH / miniH, 1.0), 0.50, 1.0)
+        if minimized then
+            if miniHasCustomPos then
+                savedMiniPos = clampMiniPosition(savedMiniPos)
+                miniContainer.Position = savedMiniPos
+            else
+                miniContainer.Position = UDim2.new(0.5, 0, 0, 6)
+            end
+        end
     end
 
     applyResponsiveScale()
+    applyGhostVisuals()
+    if minimized then
+        card.Visible = false
+        miniContainer.Visible = true
+    else
+        card.Size = UDim2.fromOffset(activeCardW, activeCardH)
+        card.Visible = true
+        miniContainer.Visible = false
+    end
+
     local camConn = nil
     local function bindCameraViewport()
         if camConn then
@@ -956,32 +1211,6 @@ function HUD.create(STATE, UI, opts)
         applyResponsiveScale()
     end)
 
-    -- Smooth Minimize / Expand + Peek Dropdown State + Draggable Pill Position
-    local minimized = false
-    local peekOpen = false
-    local expandListeners = {}
-    local savedWidePos = card.Position
-    local savedMiniPos = UDim2.new(0.5, 0, 0, 8)
-    local miniHasCustomPos = false
-
-    local function clampMiniPosition(targetPos)
-        local cam = workspace.CurrentCamera
-        if not cam then
-            return targetPos
-        end
-        local vp = cam.ViewportSize
-        if vp.X <= 0 or vp.Y <= 0 then
-            return targetPos
-        end
-        local halfW = 148
-        local pillH = 42
-        local absX = targetPos.X.Scale * vp.X + targetPos.X.Offset
-        local absY = targetPos.Y.Scale * vp.Y + targetPos.Y.Offset
-        local clampedX = math.clamp(absX, halfW + 6, math.max(halfW + 6, vp.X - halfW - 6))
-        local clampedY = math.clamp(absY, 4, math.max(4, vp.Y - pillH - 8))
-        return UDim2.new(0, math.floor(clampedX + 0.5), 0, math.floor(clampedY + 0.5))
-    end
-
     local function notifyExpandListeners()
         for _, fn in ipairs(expandListeners) do
             task.spawn(function()
@@ -994,8 +1223,12 @@ function HUD.create(STATE, UI, opts)
         peekOpen = flag == true
         peekCard.Visible = peekOpen
         miniChevron.Rotation = peekOpen and 180 or 0
-        miniContainer.Size = peekOpen and UDim2.fromOffset(296, 198) or UDim2.fromOffset(296, 42)
+        applyResponsiveScale()
         if peekOpen then
+            if miniHasCustomPos then
+                savedMiniPos = clampMiniPosition(savedMiniPos)
+                miniContainer.Position = savedMiniPos
+            end
             notifyExpandListeners()
         end
     end
@@ -1008,12 +1241,13 @@ function HUD.create(STATE, UI, opts)
             TweenService:Create(
                 card,
                 TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                { Size = UDim2.fromOffset(BASE_W, TOPBAR_H), BackgroundTransparency = 0.4 }
+                { Size = UDim2.fromOffset(activeCardW, TOPBAR_H), BackgroundTransparency = 0.4 }
             ):Play()
             task.delay(0.16, function()
                 if STATE.alive() and minimized then
                     card.Visible = false
-                    local destPos = miniHasCustomPos and clampMiniPosition(savedMiniPos) or UDim2.new(0.5, 0, 0, 8)
+                    applyResponsiveScale()
+                    local destPos = miniHasCustomPos and clampMiniPosition(savedMiniPos) or UDim2.new(0.5, 0, 0, 6)
                     miniContainer.Position = UDim2.new(destPos.X.Scale, destPos.X.Offset, 0, -48)
                     miniContainer.Visible = true
                     TweenService:Create(
@@ -1026,15 +1260,15 @@ function HUD.create(STATE, UI, opts)
         else
             setPeekOpen(false)
             miniContainer.Visible = false
-            card.Position = savedWidePos
-            card.Size = UDim2.fromOffset(BASE_W, TOPBAR_H)
+            applyResponsiveScale()
+            card.Position = clampCardPosition(savedWidePos)
+            card.Size = UDim2.fromOffset(activeCardW, TOPBAR_H)
             card.BackgroundTransparency = 0.25
             card.Visible = true
-            applyResponsiveScale()
             TweenService:Create(
                 card,
                 TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
-                { Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundTransparency = 0.03 }
+                { Size = UDim2.fromOffset(activeCardW, activeCardH), BackgroundTransparency = 0.03 }
             ):Play()
             notifyExpandListeners()
         end
@@ -1103,8 +1337,12 @@ function HUD.create(STATE, UI, opts)
     STATE.connect(restoreBtn.MouseButton1Click, function()
         setMinimized(false)
     end)
+    STATE.connect(ghostBtn.MouseButton1Click, function()
+        ghostMode = not ghostMode
+        applyGhostVisuals()
+    end)
 
-    -- Draggable Workspace Topbar
+    -- Draggable Workspace Topbar (Clamped inside Viewport so Minimize/Close remain reachable)
     local dragging = false
     local dragStart, startPos
     STATE.connect(header.InputBegan, function(input)
@@ -1119,12 +1357,13 @@ function HUD.create(STATE, UI, opts)
         if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
             or input.UserInputType == Enum.UserInputType.Touch) then
             local delta = input.Position - dragStart
-            card.Position = UDim2.new(
+            card.Position = clampCardPosition(UDim2.new(
                 startPos.X.Scale,
                 startPos.X.Offset + delta.X,
                 startPos.Y.Scale,
                 startPos.Y.Offset + delta.Y
-            )
+            ))
+            savedWidePos = card.Position
         end
     end)
     STATE.connect(UserInputService.InputEnded, function(input)
