@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.3 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.4 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.3"
+    local HUB_VERSION = ctx.version or "v1.2.4"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -451,16 +451,13 @@ function M.init(ctx)
                             end
                         end
 
-                        local wantAuto = c.replaySameStage and "repeat" or true
-                        if d.storyAuto ~= wantAuto and storyUI and type(storyUI.SetAuto) == "function" then
-                            pcall(storyUI.SetAuto, wantAuto)
-                        end
-
                         local inStory = storyUI and type(storyUI.InStory) == "function" and select(2, pcall(storyUI.InStory)) == true
+                        local prog = nil
                         local targetStage = math.max(1, math.floor(tonumber(c.stageToReplay) or 1))
                         if not c.replaySameStage and storyMod and type(storyMod.Prog) == "function" and type(storyMod.Unlocked) == "function" then
-                            local okP, prog = pcall(storyMod.Prog, d, diffId)
-                            if okP and type(prog) == "table" then
+                            local okP, p = pcall(storyMod.Prog, d, diffId)
+                            if okP and type(p) == "table" then
+                                prog = p
                                 local w2Open = type(storyMod.World2Open) == "function" and select(2, pcall(storyMod.World2Open, d)) == true
                                 local maxStage = (w2Open and tonumber(storyMod.Count)) or tonumber(storyMod.Count1) or 45
                                 local found = nil
@@ -483,20 +480,42 @@ function M.init(ctx)
                             end
                         end
 
-                        -- Story Power Gate check (prevents looping into unwinnable stages)
-                        local powerGateBlocked = false
-                        if c.storyPowerGate and storyMod and type(storyMod.RecPower) == "function" then
-                            local okRec, recPow = pcall(storyMod.RecPower, targetStage, diffId)
-                            local curPow = tonumber(LocalPlayer:GetAttribute("Power")) or 0
-                            local minPct = math.max(10, math.min(300, tonumber(c.storyRecommendedPowerPct) or 95))
-                            if okRec and type(recPow) == "number" and recPow > 0 and curPow > 0 then
-                                if curPow < (recPow * (minPct / 100)) then
-                                    powerGateBlocked = true
+                        -- Story Power Gate helper
+                        local curPow = tonumber(LocalPlayer:GetAttribute("Power")) or 0
+                        local minPct = math.max(10, math.min(300, tonumber(c.storyRecommendedPowerPct) or 95))
+                        local function passesPowerGate(stageNum)
+                            if not c.storyPowerGate then
+                                return true
+                            end
+                            if storyMod and type(storyMod.RecPower) == "function" and curPow > 0 then
+                                local okRec, recPow = pcall(storyMod.RecPower, stageNum, diffId)
+                                if okRec and type(recPow) == "number" and recPow > 0 then
+                                    return curPow >= (recPow * (minPct / 100))
+                                end
+                            end
+                            return true
+                        end
+
+                        local powerGateBlocked = not passesPowerGate(targetStage)
+                        local farmFallbackStage = nil
+                        if powerGateBlocked and not c.replaySameStage and c.modePriority == "Story First" and prog and storyMod and type(storyMod.Unlocked) == "function" then
+                            -- Smart Story First Farm: pick highest unlocked Story stage that passes Power Gate
+                            -- so the player keeps farming XP Scrolls, Gems, Ore & Boss Gear in Story until ready for targetStage!
+                            for s = targetStage - 1, 1, -1 do
+                                if storyMod.Unlocked(prog, s) and passesPowerGate(s) then
+                                    farmFallbackStage = s
+                                    break
                                 end
                             end
                         end
 
-                        if powerGateBlocked then
+                        local effectiveStage = farmFallbackStage or targetStage
+                        local effectiveAuto = (c.replaySameStage or farmFallbackStage ~= nil) and "repeat" or true
+                        if d.storyAuto ~= effectiveAuto and storyUI and type(storyUI.SetAuto) == "function" then
+                            pcall(storyUI.SetAuto, effectiveAuto)
+                        end
+
+                        if powerGateBlocked and not farmFallbackStage then
                             if inStory and c.fallbackInfiniteWaves then
                                 setCooldown("auto_story", 10)
                                 safeInvoke("Story", "leave")
@@ -509,27 +528,27 @@ function M.init(ctx)
                                     or ("Story Standby (Power Gate S" .. tostring(targetStage) .. ")")
                                 setCooldown("auto_story", 8)
                             end
-                        elseif not inStory then
-                            apl.lastStoryStage = targetStage
+                        elseif not inStory or (apl.lastStoryStage and apl.lastStoryStage ~= effectiveStage and not farmFallbackStage) then
+                            apl.lastStoryStage = effectiveStage
                             apl.lastStoryDiffName = tostring(c.storyDifficulty or "Normal")
                             apl.activeBattleOwner = "STORY"
-                            apl.activeModeLabel = c.replaySameStage
-                                and ("Story Replay S" .. tostring(targetStage))
-                                or ("Auto Story S" .. tostring(targetStage))
+                            apl.activeModeLabel = farmFallbackStage
+                                and ("Story Farm S" .. tostring(farmFallbackStage) .. " (Gate S" .. tostring(targetStage) .. ")")
+                                or (c.replaySameStage and ("Story Replay S" .. tostring(effectiveStage)) or ("Auto Story S" .. tostring(effectiveStage)))
                             setCooldown("auto_story", 6)
-                            local okS, resS = safeInvoke("Story", "start", targetStage, diffId)
+                            local okS, resS = safeInvoke("Story", "start", effectiveStage, diffId)
                             if okS and type(resS) == "table" and resS.ok == false then
                                 -- Server rejected start (e.g. locked or busy); backoff cleanly
                                 setCooldown("auto_story", 10)
                                 apl.activeBattleOwner = nil
                             end
                         else
-                            apl.lastStoryStage = targetStage
+                            apl.lastStoryStage = effectiveStage
                             apl.lastStoryDiffName = tostring(c.storyDifficulty or "Normal")
                             apl.activeBattleOwner = "STORY"
-                            apl.activeModeLabel = c.replaySameStage
-                                and ("In Story Replay S" .. tostring(targetStage))
-                                or ("In Story S" .. tostring(targetStage))
+                            apl.activeModeLabel = farmFallbackStage
+                                and ("In Story Farm S" .. tostring(farmFallbackStage) .. " (Gate S" .. tostring(targetStage) .. ")")
+                                or (c.replaySameStage and ("In Story Replay S" .. tostring(effectiveStage)) or ("In Story S" .. tostring(effectiveStage)))
                         end
                     end
                 end
