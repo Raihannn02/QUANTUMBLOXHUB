@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.2"
+    local HUB_VERSION = ctx.version or "v2.8.3"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -6023,13 +6023,34 @@ function M.init(ctx)
         startAutoReadyLoop()
     end
 
-    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (skips heavy scans when HUD minimized)
+    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (safe fallback if old hud.lua lacks isExpanded)
+    local function isHudVisibleNow()
+        if not hudView then
+            return false
+        end
+        if type(hudView.isExpanded) == "function" then
+            return hudView.isExpanded() == true
+        end
+        return true
+    end
+
+    if hudView and type(hudView.onExpand) == "function" then
+        hudView.onExpand(function()
+            if STATE.alive() then
+                updateInventoryAndHistory()
+                updateFastTelemetry()
+            end
+        end)
+    end
+
     STATE.spawn(function()
         local lastFastAt = 0
+        updateFastTelemetry()
+        flushPendingUI()
         while STATE.alive() do
             local now = os.clock()
             local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
-            local hudExpanded = hudView and type(hudView.isExpanded) == "function" and hudView.isExpanded()
+            local hudExpanded = isHudVisibleNow()
             if hudExpanded or isTrading then
                 if now - lastFastAt >= 2.5 then
                     lastFastAt = now
@@ -6044,16 +6065,18 @@ function M.init(ctx)
         end
     end)
 
-    -- Loop 2 (Game Data Thread): 3s trading / 10s HUD expanded / 25s HUD minimized (saves CPU & RAM on cloud phones)
+    -- Loop 2 (Game Data Thread): Always updates once immediately at startup + on HUD restore, then 3s trading / 10s expanded / 25s minimized
     STATE.spawn(function()
         syncSentFromRecentTrades()
         pcall(function()
             queueDropdown("itemDropdown", buildItemDropdownValues())
         end)
+        local didInitialStats = false
         while STATE.alive() do
             local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
-            local hudExpanded = hudView and type(hudView.isExpanded) == "function" and hudView.isExpanded()
-            if hudExpanded or isTrading then
+            local hudExpanded = isHudVisibleNow()
+            if (not didInitialStats) or hudExpanded or isTrading then
+                didInitialStats = true
                 updateInventoryAndHistory()
             end
             if mam.autoAcceptTrade and pendingRequest then

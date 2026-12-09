@@ -959,6 +959,7 @@ function HUD.create(STATE, UI, opts)
     -- Smooth Minimize / Expand + Peek Dropdown State + Draggable Pill Position
     local minimized = false
     local peekOpen = false
+    local expandListeners = {}
     local savedWidePos = card.Position
     local savedMiniPos = UDim2.new(0.5, 0, 0, 8)
     local miniHasCustomPos = false
@@ -981,11 +982,22 @@ function HUD.create(STATE, UI, opts)
         return UDim2.new(0, math.floor(clampedX + 0.5), 0, math.floor(clampedY + 0.5))
     end
 
+    local function notifyExpandListeners()
+        for _, fn in ipairs(expandListeners) do
+            task.spawn(function()
+                pcall(fn)
+            end)
+        end
+    end
+
     local function setPeekOpen(flag)
         peekOpen = flag == true
         peekCard.Visible = peekOpen
         miniChevron.Rotation = peekOpen and 180 or 0
         miniContainer.Size = peekOpen and UDim2.fromOffset(296, 198) or UDim2.fromOffset(296, 42)
+        if peekOpen then
+            notifyExpandListeners()
+        end
     end
 
     local function setMinimized(nextMin)
@@ -1024,6 +1036,7 @@ function HUD.create(STATE, UI, opts)
                 TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out),
                 { Size = UDim2.fromOffset(BASE_W, BASE_H), BackgroundTransparency = 0.03 }
             ):Play()
+            notifyExpandListeners()
         end
     end
 
@@ -1274,6 +1287,12 @@ function HUD.create(STATE, UI, opts)
 
     function api.isExpanded()
         return (not minimized) or peekOpen
+    end
+
+    function api.onExpand(fn)
+        if type(fn) == "function" then
+            table.insert(expandListeners, fn)
+        end
     end
 
     return api
