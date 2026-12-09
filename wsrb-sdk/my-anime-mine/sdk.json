@@ -1,0 +1,78 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB My Anime Mine",
+  "places": [79389059854988],
+  "start": "loaded",
+  "sections": [
+    {
+      "title": "License",
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
+    },
+    {
+      "title": "Core Automation",
+      "help": "Runs ultra-light SDK automation (~1.2 tabs, 0 game LocalScripts) synced with Web Remote Control."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License",
+      "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "FollowWebRemote",
+      "label": "Follow Web Remote Config",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation",
+      "help": "Sync toggle states live from QUANTUMBLOXHUB Dashboard when assigned."
+    },
+    {
+      "key": "AutoTapRocks",
+      "label": "Auto Tap Rocks",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoTakeChest",
+      "label": "Auto Take Chest",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoEquipBestMiners",
+      "label": "Auto Equip Best Miners",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoClaimRewards",
+      "label": "Auto Claim Rewards",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    }
+  ],
+  "stats": [
+    { "name": "License", "numeric": false },
+    { "name": "RemoteRev", "numeric": true },
+    { "name": "Actions", "numeric": true }
+  ],
+  "retain": [
+    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"] },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSyncV2"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "ConfirmLoad"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "PlayerClientLoaded"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "RequestData"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "UseCode"] },
+    { "keep": [{ "named": "NodeClick" }] }
+  ]
+}

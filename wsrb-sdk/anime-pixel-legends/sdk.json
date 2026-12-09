@@ -1,0 +1,77 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB Anime Pixel Legends",
+  "places": [127888232241302],
+  "start": "loaded",
+  "sections": [
+    {
+      "title": "License",
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
+    },
+    {
+      "title": "Core Automation",
+      "help": "Runs ultra-light SDK automation (~1.2 tabs, 0 game LocalScripts) synced with Web Remote Control."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License",
+      "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "FollowWebRemote",
+      "label": "Follow Web Remote Config",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoBattleSpeed",
+      "label": "Keep Auto Battle & 2x Speed",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoFreeSummon",
+      "label": "Auto Free Summon",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoClaimRewards",
+      "label": "Auto Claim Rewards",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    },
+    {
+      "key": "AutoGuildCheckIn",
+      "label": "Auto Guild Check-In",
+      "kind": "toggle",
+      "default": true,
+      "section": "Core Automation"
+    }
+  ],
+  "stats": [
+    { "name": "License", "numeric": false },
+    { "name": "RemoteRev", "numeric": true },
+    { "name": "Actions", "numeric": true }
+  ],
+  "retain": [
+    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"] },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Setting"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Story"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Roll"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Equip"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Claims"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Guild"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Tavern"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Codes"] }
+  ]
+}

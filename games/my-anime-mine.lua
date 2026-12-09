@@ -5467,6 +5467,20 @@ function M.init(ctx)
         end
     end
 
+    -- In headless mode (_G.QBH_HEADLESS), immediately disable game-side visual FX via MineLagToggles
+    -- without allocating a heavy workspace:GetDescendants() traversal.
+    if (type(getgenv) == "function" and getgenv().QBH_HEADLESS == true) or _G.QBH_HEADLESS == true then
+        STATE.spawn(function()
+            task.wait(1)
+            if not STATE.alive() then return end
+            local lagMod = getModule("MineLagToggles")
+            if type(lagMod) == "table" and type(lagMod.SetAll) == "function" then
+                pcall(lagMod.SetAll, true)
+            end
+            pcall(function() game:GetService("Lighting").GlobalShadows = false end)
+        end)
+    end
+
     local function applyRemoteControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
