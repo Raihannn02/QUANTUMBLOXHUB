@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.7.0"
+    local HUB_VERSION = ctx.version or "v2.7.1"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -4823,13 +4823,27 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- 6. Auto Event Claim (official MineEventsConfig.Events.Claim = "MineEventsClaim", id, tier, index)
+                    -- 6. Auto Event Claim (official MineEventsConfig.Events.Claim = "MineEventsClaim", evId, tierIdx, rewardIdx)
+                    -- Verified via live mg.Events.Recs: rec.C[tierIdx] = full-tier bool, rec.CM[tierIdx] = per-reward bitmask
                     if mam.autoEventClaim and (cooldownUntil.eventClaim or 0) <= now then
                         local evCfg = getModule("MineEventsConfig")
                         local evRecs = type(mg.Events) == "table" and type(mg.Events.Recs) == "table" and mg.Events.Recs or nil
                         local claimedAnyEv = false
                         if type(evCfg) == "table" and evRecs then
                             local claimEvName = (type(evCfg.Events) == "table" and evCfg.Events.Claim) or "MineEventsClaim"
+                            local sc = getModule("ServerClock")
+                            local nowUnix = (type(sc) == "table" and type(sc.Now) == "function" and select(2, pcall(sc.Now))) or os.time()
+                            local activeMap = {}
+                            if type(evCfg.Active) == "function" then
+                                local okAct, actList = pcall(evCfg.Active, nowUnix)
+                                if okAct and type(actList) == "table" then
+                                    for _, a in ipairs(actList) do
+                                        if type(a) == "table" and (a.Id or a.id) and a.Key then
+                                            activeMap[tostring(a.Id or a.id)] = tostring(a.Key)
+                                        end
+                                    end
+                                end
+                            end
                             for evId, rec in pairs(evRecs) do
                                 if not (STATE.alive() and mam.autoEventClaim and PR.rewardsRunToken == token) then
                                     break
@@ -4837,42 +4851,33 @@ function M.init(ctx)
                                 if type(evId) == "string" and type(rec) == "table" then
                                     local pts = tonumber(rec.P) or 0
                                     if pts > 0 then
-                                        local runKey = nil
-                                        if type(evCfg.ParseId) == "function" then
-                                            local okP, a, b, c = pcall(evCfg.ParseId, evId)
-                                            if okP then
-                                                runKey = (type(a) == "table" and (a.Key or a.Run)) or (type(c) == "string" and c) or (type(b) == "string" and b) or nil
-                                            end
-                                        end
-                                        if not runKey then
-                                            runKey = evId:match(":([^:]+)$")
-                                        end
+                                        local runKey = activeMap[evId] or evId:match(":([^:]+)$")
                                         local spec = runKey and type(evCfg.Catalog) == "table" and evCfg.Catalog[runKey] or nil
                                         if type(spec) == "table" then
-                                            local tierTables = {}
-                                            if type(evCfg.Thresholds) == "function" then
-                                                local okT, th = pcall(evCfg.Thresholds, spec, rec.ZK or rec.Z)
-                                                if okT and type(th) == "table" then
-                                                    tierTables["Main"] = { thresholds = th, mask = (type(rec.C) == "table" and tonumber(rec.C.Main or rec.C[1])) or tonumber(rec.C) or 0 }
-                                                end
-                                            end
-                                            if type(evCfg.MilestoneLadder) == "function" then
-                                                local okM, mTh = pcall(evCfg.MilestoneLadder, spec, rec.ZK or rec.Z)
-                                                if okM and type(mTh) == "table" then
-                                                    tierTables["Milestone"] = { thresholds = mTh, mask = (type(rec.CM) == "table" and tonumber(rec.CM.Milestone or rec.CM[1])) or tonumber(rec.CM) or 0 }
-                                                end
-                                            end
-                                            for tierName, info in pairs(tierTables) do
-                                                for idx, reqPts in ipairs(info.thresholds) do
-                                                    local need = type(reqPts) == "table" and (tonumber(reqPts.Points or reqPts.Goal or reqPts[1]) or 0) or (tonumber(reqPts) or 0)
-                                                    if need > 0 and pts >= need then
-                                                        local already = info.mask > 0 and bit32.btest(info.mask, bit32.lshift(1, idx - 1))
-                                                        local cdKey = "ev:" .. evId .. ":" .. tierName .. ":" .. tostring(idx)
-                                                        if not already and (cooldownUntil[cdKey] or 0) <= now then
-                                                            cooldownUntil[cdKey] = now + 30
-                                                            sendGameEvent(claimEvName, evId, tierName, idx)
-                                                            claimedAnyEv = true
-                                                            task.wait(0.35)
+                                            local okTh, thresholds = pcall(evCfg.Thresholds, spec, rec.Z or rec.ZK)
+                                            local okTr, tiers = pcall(evCfg.Tiers, spec)
+                                            if okTh and type(thresholds) == "table" then
+                                                local recC = type(rec.C) == "table" and rec.C or {}
+                                                local recCM = type(rec.CM) == "table" and rec.CM or {}
+                                                for tierIdx, reqPts in ipairs(thresholds) do
+                                                    if not (STATE.alive() and mam.autoEventClaim and PR.rewardsRunToken == token) then
+                                                        break
+                                                    end
+                                                    local need = tonumber(reqPts) or 0
+                                                    local fullClaimed = (recC[tierIdx] == true) or (recC[tostring(tierIdx)] == true)
+                                                    if need > 0 and pts >= need and not fullClaimed then
+                                                        local tierDef = (okTr and type(tiers) == "table") and tiers[tierIdx] or nil
+                                                        local rewardCount = (type(tierDef) == "table" and type(tierDef.Rewards) == "table" and #tierDef.Rewards > 0) and #tierDef.Rewards or 1
+                                                        local mask = tonumber(recCM[tierIdx] or recCM[tostring(tierIdx)]) or 0
+                                                        for rIdx = 1, rewardCount do
+                                                            local bitClaimed = mask > 0 and bit32.btest(mask, bit32.lshift(1, rIdx - 1))
+                                                            local cdKey = "ev:" .. evId .. ":" .. tostring(tierIdx) .. ":" .. tostring(rIdx)
+                                                            if not bitClaimed and (cooldownUntil[cdKey] or 0) <= now then
+                                                                cooldownUntil[cdKey] = now + 20
+                                                                sendGameEvent(claimEvName, evId, tierIdx, rIdx)
+                                                                claimedAnyEv = true
+                                                                task.wait(0.35)
+                                                            end
                                                         end
                                                     end
                                                 end
@@ -4882,7 +4887,7 @@ function M.init(ctx)
                                 end
                             end
                         end
-                        cooldownUntil.eventClaim = now + (claimedAnyEv and 8 or 25)
+                        cooldownUntil.eventClaim = now + (claimedAnyEv and 6 or 20)
                     end
 
                     -- 7. Auto Claim Trial (official MineTrialConfig.ClaimableTiers + ClaimKey + MineTrialClaim)
