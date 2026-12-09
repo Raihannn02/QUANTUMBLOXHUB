@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.6.4"
+    local HUB_VERSION = ctx.version or "v2.7.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -141,6 +141,9 @@ function M.init(ctx)
     mam.autoClaimDailyQuests = false
     mam.autoClaimGroupBuff = false
     mam.autoDeclineGiftRequests = false
+    mam.autoEventClaim = false
+    mam.smartTrial = false
+    mam.autoClaimTrial = false
     mam.customCodeInput = ""
     mam.lastRedeemCodeNonce = 0
 
@@ -3166,10 +3169,25 @@ function M.init(ctx)
         return nil
     end
 
-    local function getUnitPowerScore(charName)
+    local function getUnitPowerScore(charName, level)
+        if type(charName) ~= "string" or charName == "" then
+            return 0
+        end
+        local cfg = getModule("MineConfig")
+        if type(cfg) == "table" and type(cfg.GetCharacterDamage) == "function" then
+            local okD, dmg = pcall(cfg.GetCharacterDamage, charName, tonumber(level) or 1)
+            if okD and type(dmg) == "number" and dmg > 0 then
+                return dmg
+            end
+        end
         local info = getItemInfoSafe(charName)
         if type(info) ~= "table" then
             return 0
+        end
+        local tier = tonumber(info.MineTier) or 0
+        local mult = tonumber(info.MineDamageMult) or 1
+        if tier > 0 or mult > 1 then
+            return tier * 1000 + mult * 100
         end
         return tonumber(info.Damage or info.BaseDamage or info.Power or info.Strength or info.DPS) or 0
     end
@@ -3187,15 +3205,24 @@ function M.init(ctx)
         local inv = getModule("MineInventory")
         local cfg = getModule("MineConfig")
         if not mg or not inv or type(inv.Collect) ~= "function" then
-            return false
+            return false, ""
         end
         local placedCount = 0
         local weakestPower = nil
         if type(mg.Holders) == "table" then
-            for _, hv in pairs(mg.Holders) do
+            for hk, hv in pairs(mg.Holders) do
                 if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
                     placedCount = placedCount + 1
-                    local pw = getUnitPowerScore(hv.CharName)
+                    local pw = nil
+                    if type(cfg) == "table" and type(cfg.GetHolderDamage) == "function" then
+                        local okH, hd = pcall(cfg.GetHolderDamage, mg, hk)
+                        if okH and type(hd) == "number" and hd > 0 then
+                            pw = hd
+                        end
+                    end
+                    if not pw then
+                        pw = getUnitPowerScore(hv.CharName, hv.Level)
+                    end
                     if weakestPower == nil or pw < weakestPower then
                         weakestPower = pw
                     end
@@ -3206,36 +3233,47 @@ function M.init(ctx)
         local lockedSet = getLockedEquippedKeySet(mg)
         local okC, entries = pcall(inv.Collect, mg, "All")
         if not okC or type(entries) ~= "table" then
-            return false
+            return false, ""
         end
+        local hasUpgrade = false
+        local totalChars = 0
+        local maxCandPower = 0
         for _, e in ipairs(entries) do
             if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and not lockedSet[e.Key] and (tonumber(e.Count) or 0) > 0 then
+                totalChars = totalChars + (tonumber(e.Count) or 0)
                 local cname = tostring(e.Name or e.Display or e.Key)
                 local info = getItemInfoSafe(cname)
-                local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
+                local isAce = type(info) == "table" and (info.MineRole == "Ace" or info.Role == "Ace" or info.IsAce == true or info.Ace == true)
                 if not isAce then
-                    if placedCount < unlockedSlots or weakestPower == nil then
-                        return true
+                    local candPow = getUnitPowerScore(cname, e.Level)
+                    if candPow > maxCandPower then
+                        maxCandPower = candPow
                     end
-                    if getUnitPowerScore(cname) > weakestPower then
-                        return true
+                    if placedCount < unlockedSlots or weakestPower == nil or candPow > weakestPower then
+                        hasUpgrade = true
                     end
                 end
             end
         end
-        return false
+        local sig = tostring(placedCount) .. "/" .. tostring(unlockedSlots) .. ":" .. tostring(totalChars) .. ":" .. tostring(math.floor(maxCandPower))
+        return hasUpgrade, sig
     end
 
     local function startAutoEquipBestMinersLoop()
         equipBestRunToken = equipBestRunToken + 1
         local token = equipBestRunToken
         STATE.spawn(function()
+            local lastInvSig = nil
             while STATE.alive() and mam.autoEquipBestMiners and equipBestRunToken == token do
                 local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
-                if not busyTrading then
+                if not busyTrading and not sellTravelActive then
                     local mg = getMineData()
-                    if mg and mg.TutorialDone == true and hasBetterMinerAvailable(mg) then
-                        runEquipBestMiners()
+                    if mg and mg.TutorialDone == true then
+                        local hasBetter, invSig = hasBetterMinerAvailable(mg)
+                        if hasBetter or (invSig ~= "" and invSig ~= lastInvSig) then
+                            lastInvSig = invSig
+                            runEquipBestMiners()
+                        end
                     end
                 end
                 local waitSec = math.max(5, math.min(120, tonumber(mam.equipBestIntervalSec) or 15))
@@ -4240,6 +4278,9 @@ function M.init(ctx)
             or mam.autoClaimMailbox == true
             or mam.autoClaimDailyQuests == true
             or mam.autoClaimGroupBuff == true
+            or mam.autoEventClaim == true
+            or mam.smartTrial == true
+            or mam.autoClaimTrial == true
     end
 
     function PR.resolveZoneFromLabel(cfg, label)
@@ -4604,6 +4645,9 @@ function M.init(ctx)
         mam.autoClaimDailyQuests = false
         mam.autoClaimGroupBuff = false
         mam.autoDeclineGiftRequests = false
+    mam.autoEventClaim = false
+    mam.smartTrial = false
+    mam.autoClaimTrial = false
     end
 
     function PR.runRedeemCustomCode(codeStr)
@@ -4777,6 +4821,130 @@ function M.init(ctx)
                                     end
                                 end
                             end
+                        end
+                    end
+                    -- 6. Auto Event Claim (official MineEventsConfig.Events.Claim = "MineEventsClaim", id, tier, index)
+                    if mam.autoEventClaim and (cooldownUntil.eventClaim or 0) <= now then
+                        local evCfg = getModule("MineEventsConfig")
+                        local evRecs = type(mg.Events) == "table" and type(mg.Events.Recs) == "table" and mg.Events.Recs or nil
+                        local claimedAnyEv = false
+                        if type(evCfg) == "table" and evRecs then
+                            local claimEvName = (type(evCfg.Events) == "table" and evCfg.Events.Claim) or "MineEventsClaim"
+                            for evId, rec in pairs(evRecs) do
+                                if not (STATE.alive() and mam.autoEventClaim and PR.rewardsRunToken == token) then
+                                    break
+                                end
+                                if type(evId) == "string" and type(rec) == "table" then
+                                    local pts = tonumber(rec.P) or 0
+                                    if pts > 0 then
+                                        local runKey = nil
+                                        if type(evCfg.ParseId) == "function" then
+                                            local okP, a, b, c = pcall(evCfg.ParseId, evId)
+                                            if okP then
+                                                runKey = (type(a) == "table" and (a.Key or a.Run)) or (type(c) == "string" and c) or (type(b) == "string" and b) or nil
+                                            end
+                                        end
+                                        if not runKey then
+                                            runKey = evId:match(":([^:]+)$")
+                                        end
+                                        local spec = runKey and type(evCfg.Catalog) == "table" and evCfg.Catalog[runKey] or nil
+                                        if type(spec) == "table" then
+                                            local tierTables = {}
+                                            if type(evCfg.Thresholds) == "function" then
+                                                local okT, th = pcall(evCfg.Thresholds, spec, rec.ZK or rec.Z)
+                                                if okT and type(th) == "table" then
+                                                    tierTables["Main"] = { thresholds = th, mask = (type(rec.C) == "table" and tonumber(rec.C.Main or rec.C[1])) or tonumber(rec.C) or 0 }
+                                                end
+                                            end
+                                            if type(evCfg.MilestoneLadder) == "function" then
+                                                local okM, mTh = pcall(evCfg.MilestoneLadder, spec, rec.ZK or rec.Z)
+                                                if okM and type(mTh) == "table" then
+                                                    tierTables["Milestone"] = { thresholds = mTh, mask = (type(rec.CM) == "table" and tonumber(rec.CM.Milestone or rec.CM[1])) or tonumber(rec.CM) or 0 }
+                                                end
+                                            end
+                                            for tierName, info in pairs(tierTables) do
+                                                for idx, reqPts in ipairs(info.thresholds) do
+                                                    local need = type(reqPts) == "table" and (tonumber(reqPts.Points or reqPts.Goal or reqPts[1]) or 0) or (tonumber(reqPts) or 0)
+                                                    if need > 0 and pts >= need then
+                                                        local already = info.mask > 0 and bit32.btest(info.mask, bit32.lshift(1, idx - 1))
+                                                        local cdKey = "ev:" .. evId .. ":" .. tierName .. ":" .. tostring(idx)
+                                                        if not already and (cooldownUntil[cdKey] or 0) <= now then
+                                                            cooldownUntil[cdKey] = now + 30
+                                                            sendGameEvent(claimEvName, evId, tierName, idx)
+                                                            claimedAnyEv = true
+                                                            task.wait(0.35)
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        cooldownUntil.eventClaim = now + (claimedAnyEv and 8 or 25)
+                    end
+
+                    -- 7. Auto Claim Trial (official MineTrialConfig.ClaimableTiers + ClaimKey + MineTrialClaim)
+                    if mam.autoClaimTrial and (cooldownUntil.trialClaim or 0) <= now then
+                        local trialCfg = getModule("MineTrialConfig")
+                        local trialData = type(mg.Trial) == "table" and mg.Trial or nil
+                        local claimedTrial = false
+                        if type(trialCfg) == "table" and trialData then
+                            local isUnlocked = type(trialCfg.Unlocked) ~= "function" or select(2, pcall(trialCfg.Unlocked, mg)) == true
+                            if isUnlocked and type(trialCfg.ClaimableTiers) == "function" then
+                                local okCT, tiers = pcall(trialCfg.ClaimableTiers, trialData)
+                                if okCT and type(tiers) == "table" and #tiers > 0 then
+                                    local ladderKey = tostring(trialData.Ladder or (type(trialCfg.LadderKey) == "function" and select(2, pcall(trialCfg.LadderKey))) or "Z10")
+                                    local claimEv = (type(trialCfg.Events) == "table" and trialCfg.Events.Claim) or "MineTrialClaim"
+                                    for _, tIdx in ipairs(tiers) do
+                                        local cKey = (type(trialCfg.ClaimKey) == "function" and select(2, pcall(trialCfg.ClaimKey, tIdx, ladderKey))) or tIdx
+                                        local already = type(trialCfg.IsClaimed) == "function" and select(2, pcall(trialCfg.IsClaimed, trialData, cKey)) == true
+                                        local cdKey = "trial:" .. tostring(cKey)
+                                        if cKey ~= nil and not already and (cooldownUntil[cdKey] or 0) <= now then
+                                            cooldownUntil[cdKey] = now + 30
+                                            sendGameEvent(claimEv, cKey)
+                                            claimedTrial = true
+                                            task.wait(0.35)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        cooldownUntil.trialClaim = now + (claimedTrial and 8 or 25)
+                    end
+
+                    -- 8. Smart Trial (official MineTrialConfig.Unlocked + IsMax + MineTrialStart — zero spam if locked/active/maxed)
+                    if mam.smartTrial and (cooldownUntil.smartTrial or 0) <= now then
+                        local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                        if not busyTrading and not sellTravelActive then
+                            local trialCfg = getModule("MineTrialConfig")
+                            local trialData = type(mg.Trial) == "table" and mg.Trial or {}
+                            if type(trialCfg) == "table" then
+                                local isUnlocked = type(trialCfg.Unlocked) == "function" and select(2, pcall(trialCfg.Unlocked, mg)) == true
+                                if not isUnlocked then
+                                    cooldownUntil.smartTrial = now + 60
+                                else
+                                    local sc = getModule("ServerClock")
+                                    local nowUnix = (type(sc) == "table" and type(sc.Now) == "function" and select(2, pcall(sc.Now))) or os.time()
+                                    local attempt = type(trialData.Attempt) == "table" and trialData.Attempt or nil
+                                    local endsAt = attempt and (tonumber(attempt.EndsAt) or 0) or 0
+                                    local isMaxed = type(trialCfg.IsMax) == "function" and select(2, pcall(trialCfg.IsMax, trialData)) == true
+                                    if endsAt > nowUnix then
+                                        cooldownUntil.smartTrial = now + math.min(60, math.max(10, endsAt - nowUnix))
+                                    elseif isMaxed then
+                                        cooldownUntil.smartTrial = now + 120
+                                    else
+                                        local startEv = (type(trialCfg.Events) == "table" and trialCfg.Events.Start) or "MineTrialStart"
+                                        sendGameEvent(startEv)
+                                        cooldownUntil.smartTrial = now + 45
+                                    end
+                                end
+                            else
+                                cooldownUntil.smartTrial = now + 60
+                            end
+                        else
+                            cooldownUntil.smartTrial = now + 10
                         end
                     end
                 end
@@ -5430,6 +5598,9 @@ function M.init(ctx)
         mam.autoClaimDailyQuests = controls.autoClaimDailyQuests == true
         mam.autoClaimGroupBuff = controls.autoClaimGroupBuff == true
         mam.autoDeclineGiftRequests = controls.autoDeclineGiftRequests == true
+        mam.autoEventClaim = controls.autoEventClaim == true
+        mam.smartTrial = controls.smartTrial == true
+        mam.autoClaimTrial = controls.autoClaimTrial == true
         mam.customCodeInput = type(controls.customCodeInput) == "string"
             and controls.customCodeInput:gsub("^%s+", ""):gsub("%s+$", "")
             or ""
