@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.3.1"
+    local HUB_VERSION = ctx.version or "v2.4.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -122,6 +122,29 @@ function M.init(ctx)
     mam.targetEnchant = ""
     mam.autoEquipBestEnchants = false
     mam.rollSummonX10 = false
+
+    -- Progress (Research, Upgrades, and Zones) configuration (all toggles default OFF)
+    mam.autoResearch = false
+    mam.autoUpgradeTapPower = false
+    mam.autoBuyMinerSlots = false
+    mam.autoUnlockBestZone = false
+    mam.autoColossusMaxLevel = false
+    mam.travelZone = "Z1 The Underground"
+    mam.lastTravelZoneNonce = 0
+    mam.autoExpandPlotAnnex = false
+    mam.autoEquipBestGear = false
+    mam.lastTeleportPlotNonce = 0
+    mam.lastTeleportHubNonce = 0
+
+    -- Rewards (Claims, Daily Rewards, and Codes) configuration (all toggles default OFF)
+    mam.autoRedeemCodes = false
+    mam.autoDailySpin = false
+    mam.autoClaimMailbox = false
+    mam.autoClaimDailyQuests = false
+    mam.autoClaimGroupBuff = false
+    mam.autoDeclineGiftRequests = false
+    mam.customCodeInput = ""
+    mam.lastRedeemCodeNonce = 0
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2469,6 +2492,9 @@ function M.init(ctx)
     local autoSummonRunToken = 0
     local autoRollEnchantRunToken = 0
     local autoEquipEnchantsRunToken = 0
+    local progressRunToken = 0
+    local rewardsRunToken = 0
+    local sessionRedeemedCodes = {}
 
     -- =========================================================================
     -- Item Buyer (Sell Stand) Proximity Helpers
@@ -4115,6 +4141,543 @@ function M.init(ctx)
         end)
     end
 
+    -- =========================================================================
+    -- PROGRESS (Research, Upgrades, and Zones) & REWARDS Engines
+    -- Official Safe Events (Zero hookmetamethod / __namecall), Check Availability First
+    -- =========================================================================
+    local function isAnyProgressEnabled()
+        return mam.autoResearch == true
+            or mam.autoUpgradeTapPower == true
+            or mam.autoBuyMinerSlots == true
+            or mam.autoUnlockBestZone == true
+            or mam.autoColossusMaxLevel == true
+            or mam.autoExpandPlotAnnex == true
+            or mam.autoEquipBestGear == true
+    end
+
+    local function isAnyRewardsEnabled()
+        return mam.autoRedeemCodes == true
+            or mam.autoDailySpin == true
+            or mam.autoClaimMailbox == true
+            or mam.autoClaimDailyQuests == true
+            or mam.autoClaimGroupBuff == true
+    end
+
+    local function resolveZoneFromLabel(cfg, label)
+        local clean = tostring(label or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        local idxNum = tonumber(clean:match("^[Zz](%d+)")) or tonumber(clean:match("[Zz]one%s+(%d+)"))
+        local nameOnly = clean:gsub("^[Zz]%d+%s+", ""):gsub("^[Zz]one%s+%d+%s*%-*%s*", "")
+        local lowName = string.lower(nameOnly)
+        if cfg and type(cfg.Zones) == "table" then
+            if idxNum and type(cfg.Zones[idxNum]) == "table" then
+                local z = cfg.Zones[idxNum]
+                return z.Key or z.Id or z.Name or idxNum, idxNum, tostring(z.Name or clean)
+            end
+            for i, z in ipairs(cfg.Zones) do
+                if type(z) == "table" then
+                    local zn = string.lower(tostring(z.Name or ""))
+                    local zk = string.lower(tostring(z.Key or z.Id or ""))
+                    if (lowName ~= "" and (zn == lowName or zk == lowName)) or (idxNum and i == idxNum) then
+                        return z.Key or z.Id or z.Name or i, i, tostring(z.Name or clean)
+                    end
+                end
+            end
+        end
+        return idxNum or clean, idxNum or 1, clean ~= "" and clean or "Z1 The Underground"
+    end
+
+    local function runTravelToZone(zoneLabel)
+        local mg = getMineData()
+        local cfg = getModule("MineConfig")
+        local zoneKey, zoneIdx, displayName = resolveZoneFromLabel(cfg, zoneLabel)
+        if mg and type(mg.UnlockedZones) == "table" then
+            local unlocked = mg.UnlockedZones[zoneKey] == true
+                or mg.UnlockedZones[zoneIdx] == true
+                or mg.UnlockedZones[tostring(zoneIdx)] == true
+                or zoneIdx <= 1
+            if not unlocked then
+                queueNotify("Zone Travel", displayName .. " is still locked.", 3)
+                return false
+            end
+        end
+        local ok = sendGameEvent("MineTravelZone", zoneKey)
+        if ok then
+            queueNotify("Zone Travel", "Traveling to " .. displayName .. ".", 3)
+        end
+        return ok
+    end
+
+    local function runTeleportToPlot()
+        local ok = sendGameEvent("MineTeleportPlot")
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local plots = workspace:FindFirstChild("Plots") or workspace:FindFirstChild("MinePlots")
+            if plots then
+                for _, p in ipairs(plots:GetChildren()) do
+                    local ownerAttr = p:GetAttribute("Owner") or p:GetAttribute("UserId") or p:GetAttribute("OwnerId")
+                    if ownerAttr == LocalPlayer.UserId or ownerAttr == LocalPlayer.Name or p.Name == LocalPlayer.Name then
+                        local spawnPart = p:FindFirstChild("Spawn") or p:FindFirstChild("Teleport") or p:FindFirstChildWhichIsA("BasePart", true)
+                        if spawnPart and spawnPart:IsA("BasePart") then
+                            pcall(function()
+                                char:PivotTo(spawnPart.CFrame + Vector3.new(0, 4, 0))
+                                hrp.AssemblyLinearVelocity = Vector3.zero
+                            end)
+                            break
+                        end
+                    end
+                end
+            end
+        end
+        queueNotify("Plot & Gear", "Teleported to Plot.", 3)
+        return ok
+    end
+
+    local function runTeleportToHub()
+        local ok = sendGameEvent("MineTeleportHub")
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local target = workspace:FindFirstChild("HubSpawn")
+                or workspace:FindFirstChild("SpawnLocation")
+                or workspace:FindFirstChild("SellStand")
+            if target then
+                local cf = target:IsA("BasePart") and target.CFrame or (target:IsA("Model") and target:GetPivot())
+                if cf then
+                    pcall(function()
+                        char:PivotTo(cf + Vector3.new(0, 4, 0))
+                        hrp.AssemblyLinearVelocity = Vector3.zero
+                    end)
+                end
+            end
+        end
+        queueNotify("Plot & Gear", "Teleported to Hub.", 3)
+        return ok
+    end
+
+    local function stopProgress()
+        progressRunToken = progressRunToken + 1
+        mam.autoResearch = false
+        mam.autoUpgradeTapPower = false
+        mam.autoBuyMinerSlots = false
+        mam.autoUnlockBestZone = false
+        mam.autoColossusMaxLevel = false
+        mam.autoExpandPlotAnnex = false
+        mam.autoEquipBestGear = false
+    end
+
+    local function startProgressLoop()
+        progressRunToken = progressRunToken + 1
+        local token = progressRunToken
+        STATE.spawn(function()
+            local cooldownUntil = {}
+            while STATE.alive() and isAnyProgressEnabled() and progressRunToken == token do
+                local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
+                local d2 = (not busyTrading) and getFullPlayerData() or nil
+                local mg = d2 and type(d2.MineGame) == "table" and d2.MineGame or getMineData()
+                local cfg = getModule("MineConfig")
+                local now = os.clock()
+
+                if mg and mg.TutorialDone == true and cfg then
+                    local money = (d2 and tonumber(d2.Money)) or getPlayerMoney()
+                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
+                    local spendable = math.max(0, money * (1 - reservePct / 100))
+
+                    -- 1. Auto Research (Cheapest Node First)
+                    if mam.autoResearch and (cooldownUntil.research or 0) <= now then
+                        local resMod = getModule("MineResearchConfig")
+                        local nodes = (type(resMod) == "table" and (resMod.Nodes or resMod.Tree)) or cfg.ResearchNodes or cfg.Research
+                        local ownedRes = type(mg.Research) == "table" and mg.Research or (type(mg.ResearchLevels) == "table" and mg.ResearchLevels or {})
+                        if type(nodes) == "table" then
+                            local bestNode, bestCost = nil, nil
+                            for k, node in pairs(nodes) do
+                                if type(node) == "table" then
+                                    local nodeId = node.Id or node.Key or k
+                                    local curLv = tonumber(ownedRes[nodeId]) or 0
+                                    local maxLv = tonumber(node.MaxLevel or node.Max) or 1
+                                    local prereqOk = true
+                                    if type(node.Requires) == "string" and node.Requires ~= "" then
+                                        prereqOk = (tonumber(ownedRes[node.Requires]) or 0) > 0
+                                    elseif type(node.Requires) == "table" then
+                                        for _, reqId in ipairs(node.Requires) do
+                                            if (tonumber(ownedRes[reqId]) or 0) <= 0 then
+                                                prereqOk = false
+                                                break
+                                            end
+                                        end
+                                    end
+                                    if curLv < maxLv and prereqOk and (cooldownUntil["res:" .. tostring(nodeId)] or 0) <= now then
+                                        local cost = nil
+                                        if type(resMod) == "table" and type(resMod.GetCost) == "function" then
+                                            local okC, cVal = pcall(resMod.GetCost, nodeId, curLv)
+                                            if okC and type(cVal) == "number" then cost = cVal end
+                                        elseif type(node.Cost) == "number" then
+                                            cost = node.Cost
+                                        elseif type(node.Costs) == "table" then
+                                            cost = tonumber(node.Costs[curLv + 1])
+                                        end
+                                        if cost and cost > 0 and spendable >= cost and (bestCost == nil or cost < bestCost) then
+                                            bestCost = cost
+                                            bestNode = { id = nodeId, prevLv = curLv }
+                                        end
+                                    end
+                                end
+                            end
+                            if bestNode then
+                                local evName = (type(resMod) == "table" and type(resMod.Events) == "table" and resMod.Events.Buy) or "MineBuyResearch"
+                                sendGameEvent(evName, bestNode.id)
+                                spendable = spendable - (bestCost or 0)
+                                task.wait(0.4)
+                                local mgAfter = getMineData()
+                                local resAfter = mgAfter and (mgAfter.Research or mgAfter.ResearchLevels)
+                                local newLv = (type(resAfter) == "table" and tonumber(resAfter[bestNode.id])) or bestNode.prevLv
+                                if newLv <= bestNode.prevLv then
+                                    cooldownUntil["res:" .. tostring(bestNode.id)] = os.clock() + 15
+                                end
+                            else
+                                cooldownUntil.research = now + 4
+                            end
+                        else
+                            cooldownUntil.research = now + 10
+                        end
+                    end
+
+                    -- 2. Auto Upgrade Tap Power
+                    if mam.autoUpgradeTapPower and (cooldownUntil.tapPower or 0) <= now then
+                        local curTap = tonumber(mg.TapPowerLevel or mg.TapLevel) or 0
+                        local maxTap = tonumber(cfg.MaxTapPowerLevel or cfg.MaxTapLevel) or 9999
+                        local cost = nil
+                        if type(cfg.GetTapPowerCost) == "function" then
+                            local okC, cVal = pcall(cfg.GetTapPowerCost, curTap)
+                            if okC and type(cVal) == "number" then cost = cVal end
+                        elseif type(cfg.TapUpgradeCost) == "function" then
+                            local okC, cVal = pcall(cfg.TapUpgradeCost, curTap)
+                            if okC and type(cVal) == "number" then cost = cVal end
+                        elseif type(cfg.TapPowerCosts) == "table" then
+                            cost = tonumber(cfg.TapPowerCosts[curTap + 1])
+                        end
+                        if curTap < maxTap and cost and cost > 0 and spendable >= cost then
+                            sendGameEvent("MineUpgradeTap")
+                            spendable = spendable - cost
+                            task.wait(0.35)
+                            local mgAfter = getMineData()
+                            local nextTap = mgAfter and tonumber(mgAfter.TapPowerLevel or mgAfter.TapLevel) or curTap
+                            if nextTap <= curTap then
+                                cooldownUntil.tapPower = os.clock() + 12
+                            end
+                        else
+                            cooldownUntil.tapPower = now + 4
+                        end
+                    end
+
+                    -- 3. Auto Buy Miner Slots
+                    if mam.autoBuyMinerSlots and (cooldownUntil.minerSlot or 0) <= now then
+                        local curSlots = tonumber(mg.MinerSlots) or (tonumber(cfg.BaseMinerSlots) or 1)
+                        local maxSlots = tonumber(cfg.MaxMinerSlots) or 12
+                        local cost = nil
+                        if type(cfg.GetMinerSlotCost) == "function" then
+                            local okC, cVal = pcall(cfg.GetMinerSlotCost, curSlots)
+                            if okC and type(cVal) == "number" then cost = cVal end
+                        elseif type(cfg.MinerSlotCosts) == "table" then
+                            cost = tonumber(cfg.MinerSlotCosts[curSlots + 1])
+                        end
+                        if curSlots < maxSlots and cost and cost > 0 and spendable >= cost then
+                            sendGameEvent("MineBuyMinerSlot")
+                            spendable = spendable - cost
+                            task.wait(0.4)
+                            local mgAfter = getMineData()
+                            local nextSlots = mgAfter and tonumber(mgAfter.MinerSlots) or curSlots
+                            if nextSlots <= curSlots then
+                                cooldownUntil.minerSlot = os.clock() + 15
+                            end
+                        else
+                            cooldownUntil.minerSlot = now + 5
+                        end
+                    end
+
+                    -- 4. Auto Unlock & Move To Best Zone
+                    if mam.autoUnlockBestZone and not sellTravelActive and (cooldownUntil.zones or 0) <= now then
+                        if type(cfg.Zones) == "table" then
+                            local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
+                            local highestIdx = 1
+                            local highestKey = nil
+                            local nextLockedIdx, nextLockedKey, nextLockedCost = nil, nil, nil
+                            for idx, z in ipairs(cfg.Zones) do
+                                if type(z) == "table" then
+                                    local zk = z.Key or z.Id or z.Name or idx
+                                    local isUnl = idx <= 1 or unlockedMap[zk] == true or unlockedMap[idx] == true or unlockedMap[tostring(idx)] == true
+                                    if isUnl then
+                                        highestIdx = idx
+                                        highestKey = zk
+                                    elseif not nextLockedIdx then
+                                        nextLockedIdx = idx
+                                        nextLockedKey = zk
+                                        nextLockedCost = tonumber(z.Cost or z.UnlockCost) or 0
+                                    end
+                                end
+                            end
+                            if nextLockedKey and nextLockedCost and nextLockedCost > 0 and spendable >= nextLockedCost then
+                                sendGameEvent("MineUnlockZone", nextLockedKey)
+                                spendable = spendable - nextLockedCost
+                                task.wait(0.5)
+                                local mgAfter = getMineData()
+                                local unlAfter = mgAfter and type(mgAfter.UnlockedZones) == "table" and mgAfter.UnlockedZones or {}
+                                if unlAfter[nextLockedKey] == true or unlAfter[nextLockedIdx] == true then
+                                    highestIdx = nextLockedIdx
+                                    highestKey = nextLockedKey
+                                else
+                                    cooldownUntil.zones = os.clock() + 15
+                                end
+                            end
+                            local curZone = tonumber(mg.CurrentZone) or 1
+                            if highestKey and highestIdx > curZone and (cooldownUntil.zoneMove or 0) <= os.clock() then
+                                sendGameEvent("MineTravelZone", highestKey)
+                                cooldownUntil.zoneMove = os.clock() + 10
+                            end
+                        end
+                        if (cooldownUntil.zones or 0) <= now then
+                            cooldownUntil.zones = now + 5
+                        end
+                    end
+
+                    -- 5. Auto Colossus (Max Level)
+                    if mam.autoColossusMaxLevel and (cooldownUntil.colossus or 0) <= now then
+                        local colMod = getModule("MineColossusConfig")
+                        local colState = type(mg.Colossus) == "table" and mg.Colossus or nil
+                        local canUpgrade = false
+                        if type(colMod) == "table" and type(colMod.CanUpgrade) == "function" then
+                            local okC, res = pcall(colMod.CanUpgrade, mg, d2)
+                            canUpgrade = okC and res == true
+                        elseif colState then
+                            local curLv = tonumber(colState.Level) or 0
+                            local maxLv = tonumber(colState.MaxLevel) or (type(colMod) == "table" and tonumber(colMod.MaxLevel)) or 100
+                            local cost = tonumber(colState.NextCost) or 0
+                            canUpgrade = curLv < maxLv and (cost <= 0 or spendable >= cost)
+                        end
+                        if canUpgrade then
+                            local evName = (type(colMod) == "table" and type(colMod.Events) == "table" and (colMod.Events.Upgrade or colMod.Events.Advance)) or "MineColossusUpgrade"
+                            sendGameEvent(evName)
+                            cooldownUntil.colossus = now + 10
+                        else
+                            cooldownUntil.colossus = now + 8
+                        end
+                    end
+
+                    -- 6. Auto Expand Plot (Annex)
+                    if mam.autoExpandPlotAnnex and (cooldownUntil.annex or 0) <= now then
+                        local annexMod = getModule("MineAnnexConfig")
+                        local curAnnex = tonumber(mg.AnnexLevel or mg.PlotAnnex) or 0
+                        local maxAnnex = tonumber((type(annexMod) == "table" and annexMod.MaxLevel) or cfg.MaxAnnexLevel) or 10
+                        local cost = nil
+                        if type(annexMod) == "table" and type(annexMod.GetCost) == "function" then
+                            local okC, cVal = pcall(annexMod.GetCost, curAnnex)
+                            if okC and type(cVal) == "number" then cost = cVal end
+                        elseif type(cfg.GetAnnexCost) == "function" then
+                            local okC, cVal = pcall(cfg.GetAnnexCost, curAnnex)
+                            if okC and type(cVal) == "number" then cost = cVal end
+                        elseif type(cfg.AnnexCosts) == "table" then
+                            cost = tonumber(cfg.AnnexCosts[curAnnex + 1])
+                        end
+                        if curAnnex < maxAnnex and cost and cost > 0 and spendable >= cost then
+                            local evName = (type(annexMod) == "table" and type(annexMod.Events) == "table" and annexMod.Events.Expand) or "MineExpandPlot"
+                            sendGameEvent(evName)
+                            spendable = spendable - cost
+                            task.wait(0.45)
+                            local mgAfter = getMineData()
+                            local nextAnnex = mgAfter and tonumber(mgAfter.AnnexLevel or mgAfter.PlotAnnex) or curAnnex
+                            if nextAnnex <= curAnnex then
+                                cooldownUntil.annex = os.clock() + 15
+                            end
+                        else
+                            cooldownUntil.annex = now + 6
+                        end
+                    end
+
+                    -- 7. Auto Equip Best Gear
+                    if mam.autoEquipBestGear and (cooldownUntil.gear or 0) <= now then
+                        local inv = getModule("MineInventory")
+                        local hasGearUpgrade = false
+                        if inv and type(inv.Collect) == "function" then
+                            local okC, entries = pcall(inv.Collect, mg, "All")
+                            if okC and type(entries) == "table" then
+                                local worn = type(mg.EquippedGear) == "table" and mg.EquippedGear or {}
+                                for _, e in ipairs(entries) do
+                                    if type(e) == "table" and (e.Kind == "Gear" or e.Kind == "Accessory") and (tonumber(e.Count) or 0) > 0 then
+                                        if not worn[e.Key] then
+                                            hasGearUpgrade = true
+                                            break
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        if hasGearUpgrade then
+                            sendGameEvent("MineEquipBestGear")
+                            cooldownUntil.gear = now + 12
+                        else
+                            cooldownUntil.gear = now + 8
+                        end
+                    end
+                end
+
+                task.wait(2.5)
+            end
+        end)
+    end
+
+    local function stopRewards()
+        rewardsRunToken = rewardsRunToken + 1
+        mam.autoRedeemCodes = false
+        mam.autoDailySpin = false
+        mam.autoClaimMailbox = false
+        mam.autoClaimDailyQuests = false
+        mam.autoClaimGroupBuff = false
+        mam.autoDeclineGiftRequests = false
+    end
+
+    local function runRedeemCustomCode(codeStr)
+        local clean = tostring(codeStr or ""):gsub("^%s+", ""):gsub("%s+$", "")
+        if clean == "" then
+            return false
+        end
+        sessionRedeemedCodes[string.lower(clean)] = true
+        local ok = sendGameEvent("MineRedeemCode", clean)
+        queueNotify("Rewards — Codes", "Submitted code: " .. clean, 3)
+        return ok
+    end
+
+    local function startRewardsLoop()
+        rewardsRunToken = rewardsRunToken + 1
+        local token = rewardsRunToken
+        STATE.spawn(function()
+            local cooldownUntil = {}
+            while STATE.alive() and isAnyRewardsEnabled() and rewardsRunToken == token do
+                local mg = getMineData()
+                local cfg = getModule("MineConfig")
+                local now = os.clock()
+
+                if mg and mg.TutorialDone == true then
+                    -- 1. Auto Redeem Codes (once per code per session)
+                    if mam.autoRedeemCodes and (cooldownUntil.codes or 0) <= now then
+                        local codesMod = getModule("MineCodesConfig")
+                        local codeList = (type(codesMod) == "table" and (codesMod.Codes or codesMod.Active)) or (cfg and cfg.Codes)
+                        local redeemedMap = type(mg.RedeemedCodes) == "table" and mg.RedeemedCodes or {}
+                        local redeemedAny = false
+                        if type(codeList) == "table" then
+                            for k, v in pairs(codeList) do
+                                if not (STATE.alive() and mam.autoRedeemCodes and rewardsRunToken == token) then
+                                    break
+                                end
+                                local codeName = type(v) == "string" and v or (type(v) == "table" and (v.Code or k)) or (type(k) == "string" and k or nil)
+                                local expired = type(v) == "table" and v.Expired == true
+                                if type(codeName) == "string" and codeName ~= "" and not expired then
+                                    local low = string.lower(codeName)
+                                    if not redeemedMap[codeName] and not redeemedMap[low] and not sessionRedeemedCodes[low] then
+                                        sessionRedeemedCodes[low] = true
+                                        sendGameEvent("MineRedeemCode", codeName)
+                                        redeemedAny = true
+                                        task.wait(0.5)
+                                    end
+                                end
+                            end
+                        end
+                        cooldownUntil.codes = now + (redeemedAny and 10 or 60)
+                    end
+
+                    -- 2. Auto Daily Spin
+                    if mam.autoDailySpin and (cooldownUntil.dailySpin or 0) <= now then
+                        local spinMod = getModule("MineDailySpinConfig")
+                        local spins = tonumber(mg.DailySpins or mg.FreeSpins) or 0
+                        local canSpin = spins > 0
+                        if not canSpin and type(spinMod) == "table" and type(spinMod.CanSpin) == "function" then
+                            local okS, res = pcall(spinMod.CanSpin, mg)
+                            canSpin = okS and res == true
+                        end
+                        if canSpin then
+                            local evName = (type(spinMod) == "table" and type(spinMod.Events) == "table" and spinMod.Events.Spin) or "MineDailySpin"
+                            sendGameEvent(evName)
+                            cooldownUntil.dailySpin = now + 8
+                        else
+                            cooldownUntil.dailySpin = now + 15
+                        end
+                    end
+
+                    -- 3. Auto Claim Mailbox
+                    if mam.autoClaimMailbox and (cooldownUntil.mailbox or 0) <= now then
+                        local mail = type(mg.Mailbox) == "table" and mg.Mailbox or nil
+                        if mail and next(mail) ~= nil then
+                            sendGameEvent("MineClaimMailbox")
+                            cooldownUntil.mailbox = now + 15
+                        else
+                            cooldownUntil.mailbox = now + 12
+                        end
+                    end
+
+                    -- 4. Auto Claim Daily Quests
+                    if mam.autoClaimDailyQuests and (cooldownUntil.dailyQuests or 0) <= now then
+                        local quests = type(mg.DailyQuests) == "table" and mg.DailyQuests or nil
+                        local claimedAny = false
+                        if quests then
+                            for qId, q in pairs(quests) do
+                                if not (STATE.alive() and mam.autoClaimDailyQuests and rewardsRunToken == token) then
+                                    break
+                                end
+                                if type(q) == "table" and q.Claimed ~= true then
+                                    local done = q.Completed == true
+                                        or ((tonumber(q.Progress) or 0) >= (tonumber(q.Goal or q.Target) or math.huge))
+                                    if done and (cooldownUntil["dq:" .. tostring(qId)] or 0) <= now then
+                                        cooldownUntil["dq:" .. tostring(qId)] = now + 20
+                                        sendGameEvent("MineClaimDailyQuest", q.Id or qId)
+                                        claimedAny = true
+                                        task.wait(0.35)
+                                    end
+                                end
+                            end
+                        end
+                        cooldownUntil.dailyQuests = now + (claimedAny and 5 or 12)
+                    end
+
+                    -- 5. Auto Claim Group Buff (2x Damage)
+                    if mam.autoClaimGroupBuff and (cooldownUntil.groupBuff or 0) <= now then
+                        local gbMod = getModule("MineGroupBuffConfig")
+                        local canClaim = false
+                        if type(gbMod) == "table" and type(gbMod.CanClaim) == "function" then
+                            local okG, res = pcall(gbMod.CanClaim, mg)
+                            canClaim = okG and res == true
+                        else
+                            local expiresAt = tonumber(mg.GroupBuffExpiresAt or mg.GroupBuffUntil) or 0
+                            canClaim = expiresAt <= os.time()
+                        end
+                        if canClaim then
+                            local evName = (type(gbMod) == "table" and type(gbMod.Events) == "table" and gbMod.Events.Claim) or "MineClaimGroupBuff"
+                            sendGameEvent(evName)
+                            cooldownUntil.groupBuff = now + 60
+                        else
+                            cooldownUntil.groupBuff = now + 30
+                        end
+                    end
+                end
+
+                task.wait(3.5)
+            end
+        end)
+    end
+
+    -- Event-driven Auto Decline Gift Requests (zero polling)
+    local function handleIncomingGiftRequest(payload)
+        if not STATE.alive() or mam.autoDeclineGiftRequests ~= true then
+            return
+        end
+        local reqId = type(payload) == "table" and (payload.RequestId or payload.Id or payload.requestId) or payload
+        if reqId ~= nil then
+            sendGameEvent("MineGiftRespond", false, reqId)
+        else
+            sendGameEvent("MineGiftRespond", false)
+        end
+    end
+    subscribeGameEvent("MineGiftShowRequest", handleIncomingGiftRequest)
+    subscribeGameEvent("MineGiftRequest", handleIncomingGiftRequest)
+
     local function applyRemoteControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
@@ -4506,6 +5069,79 @@ function M.init(ctx)
             stopAutoEquipBestEnchants()
         end
 
+        -- 10d. Progress (Research, Upgrades, and Zones) Controls
+        local wasProgressActive = isAnyProgressEnabled()
+        mam.autoResearch = controls.autoResearch == true
+        mam.autoUpgradeTapPower = controls.autoUpgradeTapPower == true
+        mam.autoBuyMinerSlots = controls.autoBuyMinerSlots == true
+        mam.autoUnlockBestZone = controls.autoUnlockBestZone == true
+        mam.autoColossusMaxLevel = controls.autoColossusMaxLevel == true
+        mam.autoExpandPlotAnnex = controls.autoExpandPlotAnnex == true
+        mam.autoEquipBestGear = controls.autoEquipBestGear == true
+        if type(controls.travelZone) == "string" and controls.travelZone ~= "" then
+            mam.travelZone = controls.travelZone:gsub("^%s+", ""):gsub("%s+$", "")
+        end
+        local nowProgressActive = isAnyProgressEnabled()
+        if nowProgressActive and not wasProgressActive then
+            startProgressLoop()
+        elseif not nowProgressActive and wasProgressActive then
+            progressRunToken = progressRunToken + 1
+        end
+
+        local travelNonce = math.floor(tonumber(controls.travelZoneNowNonce) or 0)
+        if travelNonce > 0 and travelNonce ~= mam.lastTravelZoneNonce then
+            mam.lastTravelZoneNonce = travelNonce
+            local chosenZone = mam.travelZone
+            STATE.spawn(function()
+                runTravelToZone(chosenZone)
+            end)
+        end
+
+        local tpPlotNonce = math.floor(tonumber(controls.teleportToPlotNonce) or 0)
+        if tpPlotNonce > 0 and tpPlotNonce ~= mam.lastTeleportPlotNonce then
+            mam.lastTeleportPlotNonce = tpPlotNonce
+            STATE.spawn(function()
+                runTeleportToPlot()
+            end)
+        end
+
+        local tpHubNonce = math.floor(tonumber(controls.teleportToHubNonce) or 0)
+        if tpHubNonce > 0 and tpHubNonce ~= mam.lastTeleportHubNonce then
+            mam.lastTeleportHubNonce = tpHubNonce
+            STATE.spawn(function()
+                runTeleportToHub()
+            end)
+        end
+
+        -- 10e. Rewards (Claims, Daily Rewards, and Codes) Controls
+        local wasRewardsActive = isAnyRewardsEnabled()
+        mam.autoRedeemCodes = controls.autoRedeemCodes == true
+        mam.autoDailySpin = controls.autoDailySpin == true
+        mam.autoClaimMailbox = controls.autoClaimMailbox == true
+        mam.autoClaimDailyQuests = controls.autoClaimDailyQuests == true
+        mam.autoClaimGroupBuff = controls.autoClaimGroupBuff == true
+        mam.autoDeclineGiftRequests = controls.autoDeclineGiftRequests == true
+        mam.customCodeInput = type(controls.customCodeInput) == "string"
+            and controls.customCodeInput:gsub("^%s+", ""):gsub("%s+$", "")
+            or ""
+        local nowRewardsActive = isAnyRewardsEnabled()
+        if nowRewardsActive and not wasRewardsActive then
+            startRewardsLoop()
+        elseif not nowRewardsActive and wasRewardsActive then
+            rewardsRunToken = rewardsRunToken + 1
+        end
+
+        local redeemNonce = math.floor(tonumber(controls.redeemCustomCodeNonce) or 0)
+        if redeemNonce > 0 and redeemNonce ~= mam.lastRedeemCodeNonce then
+            mam.lastRedeemCodeNonce = redeemNonce
+            local codeToRedeem = mam.customCodeInput
+            if codeToRedeem ~= "" then
+                STATE.spawn(function()
+                    runRedeemCustomCode(codeToRedeem)
+                end)
+            end
+        end
+
         -- 11. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
@@ -4519,6 +5155,8 @@ function M.init(ctx)
             if nowUpgradeActive then table.insert(activeList, "Upgrade") end
             if mam.autoRollMutation then table.insert(activeList, "Mutation") end
             if mam.autoSummon or mam.autoRollEnchant or mam.autoEquipBestEnchants then table.insert(activeList, "Summon") end
+            if nowProgressActive then table.insert(activeList, "Progress") end
+            if nowRewardsActive or mam.autoClaimIndexRewards or mam.autoDeclineGiftRequests then table.insert(activeList, "Rewards") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -4771,6 +5409,9 @@ function M.init(ctx)
         stopAutoSummon()
         stopAutoRollEnchant()
         stopAutoEquipBestEnchants()
+        stopProgress()
+        stopRewards()
+        table.clear(sessionRedeemedCodes)
         stopAutoReadyLoop()
         tradeSessionOwner = nil
         currentSession = nil
