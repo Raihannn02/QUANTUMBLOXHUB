@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.5 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.6 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -51,7 +51,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.5"
+    local HUB_VERSION = ctx.version or "v1.3.6"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -668,10 +668,10 @@ function M.init(ctx)
                 local okT, tid = pcall(bannerUI.TierId)
                 if okT and tid ~= nil then tierId = tid end
             end
-        elseif wantTier:find("ultra") or wantTier:find("secret") then
-            tierId = "ultra"
-        elseif wantTier:find("super") or wantTier:find("mythic") then
-            tierId = "super"
+        elseif wantTier:find("diamond") or wantTier:find("ultra") or wantTier:find("secret") then
+            tierId = "diamond"
+        elseif wantTier:find("gold") or wantTier:find("super") or wantTier:find("mythic") then
+            tierId = "gold"
         else
             tierId = "normal"
         end
@@ -705,9 +705,16 @@ function M.init(ctx)
                         local limit = math.max(0, math.floor(tonumber(c.sessionSummonLimit) or 0))
                         local amt, bannerId, modeArg, featuredArg, tierId = resolveSummonArgs(c, false)
                         local underLimit = (limit == 0) or (apl.sessionSummons < limit)
-                        local minGemCost = (amt >= 10) and 500 or 50
+                        local defs = getShared("Defs")
+                        local tierObj = (defs and type(defs.Tier) == "function" and tierId) and select(2, pcall(defs.Tier, tierId)) or nil
+                        local minGemCost = amt * ((defs and tonumber(defs.RollCost)) or 100)
+                        if defs and type(defs.SummonCost) == "function" then
+                            local okC, exactCost = pcall(defs.SummonCost, d, amt, nil, tierObj)
+                            if okC and type(exactCost) == "number" and exactCost > 0 then
+                                minGemCost = exactCost
+                            end
+                        end
                         if underLimit and gems >= (reserve + minGemCost) then
-                            local defs = getShared("Defs")
                             local waitGap = (defs and type(defs.SummonWait) == "function" and select(2, pcall(defs.SummonWait, amt))) or 3
                             setCooldown("gem_summon", math.max(2.5, tonumber(waitGap) or 3))
                             local beforeOwned = countTable(d.owned)

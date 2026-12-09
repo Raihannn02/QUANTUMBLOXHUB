@@ -41,7 +41,7 @@ Registry.GAMES = {
     {
         id = "anime-pixel-legends",
         name = "Anime Pixel Legends",
-        version = "v1.3.5",
+        version = "v1.3.6",
         minimalistHud = true,
         placeIds = { 127888232241302 },
         gameIds = { 10774764208 },
