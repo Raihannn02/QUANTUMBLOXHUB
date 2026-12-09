@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.1 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.2 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -53,7 +53,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.1"
+    local HUB_VERSION = ctx.version or "v1.3.2"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -1360,13 +1360,17 @@ function M.init(ctx)
                     end
 
                     -- 4K. Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
-                    -- Verified via CrestsUI: d.crests[fid] & resRoll.crest are string crest IDs resolved via Crests.Defs[id].r
+                    -- Verified via CrestsUI:
+                    --   1) ALWAYS resolve existing d.crestPending FIRST (even with 0 tokens) so CrestRoll modal never gets stuck.
+                    --   2) d.crests[fid] & resRoll.crest / crestPending.c are string crest IDs resolved via Crests.Defs[id].r.
+                    --   3) After server confirms keep/replace, clear d.crestPending and dismiss any leftover HUD.CrestRoll overlay.
                     if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
                         local targetR = math.max(1, math.min(6, math.floor(tonumber(c.crestKeepRarity) or 4)))
                         local crestsMap = type(d.crests) == "table" and d.crests or {}
                         local crestsMod = getShared("Crests")
+                        local rollCost = (crestsMod and tonumber(crestsMod.RollCost)) or 1
                         local function resolveCrestRarity(entry)
                             if type(entry) == "string" and entry ~= "" then
                                 if crestsMod and type(crestsMod.Defs) == "table" and type(crestsMod.Defs[entry]) == "table" then
@@ -1388,7 +1392,36 @@ function M.init(ctx)
                             end
                             return 0
                         end
-                        if tokens > keep and #teamArr > 0 then
+                        local function dismissCrestOverlay()
+                            pcall(function()
+                                local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                                local rb = pg and pg:FindFirstChild("RollBrawl")
+                                local hud = rb and rb:FindFirstChild("HUD")
+                                local ov = hud and hud:FindFirstChild("CrestRoll")
+                                if ov then
+                                    ov:Destroy()
+                                end
+                            end)
+                        end
+                        -- Step 1: Resolve any existing d.crestPending ({ k = fighterId, c = newCrestId }) immediately
+                        if type(d.crestPending) == "table" and d.crestPending.k and d.crestPending.c then
+                            local pFid = d.crestPending.k
+                            local pCrest = d.crestPending.c
+                            local oldR = resolveCrestRarity(crestsMap[pFid])
+                            local newR = resolveCrestRarity(pCrest)
+                            local action = (newR > oldR) and "replace" or "keep"
+                            setCooldown("roll_crest", 2.0)
+                            local okRes, resRes = safeInvoke("Crest", action)
+                            if okRes and type(resRes) == "table" and resRes.ok then
+                                d.crestPending = nil
+                                if action == "replace" then
+                                    crestsMap[pFid] = pCrest
+                                end
+                                dismissCrestOverlay()
+                            else
+                                setCooldown("roll_crest", 6)
+                            end
+                        elseif tokens >= (keep + rollCost) and #teamArr > 0 then
                             local targetFighter, targetCurR = nil, 0
                             for _, fid in ipairs(teamArr) do
                                 local curR = resolveCrestRarity(crestsMap[fid])
@@ -1405,10 +1438,11 @@ function M.init(ctx)
                                     if resRoll.pending then
                                         local newR = tonumber(resRoll.rarity) or resolveCrestRarity(resRoll.crest)
                                         task.wait(0.25)
-                                        if newR > targetCurR or newR >= targetR then
-                                            safeInvoke("Crest", "replace")
-                                        else
-                                            safeInvoke("Crest", "keep")
+                                        local action = (newR > targetCurR) and "replace" or "keep"
+                                        local okPick, resPick = safeInvoke("Crest", action)
+                                        if okPick and type(resPick) == "table" and resPick.ok then
+                                            d.crestPending = nil
+                                            dismissCrestOverlay()
                                         end
                                     end
                                 else
@@ -1421,55 +1455,75 @@ function M.init(ctx)
                     end
 
                     -- 4L. Auto Reforge Equipped Gear (official Gear:InvokeServer("reforge", gearId) + compare Quality -> "take" vs "keep")
+                    -- Always resolves any leftover d.smithPending FIRST so Blacksmith never gets stuck.
                     if c.autoReforgeEquippedGear and equipMod and type(d.equip) == "table" and type(d.gear) == "table" and not isCoolingDown("reforge_gear") then
-                        local ore = tonumber(d.ore) or 0
-                        local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
-                        if ore > keepOre then
-                            local gradeOrder = { D = 1, C = 2, B = 3, A = 4, S = 5, X = 6 }
-                            local wantRank = gradeOrder[string.upper(tostring(c.reforgeTargetTier or "A"))] or 4
-                            local targetGid, targetGear = nil, nil
-                            for _, fid in ipairs(teamArr) do
-                                local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
-                                for _, gid in pairs(slots) do
-                                    local g = d.gear[gid]
-                                    if type(g) == "table" then
-                                        local okGr, gr = pcall(equipMod.Grade, g)
-                                        local grRank = gradeOrder[(okGr and type(gr) == "table" and gr.id) or "D"] or 1
-                                        if grRank < wantRank then
-                                            targetGid = gid
-                                            targetGear = g
-                                            break
-                                        end
-                                    end
+                        if type(d.smithPending) == "table" and d.smithPending.id and d.smithPending.s then
+                            local pGear = d.gear[d.smithPending.id]
+                            local shouldTake = false
+                            if type(pGear) == "table" and type(equipMod.Quality) == "function" then
+                                local okOQ, oldQ = pcall(equipMod.Quality, pGear)
+                                local cand = { t = pGear.t, r = pGear.r, l = pGear.l, s = d.smithPending.s }
+                                local okNQ, newQ = pcall(equipMod.Quality, cand)
+                                if okOQ and okNQ and type(newQ) == "number" and newQ > (tonumber(oldQ) or 0) + 1e-6 then
+                                    shouldTake = true
                                 end
-                                if targetGid then break end
                             end
-                            if targetGid and targetGear then
-                                setCooldown("reforge_gear", 6)
-                                local oldQ = (type(equipMod.Quality) == "function" and select(2, pcall(equipMod.Quality, targetGear))) or 0
-                                local okRf, resRf = safeInvoke("Gear", "reforge", targetGid)
-                                if okRf and type(resRf) == "table" and resRf.ok then
-                                    task.wait(0.25)
-                                    local dNow = getPlayerData()
-                                    local pending = (dNow and type(dNow.smithPending) == "table" and dNow.smithPending) or (type(resRf.pending) == "table" and resRf.pending) or nil
-                                    local shouldTake = false
-                                    if pending and pending.s and type(equipMod.Quality) == "function" then
-                                        local cand = { t = targetGear.t, r = targetGear.r, l = targetGear.l, s = pending.s }
-                                        local okNQ, newQ = pcall(equipMod.Quality, cand)
-                                        if okNQ and type(newQ) == "number" and newQ > (tonumber(oldQ) or 0) + 1e-6 then
-                                            shouldTake = true
+                            setCooldown("reforge_gear", 3)
+                            local okSp, resSp = safeInvoke("Gear", shouldTake and "take" or "keep")
+                            if okSp and type(resSp) == "table" and resSp.ok then
+                                d.smithPending = nil
+                            else
+                                setCooldown("reforge_gear", 10)
+                            end
+                        else
+                            local ore = tonumber(d.ore) or 0
+                            local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
+                            if ore > keepOre then
+                                local gradeOrder = { D = 1, C = 2, B = 3, A = 4, S = 5, X = 6 }
+                                local wantRank = gradeOrder[string.upper(tostring(c.reforgeTargetTier or "A"))] or 4
+                                local targetGid, targetGear = nil, nil
+                                for _, fid in ipairs(teamArr) do
+                                    local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
+                                    for _, gid in pairs(slots) do
+                                        local g = d.gear[gid]
+                                        if type(g) == "table" then
+                                            local okGr, gr = pcall(equipMod.Grade, g)
+                                            local grRank = gradeOrder[(okGr and type(gr) == "table" and gr.id) or "D"] or 1
+                                            if grRank < wantRank then
+                                                targetGid = gid
+                                                targetGear = g
+                                                break
+                                            end
                                         end
                                     end
-                                    if shouldTake then
-                                        safeInvoke("Gear", "take")
+                                    if targetGid then break end
+                                end
+                                if targetGid and targetGear then
+                                    setCooldown("reforge_gear", 6)
+                                    local oldQ = (type(equipMod.Quality) == "function" and select(2, pcall(equipMod.Quality, targetGear))) or 0
+                                    local okRf, resRf = safeInvoke("Gear", "reforge", targetGid)
+                                    if okRf and type(resRf) == "table" and resRf.ok then
+                                        task.wait(0.25)
+                                        local dNow = getPlayerData()
+                                        local pending = (dNow and type(dNow.smithPending) == "table" and dNow.smithPending) or (type(resRf.pending) == "table" and resRf.pending) or nil
+                                        local shouldTake = false
+                                        if pending and pending.s and type(equipMod.Quality) == "function" then
+                                            local cand = { t = targetGear.t, r = targetGear.r, l = targetGear.l, s = pending.s }
+                                            local okNQ, newQ = pcall(equipMod.Quality, cand)
+                                            if okNQ and type(newQ) == "number" and newQ > (tonumber(oldQ) or 0) + 1e-6 then
+                                                shouldTake = true
+                                            end
+                                        end
+                                        local okFin, resFin = safeInvoke("Gear", shouldTake and "take" or "keep")
+                                        if okFin and type(resFin) == "table" and resFin.ok and dNow then
+                                            dNow.smithPending = nil
+                                        end
                                     else
-                                        safeInvoke("Gear", "keep")
+                                        setCooldown("reforge_gear", 15)
                                     end
                                 else
                                     setCooldown("reforge_gear", 15)
                                 end
-                            else
-                                setCooldown("reforge_gear", 15)
                             end
                         end
                     end
