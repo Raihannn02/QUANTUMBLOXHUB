@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.4 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.5 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -51,7 +51,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.4"
+    local HUB_VERSION = ctx.version or "v1.3.5"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -67,6 +67,8 @@ function M.init(ctx)
     apl.activeBattleOwner = nil -- nil | "STORY" | "EVENT"
     apl.activeModeLabel = "Standby"
     apl.redeemedCodes = apl.redeemedCodes or {}
+    apl.codeReqLevel = apl.codeReqLevel or {}
+    apl.pendingDismissTutorial = false
     apl.cooldownUntil = {}
 
     local function formatNumber(n)
@@ -725,7 +727,70 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Claim Quests, Achievements, Daily, Bonus & Offline Rewards (throttled)
+    -- Verified official active Anime Pixel Legends codes (level-gated codes auto-unlock when player levels up)
+    local BUILTIN_CODES = {
+        "50KCCU",
+        "100KCCU",
+        "150KCCU",
+        "200KCCU",
+        "310KCCU",
+    }
+
+    local function redeemAvailableCodes(c, d, forceRetry)
+        if forceRetry then
+            table.clear(apl.codeReqLevel)
+            for k, state in pairs(apl.redeemedCodes) do
+                if state ~= "claimed" then
+                    apl.redeemedCodes[k] = nil
+                end
+            end
+        end
+        local candidates = {}
+        local seen = {}
+        local function addCode(raw)
+            if type(raw) ~= "string" then return end
+            local up = string.upper((raw:gsub("^%s+", ""):gsub("%s+$", "")))
+            if up ~= "" and #up <= 20 and not seen[up] then
+                seen[up] = true
+                table.insert(candidates, up)
+            end
+        end
+        for _, bc in ipairs(BUILTIN_CODES) do
+            addCode(bc)
+        end
+        if type(c.extraCodes) == "string" and c.extraCodes ~= "" then
+            for code in c.extraCodes:gmatch("[^,%s;]+") do
+                addCode(code)
+            end
+        end
+        local curLv = (type(d) == "table" and tonumber(d.level)) or tonumber(LocalPlayer and LocalPlayer:GetAttribute("Level")) or 1
+        for _, code in ipairs(candidates) do
+            if not STATE.alive() then break end
+            local state = apl.redeemedCodes[code]
+            local reqLv = tonumber(apl.codeReqLevel[code]) or 0
+            if not state and (reqLv == 0 or curLv >= reqLv) then
+                local okC, resC = safeInvoke("Code", code)
+                if okC and type(resC) == "table" and resC.ok == true then
+                    apl.redeemedCodes[code] = "claimed"
+                    apl.codeReqLevel[code] = nil
+                elseif okC and type(resC) == "table" and type(resC.msg) == "string" then
+                    local low = string.lower(resC.msg)
+                    local neededLv = tonumber(low:match("level%s+(%d+)"))
+                    if neededLv and neededLv > curLv then
+                        apl.codeReqLevel[code] = neededLv
+                    else
+                        -- Permanent per-session skip on already redeemed / invalid / expired
+                        apl.redeemedCodes[code] = "permanent"
+                    end
+                else
+                    apl.redeemedCodes[code] = "permanent"
+                end
+                task.wait(0.85)
+            end
+        end
+    end
+
+    -- Auto Claim Quests, Achievements, Daily, Bonus & Offline Rewards (throttled)
                     if c.autoClaimRewards and not isCoolingDown("claim_all") then
                         setCooldown("claim_all", 30)
                         safeInvoke("Claim", "all")
@@ -736,16 +801,10 @@ function M.init(ctx)
                         task.wait(0.25)
                         safeInvoke("Claim", "offline")
                     end
-                    -- Auto Claim Codes (deduplicated per session)
-                    if c.autoClaimCodes and type(c.extraCodes) == "string" and c.extraCodes ~= "" then
-                        for code in c.extraCodes:gmatch("[^,%s]+") do
-                            local clean = code:gsub("^%s+", ""):gsub("%s+$", "")
-                            if clean ~= "" and not apl.redeemedCodes[clean] then
-                                apl.redeemedCodes[clean] = true
-                                safeInvoke("Code", clean)
-                                task.wait(0.6)
-                            end
-                        end
+                    -- Auto Claim Redeem Codes (built-in active codes + user Extra Codes, level-aware zero-spam deduplication)
+                    if c.autoClaimCodes and not isCoolingDown("auto_codes") then
+                        setCooldown("auto_codes", 20)
+                        redeemAvailableCodes(c, d, false)
                     end
                     -- Auto Craft Selected Gear (check map fragments reserve, owned copies limit & bag capacity first)
                     if c.autoCraftSelectedGear and type(c.gearTypesToCraft) == "table" and #c.gearTypesToCraft > 0 and not isCoolingDown("craft_gear") then
@@ -1609,8 +1668,57 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- 5. GUILD Engine (Guild Check-In, Donation, Tavern, Bags, Cooking)
+    -- 5. GUILD Engine (Auto Tutorial, Check-In, Donation, Tavern, Bags, Cooking)
     -- =========================================================================
+    local function runAutoTutorial(d)
+        if type(d) ~= "table" then return end
+        local tutVal = tonumber(d.tut) or 0
+        local tutUI = getClientMod("TutorialUI")
+        local tutActive = (tutUI and type(tutUI.Active) == "function" and select(2, pcall(tutUI.Active)) == true) or false
+
+        if tutVal < 2 then
+            if isCoolingDown("finish_tutorial") then return end
+            setCooldown("finish_tutorial", 6)
+
+            if tutVal < 1 then
+                local okP, resP = safeInvoke("Tutorial", "pull")
+                if okP and type(resP) == "table" and resP.ok then
+                    d.tut = 1
+                    tutVal = 1
+                    if cachedClientUI and type(cachedClientUI.RebuildCards) == "function" then
+                        pcall(cachedClientUI.RebuildCards)
+                    end
+                    task.wait(0.35)
+                end
+            end
+
+            if tutVal < 2 then
+                local okD, resD = safeInvoke("Tutorial", "done")
+                if okD and type(resD) == "table" and resD.ok then
+                    d.tut = 2
+                    tutVal = 2
+                    if tutUI and type(tutUI.OnData) == "function" then
+                        local curStep = (type(tutUI.Step) == "function" and select(2, pcall(tutUI.Step))) or nil
+                        if curStep ~= "done" then
+                            pcall(tutUI.OnData, { tut = 2 })
+                        end
+                    end
+                    apl.pendingDismissTutorial = true
+                else
+                    setCooldown("finish_tutorial", 12)
+                end
+            end
+        elseif tutActive then
+            if tutUI and type(tutUI.OnData) == "function" then
+                local curStep = (type(tutUI.Step) == "function" and select(2, pcall(tutUI.Step))) or nil
+                if curStep ~= "done" then
+                    pcall(tutUI.OnData, d)
+                end
+            end
+            apl.pendingDismissTutorial = true
+        end
+    end
+
     local function startGuildLoop()
         guildToken = guildToken + 1
         local token = guildToken
@@ -1618,11 +1726,11 @@ function M.init(ctx)
             while STATE.alive() and guildToken == token do
                 local c = apl.cfg
                 local d = getPlayerData()
+                if d and c.finishTutorial then
+                    runAutoTutorial(d)
+                end
                 if d and not isCoolingDown("guild_tick") then
                     setCooldown("guild_tick", 12)
-                    if c.finishTutorial and (tonumber(d.tut) or 99) < 2 then
-                        safeInvoke("Tutorial", "done")
-                    end
                     if c.autoJoinGuild and (type(d.guild) ~= "string" or d.guild == "") and type(c.guildIdToJoin) == "string" and c.guildIdToJoin ~= "" then
                         safeInvoke("Guild", "join", c.guildIdToJoin)
                     end
@@ -1918,12 +2026,8 @@ function M.init(ctx)
         end)
         handleOneShotNonce(nextApl, "claimEverythingNowNonce", function() safeInvoke("Claim", "all") end)
         handleOneShotNonce(nextApl, "claimAvailableCodesNonce", function()
-            if type(nextApl.extraCodes) == "string" then
-                for code in nextApl.extraCodes:gmatch("[^,%s]+") do
-                    safeInvoke("Code", code)
-                    task.wait(0.5)
-                end
-            end
+            local d = getPlayerData()
+            redeemAvailableCodes(nextApl, d, true)
         end)
         handleOneShotNonce(nextApl, "startBossRushNowNonce", function()
             safeInvoke("Rush", "start", tostring(nextApl.bossRushTarget or "bijuu"))
@@ -1982,8 +2086,21 @@ function M.init(ctx)
     apl.pendingWebStatus = nil
 
     STATE.connect(RunService.RenderStepped, function()
-        if not (apl.hudSnapshotDirty or apl.pendingHudVersion or apl.pendingWebStatus) then return end
-        if not STATE.alive() or not hudView then return end
+        if not (apl.hudSnapshotDirty or apl.pendingHudVersion or apl.pendingWebStatus or apl.pendingDismissTutorial) then return end
+        if not STATE.alive() then return end
+        if apl.pendingDismissTutorial then
+            apl.pendingDismissTutorial = false
+            pcall(function()
+                local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                local rb = pg and pg:FindFirstChild("RollBrawl")
+                local hud = rb and rb:FindFirstChild("HUD")
+                local tutRoot = hud and hud:FindFirstChild("Tutorial")
+                if tutRoot and tutRoot:IsA("GuiObject") then
+                    tutRoot.Visible = false
+                end
+            end)
+        end
+        if not hudView then return end
         if apl.pendingHudVersion then
             local v = apl.pendingHudVersion
             apl.pendingHudVersion = nil
