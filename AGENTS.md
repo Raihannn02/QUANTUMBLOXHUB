@@ -8,14 +8,15 @@ QUANTUMBLOXHUB/
 ├── core/
 │   ├── lifecycle.lua               # Reload-safe STATE, event cleanup, __namecall hook, anti-duplicate
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, assets/logo.png loader, common Settings
-│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.1.0) + Top-Center Runtime Pill + CONNECTED badge
+│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill & Ghost Mode
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
 │   ├── license.lua                 # Mandatory License Gate UI (supports 1-line loader & optional _G.qbh_key + Redeem check)
 │   └── telemetry.lua               # Adaptive heartbeat + piggybacked Web Remote Config sync + appliedRemoteRevision + serverPlayers
 ├── games/
-│   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8)
-│   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0)
-│   └── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.3.1 — Web-Controlled AUTO TRADE, Send Qty & Auto Claim Index Rewards)
+│   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, currently disabled on dashboard)
+│   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, currently disabled on dashboard)
+│   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.5 — Web-Controlled + Minimalist HUD)
+│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.9 — Web-Controlled + Minimalist HUD)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, isolation, security & verification rules
@@ -41,8 +42,8 @@ QUANTUMBLOXHUB/
 
 3. **Arsitektur Web-Controlled Automation & Minimalist HUD:**
    - **Kontrol Fitur via Website (`https://quantumbloxhub-dashboard.vercel.app`):**
-     - Modul publik aktif saat ini pada website adalah **`My Anime Mine`** (`toilet-tower-defense` dan `own-a-world` diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik sampai proyeknya dilanjutkan kembali).
-     - Modul **`Anime Pixel Legends`** (`PlaceId 127888232241302` / `GameId 10774764208`, `ownerOnly: true`) bersifat **Owner-Only Internal Testing**: hanya tampil dan dapat diakses oleh Owner (navigasi, tracker, remote control 7 kategori *Farm, Economy, Event, Heroes, Guild, Auction, Trade*, loader `?key=<ownerApiKey>`, dan API telemetry/remote); user non-owner dan publik menerima penolakan (`404`/`400`/`403`) tanpa kebocoran UI.
+     - Modul publik aktif saat ini pada website adalah **`My Anime Mine`** dan **`Anime Pixel Legends`** (`toilet-tower-defense` dan `own-a-world` masih diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik sampai proyeknya dilanjutkan kembali).
+     - Modul **`Anime Pixel Legends`** (`PlaceId 127888232241302` / `GameId 10774764208`, `ownerOnly: false`) kini terbuka untuk seluruh user terautentikasi yang memiliki license key ter-redeem (navigasi, tracker, remote control 8 kategori *Starter & Codes, Farm, Economy, Event, Heroes, Guild, Auction, Trade*, loader publik `/api/loader/anime-pixel-legends`, dan API telemetry/remote terisolasi per `ownerId`).
      - Navigasi per map di `Active Accounts`: **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`** (Card Line dengan `Show All` / `Off All` & ikon resmi), dan **`CHANGELOGS`** (riwayat versi resmi per map dengan sinkronisasi versi otomatis ke UI in-game).
      - Panel **REMOTE CONTROL** (`My Anime Mine`):
        - **`TARGET ROBLOX ACCOUNT SCOPE`**: kontrol **`SHOW / UNSHOW`** (default **`UNSHOW`** dengan ringkasan header termasuk jumlah bot *Pushed*), default pemilihan **`NO SELECT ACCOUNTS`**, tata letak grid multi-bot dengan badge profil aktif per akun, **`Set Default Profile`** (badge `DEFAULT`), **`Auto Assign Profile to New Bots`** (otomatis menerapkan Default Profile ke bot baru saat heartbeat pertama), tombol **`Push to Roblox`** untuk menugaskan *Saved Configuration Profile* ke target akun/bot, serta kontrol **`Unpush`** (baik per kartu akun yang sudah ter-push maupun *bulk* scope di sebelah `PUSH TO ROBLOX`) yang menghapus assignment dan mengirim revisi standby all-OFF sehingga skrip Roblox menghentikan loop aktif dengan aman sebelum konfigurasi baru di-push.

@@ -23,8 +23,7 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 ### Dedicated Per-Map Endpoints
 - **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
-- **Toilet Tower Defense:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/toilet-tower-defense`
-- **Own A World:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/own-a-world`
+- **Anime Pixel Legends:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/anime-pixel-legends`
 
 ---
 
@@ -57,9 +56,10 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 | Game | Version | PlaceId | GameId | Architecture |
 | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.3.1` | `79389059854988` | `10740316645` | Web-Controlled Collapsible `AUTO TRADE`, Unit Send Qty, Auto Claim Index Rewards, Live Batch & Live Trade Back (Adonis-safe) |
-| **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Isolated Auto Play, Best Spot Placement, Auto Upgrade, Auto Skip & Telemetry |
-| **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Isolated Own A World automation & Telemetry |
+| **My Anime Mine** | `v2.8.5` | `79389059854988` | `10740316645` | Web-Controlled 8-Module Automation (`AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, `PERFORMANCE & SETTINGS`) & Mobile Multi-Tab HUD (Adonis-safe) |
+| **Anime Pixel Legends** | `v1.3.9` | `127888232241302` | `10774764208` | Web-Controlled 8-Module Automation (`STARTER & CODES`, `FARM`, `ECONOMY`, `EVENT`, `HEROES`, `GUILD`, `AUCTION`, `TRADE`), Live Tracker & Mobile Multi-Tab HUD |
+| **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Currently disabled on public dashboard (`enabled: false`) |
+| **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Currently disabled on public dashboard (`enabled: false`) |
 
 ---
 
@@ -78,7 +78,8 @@ QUANTUMBLOXHUB/
 ├── games/
 │   ├── own-a-world.lua             # Isolated module: Own A World
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense
-│   └── my-anime-mine.lua           # Isolated module: My Anime Mine
+│   ├── my-anime-mine.lua           # Isolated module: My Anime Mine
+│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends
 ├── assets/
 │   └── logo.png                    # Official QB logo
 ├── AGENTS.md                       # Architecture, isolation & verification rules

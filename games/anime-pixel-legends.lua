@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.8 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.9 — Web-Controlled + Minimalist HUD)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -105,7 +105,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.8"
+    local HUB_VERSION = ctx.version or "v1.3.9"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -2398,7 +2398,7 @@ function M.init(ctx)
         cachedNet = nil
     end)
 
-    print(string.format("[QBX] Anime Pixel Legends %s (Owner-Only Internal Testing) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
+    print(string.format("[QBX] Anime Pixel Legends %s (Web-Controlled + Minimalist HUD) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
 end
 
 local genv = type(getgenv) == "function" and getgenv() or _G
