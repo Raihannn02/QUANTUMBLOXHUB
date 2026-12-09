@@ -1,8 +1,9 @@
 -- QUANTUMBLOXHUB — W Service (wsrb.org) Native SDK Bundle: My Anime Mine
--- Full-parity modular SDK runner (~1.2 tabs, 0 game LocalScripts).
+-- Full-parity modular SDK runner (~1.0-1.2 tabs, 0 game LocalScripts, Track Stats enabled).
 
 local S = require("./state")
 local F = require("./features")
+local DATA = S.DATA
 
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
@@ -50,13 +51,14 @@ end
 -- 1. Mandatory License Verification
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
-    api.set_status("Missing LicenseKey in SDK settings")
-    api.set_stat("License", "Missing")
+    S.setStatus("Missing LicenseKey")
+    S.setStat("License", "Missing")
+    S.setStat("HealthStatus", "Missing License")
     warn("[QBX-SDK] Set LicenseKey (QBH-XXXX-XXXX-XXXX) in W Service Script Settings.")
     return
 end
 
-api.set_status("Verifying QUANTUMBLOXHUB license...")
+S.setStatus("Verifying license...")
 local username = S.lp and S.lp:name() or "Player"
 local vOk, vStatus, vData = httpJson(VERIFY_URL, {
     key = licenseKey,
@@ -67,14 +69,16 @@ local vOk, vStatus, vData = httpJson(VERIFY_URL, {
 
 if not vOk or vData.valid ~= true then
     local reason = tostring((vData and (vData.message or vData.reason)) or ("HTTP " .. tostring(vStatus)))
-    api.set_status("License failed: " .. reason)
-    api.set_stat("License", "Invalid")
+    S.setStatus("License failed: " .. reason)
+    S.setStat("License", "Invalid")
+    S.setStat("HealthStatus", "License Invalid")
     warn("[QBX-SDK] License verification failed: " .. reason)
     return
 end
 
-api.set_stat("License", "Active")
-api.set_status("License verified; binding remotes...")
+S.setStat("License", "Active")
+S.setStat("HealthStatus", "Healthy")
+S.setStatus("Binding remotes...")
 
 -- 2. Bind Game Remotes & Send Initial Client Handshake Once Per Session
 local remotes = S.bindRemotes()
@@ -93,12 +97,14 @@ api.spawn(function()
     api.remember("qbx_mam_loaded", sess)
 end)
 
--- 3. Web Telemetry & Piggybacked Remote Config Sync
+-- 3. Web Telemetry, Track Stats, & Inventory Reporter
 local startedAt = api.now()
+local lastInvSig = ""
+local prevRareCounts = nil
 
 local function hasAnyActiveControl()
-    if S.remoteRev <= 0 then
-        return config.AutoTapRocks or config.AutoTakeChest or config.AutoSellOres or config.AutoEquipBestMiners or config.AutoClaimRewards
+    if S.remoteRev <= 0 or not config.FollowWebRemote then
+        return config.AutoTapRocks or config.AutoTakeChest or config.AutoSellOres or config.AutoEquipBestMiners or config.AutoClaimRewards or config.AutoEventClaim
     end
     for _, v in pairs(S.controls) do
         if v == true then
@@ -108,27 +114,84 @@ local function hasAnyActiveControl()
     return false
 end
 
-local function buildInventorySummary(mg)
-    local out = {}
-    local function addGroup(map, kind)
-        if type(map) ~= "table" then return end
-        for k, cnt in pairs(map) do
+local function buildInventoryAndCounts(mg)
+    local webInv = {}
+    local wsrbInv = {}
+    local totalUnits = 0
+    local rareUnits = 0
+    local sigParts = {}
+    local newRareSnap = {}
+
+    if type(mg.Characters) == "table" then
+        for k, cnt in pairs(mg.Characters) do
             local qty = math.floor(tonumber(cnt) or 0)
-            if qty > 0 and #out < 60 then
-                local name = S.parseCharStack(tostring(k))
-                table.insert(out, {
-                    key = tostring(k),
-                    name = (name ~= "" and name) or tostring(k),
-                    kind = kind,
-                    count = qty,
-                })
+            if qty > 0 then
+                totalUnits = totalUnits + qty
+                local cname, lv, var = S.parseCharStack(tostring(k))
+                local cleanName = (cname ~= "" and cname) or tostring(k)
+                local rar = S.getCharRarity(cleanName)
+                local rarRank = DATA.RARITY_ORDER[rar] or 1
+                if S.isRarePlus(rar) then
+                    rareUnits = rareUnits + qty
+                    newRareSnap[cleanName] = (newRareSnap[cleanName] or 0) + qty
+                    if prevRareCounts and (prevRareCounts[cleanName] or 0) < newRareSnap[cleanName] then
+                        pcall(api.report_item, cleanName, rar, 0, newRareSnap[cleanName] - (prevRareCounts[cleanName] or 0))
+                    end
+                end
+                if #webInv < 60 then
+                    table.insert(webInv, {
+                        key = tostring(k),
+                        name = cleanName,
+                        rarity = rar,
+                        kind = "Character",
+                        count = qty,
+                    })
+                end
+                if #wsrbInv < 80 then
+                    table.insert(wsrbInv, {
+                        id = tostring(k),
+                        name = var and (cleanName .. " (" .. tostring(var) .. ")") or cleanName,
+                        rarity = rar,
+                        kind = "Character",
+                        rank = rarRank,
+                        count = qty,
+                        value = lv,
+                    })
+                    table.insert(sigParts, tostring(k) .. "=" .. tostring(qty))
+                end
             end
         end
     end
-    addGroup(mg.Characters, "Character")
-    addGroup(mg.Pickaxes, "Pickaxe")
-    addGroup(mg.Items, "Item")
-    return out
+    prevRareCounts = newRareSnap
+
+    local function appendSimple(tbl, kind, rarLabel, rankVal)
+        if type(tbl) ~= "table" then return end
+        for k, cnt in pairs(tbl) do
+            local qty = math.floor(tonumber(cnt) or 0)
+            if qty > 0 then
+                if #webInv < 60 then
+                    table.insert(webInv, { key = tostring(k), name = tostring(k), rarity = rarLabel, kind = kind, count = qty })
+                end
+                if #wsrbInv < 80 then
+                    table.insert(wsrbInv, { id = kind .. ":" .. tostring(k), name = tostring(k), rarity = rarLabel, kind = kind, rank = rankVal, count = qty, value = 0 })
+                    table.insert(sigParts, kind .. ":" .. tostring(k) .. "=" .. tostring(qty))
+                end
+            end
+        end
+    end
+
+    appendSimple(mg.Pickaxes, "Pickaxe", "Tool", 3)
+    appendSimple(mg.Ores, "Ore", "Ore", 2)
+    appendSimple(mg.Items, "Item", "Item", 2)
+
+    table.sort(sigParts)
+    local sig = table.concat(sigParts, ";")
+    if sig ~= lastInvSig and #wsrbInv > 0 then
+        lastInvSig = sig
+        pcall(api.set_inventory, wsrbInv)
+    end
+
+    return webInv, totalUnits, rareUnits
 end
 
 local function pushTelemetry()
@@ -152,21 +215,37 @@ local function pushTelemetry()
     local mg = S.getMineGame()
     local cash = S.getMoney()
     local gems = tonumber(mg.Gems) or 0
-    local zoneStr = tostring(mg.CurrentZone or "Z1")
-    api.set_stat("Zone", zoneStr)
+    local zoneNum = S.getZoneNum(mg)
+    local zoneStr = "Z" .. tostring(zoneNum)
+    local scrolls = tonumber(mg.SummonScrolls) or 0
+    local dice = tonumber(mg.EnchantDice) or 0
 
-    local unitsOwned = 0
-    if type(mg.Characters) == "table" then
-        for _, c in pairs(mg.Characters) do
-            unitsOwned = unitsOwned + (math.floor(tonumber(c) or 0))
-        end
-    end
     local foundCount = 0
     if type(mg.Found) == "table" then
         for _, v in pairs(mg.Found) do
             if v then foundCount = foundCount + 1 end
         end
     end
+
+    local webInv, unitsOwned, rareUnits = buildInventoryAndCounts(mg)
+
+    S.setStat("Zone", zoneStr)
+    S.setStat("ZoneNum", zoneNum)
+    S.setStat("Money", cash)
+    S.setStat("Gems", gems)
+    S.setStat("Units", unitsOwned)
+    S.setStat("RareUnits", rareUnits)
+    S.setStat("Scrolls", scrolls)
+    S.setStat("Dice", dice)
+    S.setStat("IndexFound", foundCount)
+    S.setStat("OresSold", S.oresSoldCount)
+    S.setStat("EventsClaimed", S.eventsClaimedCount)
+    S.setStat("HealthStatus", "Healthy")
+    S.flushActions()
+
+    local active = hasAnyActiveControl()
+    S.setStatus(active and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
+    S.setInfo(string.format("Cash $%s | Gems %s | Units %d", S.formatNumber(cash), S.formatNumber(gems), unitsOwned))
 
     local ok, _, parsed = httpJson(TELEMETRY_URL, {
         gameId = GAME_ID,
@@ -180,11 +259,11 @@ local function pushTelemetry()
         specialCurrencies = { gems = gems },
         unitsOwned = unitsOwned,
         indexStats = { found = foundCount, total = 0 },
-        inventory = buildInventorySummary(mg),
+        inventory = webInv,
         fps = 60,
         ping = math.floor((api.ping() or 0) * 1000),
         progress = zoneStr .. " | Cash $" .. S.formatNumber(cash),
-        activity = hasAnyActiveControl() and "WSRB SDK Active" or "WSRB SDK Standby",
+        activity = active and "WSRB SDK Active" or "WSRB SDK Standby",
         uptimeSeconds = math.floor(api.now() - startedAt),
         appliedRemoteRevision = S.remoteRev,
         serverPlayers = playerList,
@@ -197,9 +276,9 @@ local function pushTelemetry()
         if rev ~= S.remoteRev then
             S.remoteRev = rev
             S.controls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
-            api.set_stat("RemoteRev", rev)
+            S.setStat("RemoteRev", rev)
             F.handleOneShotNonces()
-            api.set_status(hasAnyActiveControl() and ("Web Control Active (Rev " .. rev .. ")") or ("Standby (Rev " .. rev .. ")"))
+            S.setStatus(hasAnyActiveControl() and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
         end
     end
 end
@@ -214,8 +293,6 @@ api.spawn(function()
 end)
 
 -- 4. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
-api.set_status("Running (WSRB SDK Full Mode)")
-
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
@@ -225,6 +302,6 @@ end)
 
 while true do
     pcall(F.stepFast)
-    local tapDelay = math.max(0.5, math.min(5, tonumber(S.getControlVal("tapIntervalSec", 0.5)) or 0.5))
+    local tapDelay = math.max(0.5, math.min(5, tonumber(S.getControlVal("tapIntervalSec", config.TapInterval)) or 0.5))
     api.wait(tapDelay)
 end

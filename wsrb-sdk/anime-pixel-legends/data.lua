@@ -33,6 +33,23 @@ return {
         [5] = "Mythic",
         [6] = "Secret",
     },
+    GRADE_ORDER = {
+        D = 1,
+        C = 2,
+        B = 3,
+        A = 4,
+        S = 5,
+        X = 6,
+    },
+    SHOP_ITEMS = {
+        scroll = 120,
+        crest = 150,
+        ore = 100,
+        egg = 200,
+        ekey = 250,
+        bag = 180,
+        mtoken = 400,
+    },
     GUILD_SHOP_ALIASES = {
         ["xp scroll"] = "scroll",
         ["5 large xp scrolls"] = "scroll",

@@ -5,12 +5,36 @@
   "start": "loaded",
   "sections": [
     {
-      "title": "License",
-      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
+      "title": "License & Sync",
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running. Assign a profile once on the website to control all options remotely."
     },
     {
-      "title": "Web Remote & Fallback Automation",
-      "help": "Syncs all 8 categories from QUANTUMBLOXHUB Dashboard (~1.2 tabs, 0 game LocalScripts). Standalone toggles apply until a Web Profile is assigned."
+      "title": "Mining Farm",
+      "help": "Rock tapping, plot chests, crew focus, tutorial completion, and Pickstorm tool."
+    },
+    {
+      "title": "Auto Sell",
+      "help": "Travel to Sell Stand, sell ores, crate junk, and selected bag character rarities safely."
+    },
+    {
+      "title": "Crew & Pickaxes",
+      "help": "Equip best miners and aces, buy selected pickaxes within your cash reserve, and equip upgrades."
+    },
+    {
+      "title": "Upgrades & Mutation",
+      "help": "Cheapest-first Damage, Walk Speed, and Mining Speed upgrades plus miner mutation rolling."
+    },
+    {
+      "title": "Summon & Enchant",
+      "help": "Spend Summon Scrolls and Enchant Dice up to your target tier."
+    },
+    {
+      "title": "Progress & Trial",
+      "help": "Research tree, Tap Power, miner slots, zone unlocking, Colossus, Trials, Plot Annex, and Gear."
+    },
+    {
+      "title": "Rewards & Trade",
+      "help": "Index/Daily/Mailbox/Event/Group rewards, codes, gift auto-decline, and player trading."
     }
   ],
   "settings": [
@@ -18,85 +42,533 @@
       "key": "LicenseKey",
       "label": "License Key",
       "kind": "secret",
-      "section": "License",
-      "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
+      "section": "License & Sync",
+      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
     },
     {
       "key": "FollowWebRemote",
       "label": "Follow Web Remote Config",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation",
-      "help": "Sync all 8 Web Remote Control modules live from QUANTUMBLOXHUB Dashboard."
+      "section": "License & Sync",
+      "help": "Automatically follow any profile assigned to this account on QUANTUMBLOXHUB Dashboard."
+    },
+    {
+      "key": "KeepMoneyReserve",
+      "label": "Keep Money Reserve (%)",
+      "kind": "number",
+      "min": 0,
+      "max": 90,
+      "step": 5,
+      "default": 0,
+      "section": "License & Sync"
     },
     {
       "key": "AutoTapRocks",
       "label": "Auto Tap Rocks",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Mining Farm"
+    },
+    {
+      "key": "TapTarget",
+      "label": "Tap Target Mode",
+      "kind": "choice",
+      "options": ["lowest_hp", "highest_hp", "special"],
+      "default": "lowest_hp",
+      "section": "Mining Farm"
+    },
+    {
+      "key": "TapInterval",
+      "label": "Tap Interval (sec)",
+      "kind": "number",
+      "min": 0.5,
+      "max": 5,
+      "step": 0.5,
+      "default": 0.5,
+      "section": "Mining Farm"
     },
     {
       "key": "AutoTakeChest",
       "label": "Auto Take Chest",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Mining Farm"
+    },
+    {
+      "key": "AutoFocusCrew",
+      "label": "Auto Focus Crew on Special Rocks",
+      "kind": "toggle",
+      "default": false,
+      "section": "Mining Farm"
+    },
+    {
+      "key": "AutoCompleteTutorial",
+      "label": "Auto Tutorial (New Accounts)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Mining Farm"
     },
     {
       "key": "AutoSellOres",
       "label": "Auto Sell Ores",
       "kind": "toggle",
       "default": false,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Auto Sell"
+    },
+    {
+      "key": "SellInterval",
+      "label": "Sell Interval (sec)",
+      "kind": "number",
+      "min": 5,
+      "max": 120,
+      "step": 5,
+      "default": 30,
+      "section": "Auto Sell"
     },
     {
       "key": "StayAtSellStand",
       "label": "Stay at Sell Stand",
       "kind": "toggle",
       "default": false,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Auto Sell"
+    },
+    {
+      "key": "AutoSellJunk",
+      "label": "Also Sell Crate Junk",
+      "kind": "toggle",
+      "default": false,
+      "section": "Auto Sell"
+    },
+    {
+      "key": "AutoSellUnits",
+      "label": "Also Sell Bag Characters",
+      "kind": "toggle",
+      "default": false,
+      "section": "Auto Sell"
+    },
+    {
+      "key": "SellUnitRarities",
+      "label": "Character Rarities To Sell",
+      "kind": "set",
+      "options": ["Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Exotic", "Secret", "Divine", "Scaled"],
+      "default": ["Common", "Uncommon", "Rare"],
+      "section": "Auto Sell"
     },
     {
       "key": "AutoEquipBestMiners",
       "label": "Auto Equip Best Miners",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "SmartGrowthTrainOne",
+      "label": "Smart Growth (Train One Miner)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "AutoEquipBestAces",
+      "label": "Auto Equip Best Aces (Z13+)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "AutoBuyPickaxes",
+      "label": "Auto Buy Selected Pickaxes",
+      "kind": "toggle",
+      "default": false,
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "PickaxesToBuy",
+      "label": "Pickaxes To Buy",
+      "kind": "set",
+      "options": [
+        "Stone Pickaxe", "Iron Pickaxe", "Gold Pickaxe", "Quartz Pickaxe", "Sapphire Pickaxe",
+        "Sapphire Quartz Pickaxe", "Tidehook Pickaxe", "Emerald Pickaxe", "Ruby Pickaxe",
+        "Sunstone Pickaxe", "Riftcleaver Pickaxe", "Topaz Pickaxe", "Dawnwing Pickaxe",
+        "Chrysoberyl Pickaxe", "Sunwheel Pickaxe", "Zircon Pickaxe", "Thundercoil Pickaxe",
+        "Rhodolite Pickaxe", "Heartpiercer Pickaxe", "Anvilheart Pickaxe", "Soulflare Pickaxe",
+        "Lanternfang Pickaxe", "Gloomwing Pickaxe", "Koifin Pickaxe", "Foxfire Pickaxe",
+        "Anchorfluke Pickaxe", "Nightcross Pickaxe", "Glasswing Pickaxe", "Snapjaw Pickaxe",
+        "Floebreaker Pickaxe", "Rimecutter Pickaxe"
+      ],
+      "default": [],
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "MaxOwnedPerPickaxe",
+      "label": "Max Owned Per Pickaxe",
+      "kind": "number",
+      "min": 1,
+      "max": 30,
+      "step": 1,
+      "default": 8,
+      "section": "Crew & Pickaxes"
     },
     {
       "key": "AutoEquipBestPickaxes",
       "label": "Auto Equip Best Pickaxes",
       "kind": "toggle",
       "default": false,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Crew & Pickaxes"
+    },
+    {
+      "key": "UpgradeDamage",
+      "label": "Auto Upgrade Damage Level",
+      "kind": "toggle",
+      "default": false,
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "UpgradeWalkSpeed",
+      "label": "Auto Upgrade Walk Speed",
+      "kind": "toggle",
+      "default": false,
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "UpgradeMiningSpeed",
+      "label": "Auto Upgrade Mining Speed",
+      "kind": "toggle",
+      "default": false,
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "AutoRollMutation",
+      "label": "Auto Roll Mutation Until Target",
+      "kind": "toggle",
+      "default": false,
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "TargetMutation",
+      "label": "Target Mutation (Or Better)",
+      "kind": "choice",
+      "options": ["Bronze", "Diamond", "Platinum", "Rainbow", "Frozen", "Inferno", "Nightmare", "Unreal", "Unleashed", "Paradox"],
+      "default": "Diamond",
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "MinerSlotsToRoll",
+      "label": "Miner Slots To Roll",
+      "kind": "set",
+      "options": ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10", "M11", "M12"],
+      "default": ["M1"],
+      "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "AutoSummon",
+      "label": "Auto Summon (Uses Scrolls)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Summon & Enchant"
+    },
+    {
+      "key": "AutoRollEnchant",
+      "label": "Auto Roll Enchant Until Target",
+      "kind": "toggle",
+      "default": false,
+      "section": "Summon & Enchant"
+    },
+    {
+      "key": "TargetEnchant",
+      "label": "Target Enchant (Or Better)",
+      "kind": "choice",
+      "options": ["Blazing", "Glacial", "Quaking", "Surging", "Radiant", "Thundering", "Cataclysmic", "Sundering", "Timeless", "Sovereign", "Spellbound", "Eclipsing", "Colossal", "Worldforged", "Starfall", "Cosmic"],
+      "default": "Radiant",
+      "section": "Summon & Enchant"
+    },
+    {
+      "key": "AutoEquipBestEnchants",
+      "label": "Auto Equip Best Enchants",
+      "kind": "toggle",
+      "default": false,
+      "section": "Summon & Enchant"
+    },
+    {
+      "key": "RollSummonX10",
+      "label": "Roll / Summon x10",
+      "kind": "toggle",
+      "default": false,
+      "section": "Summon & Enchant"
+    },
+    {
+      "key": "AutoResearch",
+      "label": "Auto Research (Cheapest Node First)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoUpgradeTapPower",
+      "label": "Auto Upgrade Tap Power",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoBuyMinerSlots",
+      "label": "Auto Buy Miner Slots",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
     },
     {
       "key": "AutoUnlockBestZone",
       "label": "Auto Unlock & Move To Best Zone",
       "kind": "toggle",
       "default": false,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoColossusMaxLevel",
+      "label": "Auto Colossus (Max Level)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "SmartTrial",
+      "label": "Smart Trial",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoClaimTrial",
+      "label": "Auto Claim Trial",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoExpandPlotAnnex",
+      "label": "Auto Expand Plot (Annex)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
+    },
+    {
+      "key": "AutoEquipBestGear",
+      "label": "Auto Equip Best Gear",
+      "kind": "toggle",
+      "default": false,
+      "section": "Progress & Trial"
     },
     {
       "key": "AutoClaimRewards",
-      "label": "Auto Claim Rewards",
+      "label": "Auto Claim All Rewards (Index/Mail/Daily/Spin)",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "AutoEventClaim",
+      "label": "Auto Event Claim",
+      "kind": "toggle",
+      "default": true,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "AutoRedeemCodes",
+      "label": "Auto Redeem Codes",
+      "kind": "toggle",
+      "default": true,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "AutoDeclineGifts",
+      "label": "Auto Decline Gift Requests",
+      "kind": "toggle",
+      "default": false,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "AutoAcceptTrade",
+      "label": "Auto Accept & Ready Trade",
+      "kind": "toggle",
+      "default": false,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "TargetTradePlayer",
+      "label": "Target Trade Username",
+      "kind": "text",
+      "format": "username",
+      "default": "",
+      "section": "Rewards & Trade"
     }
   ],
   "stats": [
     { "name": "License", "numeric": false },
     { "name": "RemoteRev", "numeric": true },
     { "name": "Zone", "numeric": false },
+    { "name": "ZoneNum", "numeric": true },
+    { "name": "Money", "numeric": true },
+    { "name": "Gems", "numeric": true },
+    { "name": "Units", "numeric": true },
+    { "name": "RareUnits", "numeric": true },
+    { "name": "Scrolls", "numeric": true },
+    { "name": "Dice", "numeric": true },
+    { "name": "IndexFound", "numeric": true },
+    { "name": "OresSold", "numeric": true },
+    { "name": "EventsClaimed", "numeric": true },
+    { "name": "HealthStatus", "numeric": false },
     { "name": "Actions", "numeric": true }
   ],
+  "charts": [
+    { "title": "Accounts by Zone", "kind": "pie", "by": "Zone" },
+    { "title": "Inventory Stock Overview", "kind": "column", "stats": ["Gems", "Units", "RareUnits", "Scrolls", "Dice"] },
+    { "title": "Gems Gained / Hour", "kind": "line", "stats": ["Gems"], "agg": "gain" },
+    { "title": "Ores Sold / Hour", "kind": "line", "stats": ["OresSold"], "agg": "gain" },
+    { "title": "Actions & Claims / Hour", "kind": "line", "stats": ["Actions", "EventsClaimed"], "agg": "gain" }
+  ],
+  "track": {
+    "columns": ["License", "Zone", "Money", "Gems", "Units", "Net kbps"],
+    "theme": {
+      "colors": {
+        "bg": "#070b14",
+        "card": "#0d1424",
+        "text": "#eef4ff",
+        "muted": "#8ea0bf",
+        "accent": "#38bdf8",
+        "line": "#1e293b",
+        "good": "#34d399",
+        "warn": "#fbbf24",
+        "bad": "#f87171",
+        "c1": "#38bdf8",
+        "c2": "#34d399",
+        "c3": "#a78bfa",
+        "c4": "#fbbf24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "dots",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "text",
+        "text": "Collection, resource stock, and hourly rates across {accounts} running My Anime Mine SDK accounts.",
+        "style": { "color": "muted", "size": 13 }
+      },
+      {
+        "type": "grid",
+        "columns": 4,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Total Cash",
+            "value": "sum(Money)",
+            "sub": "{rate(Money)|compact} an hour"
+          },
+          {
+            "type": "stat",
+            "label": "Gems",
+            "value": "sum(Gems)",
+            "format": "int",
+            "sub": "{rate(Gems)|compact} an hour",
+            "image": 99956136912605
+          },
+          {
+            "type": "stat",
+            "label": "Rare+ Units",
+            "value": "sum(RareUnits)",
+            "format": "int",
+            "sub": "{sum(Units)|int} total miners in bag",
+            "image": 137100084942446
+          },
+          {
+            "type": "stat",
+            "label": "Dice & Scrolls",
+            "value": "sum(Dice) + sum(Scrolls)",
+            "format": "int",
+            "sub": "{sum(Dice)|int} dice · {sum(Scrolls)|int} scrolls",
+            "image": 104216284772402
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 8,
+            "title": "Mining & Sell Throughput / Hour",
+            "kind": "area",
+            "stats": ["OresSold", "Actions", "EventsClaimed"],
+            "agg": "gain",
+            "style": { "height": 250 }
+          },
+          {
+            "type": "card",
+            "span": 4,
+            "title": "Farm health",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Needs review",
+                "value": "count(HealthStatus != \"Healthy\")",
+                "format": "int",
+                "sub": "Accounts missing license or paused",
+                "cases": [
+                  { "if": "count(HealthStatus != \"Healthy\") = 0", "style": { "color": "good" } },
+                  { "if": "count(HealthStatus != \"Healthy\") > 0", "style": { "color": "warn" } }
+                ]
+              },
+              {
+                "type": "stat",
+                "label": "Healthy runners",
+                "value": "count(HealthStatus = \"Healthy\")",
+                "format": "int",
+                "sub": "Avg zone Z{avg(ZoneNum)|int} · Index {max(IndexFound)|int}"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "metrics",
+        "title": "Economy & Farm Rates",
+        "stats": ["Money", "Gems", "Units", "OresSold", "EventsClaimed", "Actions"]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 5,
+            "title": "Accounts by Zone",
+            "kind": "donut",
+            "by": "Zone",
+            "style": { "height": 230 }
+          },
+          {
+            "type": "table",
+            "span": 7,
+            "title": "Top Accounts",
+            "stats": ["Zone", "Money", "Gems", "Units", "IndexFound", "Actions"],
+            "sort": "ZoneNum",
+            "order": "desc",
+            "limit": 25
+          }
+        ]
+      }
+    ]
+  },
   "retain": [
     { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
     { "keep": ["LocalPlayer", "Backpack", "*"], "class": "Tool" },
     { "keep": ["Character", "*"], "class": "Tool" },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
     { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSyncV2"] },
@@ -104,13 +576,11 @@
     { "keep": ["ReplicatedStorage", "Remotes", "PlayerClientLoaded"] },
     { "keep": ["ReplicatedStorage", "Remotes", "RequestData"] },
     { "keep": ["ReplicatedStorage", "Remotes", "UseCode"] },
-    { "keep": ["ReplicatedStorage", "Modules", "MineConfig"], "attributes": true },
     { "keep": ["Workspace", "SellStand"], "props": ["WorldPivotData"] },
     { "keep": ["Workspace", "SellStand", "GingerbreadKeeper", "HumanoidRootPart"], "props": ["Position", "CFrame"] },
     { "keep": [{ "named": "SellPrompt" }], "class": "ProximityPrompt", "props": ["MaxActivationDistance", "HoldDuration", "Enabled"] },
     { "keep": ["Workspace", "MineWorld", "Plots", "*"], "attributes": true },
     { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*"], "attributes": true },
-    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector", "props": ["MaxActivationDistance"] },
-    { "keep": [{ "named": "NodeClick" }], "class": "ClickDetector", "props": ["MaxActivationDistance"] }
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector", "props": ["MaxActivationDistance"] }
   ]
 }

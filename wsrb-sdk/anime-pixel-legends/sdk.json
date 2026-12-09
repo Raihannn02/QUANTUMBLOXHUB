@@ -5,12 +5,36 @@
   "start": "loaded",
   "sections": [
     {
-      "title": "License",
-      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
+      "title": "Starter & Codes",
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running. Auto-completes tutorial (+500 Gems) and redeems active codes."
     },
     {
-      "title": "Web Remote & Fallback Automation",
-      "help": "Syncs all 8 categories from QUANTUMBLOXHUB Dashboard (~1.2 tabs, 0 game LocalScripts). Standalone toggles apply until a Web Profile is assigned."
+      "title": "Farm & Battle",
+      "help": "Story progression, difficulty, auto battle, battle speed, wave resets, and defeat recovery."
+    },
+    {
+      "title": "Economy & Summon",
+      "help": "Free summons, Gem summons, Gem reserve protection, reward claims, and gear crafting."
+    },
+    {
+      "title": "Events & Boss",
+      "help": "Boss Rush, Raids, Elemental Rush, World Boss, Guild Boss, and Secret Boss offers."
+    },
+    {
+      "title": "Heroes & Upgrades",
+      "help": "Smart best-team equipping, duplicates, XP scrolls, awakening, and Crest rolling."
+    },
+    {
+      "title": "Gear & Pets",
+      "help": "Auto-equip, upgrade, reforge, and salvage gear plus Pet hatching, equipping, fusing, and selling."
+    },
+    {
+      "title": "Guild & Cooking",
+      "help": "Guild check-in, quests, milestones, chest, donations, token shop, Tavern, bags, and cooking."
+    },
+    {
+      "title": "Auction & Trade",
+      "help": "Auction mail claims and safe trade auto-accept & auto-ready."
     }
   ],
   "settings": [
@@ -18,7 +42,7 @@
       "key": "LicenseKey",
       "label": "License Key",
       "kind": "secret",
-      "section": "License",
+      "section": "Starter & Codes",
       "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
     },
     {
@@ -26,76 +50,512 @@
       "label": "Follow Web Remote Config",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation",
-      "help": "Sync all 8 Web Remote Control categories live from QUANTUMBLOXHUB Dashboard."
+      "section": "Starter & Codes",
+      "help": "Automatically follow any profile assigned to this account on QUANTUMBLOXHUB Dashboard."
     },
     {
       "key": "FinishTutorial",
       "label": "Auto Tutorial (+500 Gems)",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Starter & Codes"
     },
     {
       "key": "AutoClaimCodes",
       "label": "Auto Claim Redeem Codes",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Starter & Codes"
+    },
+    {
+      "key": "ExtraCodes",
+      "label": "Extra Redeem Code",
+      "kind": "text",
+      "format": "id",
+      "default": "",
+      "section": "Starter & Codes"
     },
     {
       "key": "AutoStory",
-      "label": "Auto Story / Farm",
+      "label": "Auto Story Progression",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Farm & Battle"
     },
     {
-      "key": "AutoBattleSpeed",
-      "label": "Keep Auto Battle & 2x Speed",
+      "key": "StoryDifficulty",
+      "label": "Story Difficulty",
+      "kind": "choice",
+      "options": ["Normal", "Hard", "Nightmare", "Abyss"],
+      "default": "Normal",
+      "section": "Farm & Battle"
+    },
+    {
+      "key": "BattleSpeed",
+      "label": "Battle Speed",
+      "kind": "number",
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "default": 2,
+      "section": "Farm & Battle"
+    },
+    {
+      "key": "AutoBattle",
+      "label": "Keep Auto Battle On",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Farm & Battle"
+    },
+    {
+      "key": "RetryDefeat",
+      "label": "Auto Retry on Defeat",
+      "kind": "toggle",
+      "default": true,
+      "section": "Farm & Battle"
+    },
+    {
+      "key": "WaveResetFarm",
+      "label": "Wave Reset Farm",
+      "kind": "toggle",
+      "default": false,
+      "section": "Farm & Battle"
+    },
+    {
+      "key": "ResetAfterWave",
+      "label": "Reset After Wave",
+      "kind": "number",
+      "min": 10,
+      "max": 250,
+      "step": 5,
+      "default": 50,
+      "section": "Farm & Battle"
     },
     {
       "key": "AutoFreeSummon",
       "label": "Auto Free Summon",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "AutoSummonWithGems",
+      "label": "Auto Summon With Gems",
+      "kind": "toggle",
+      "default": false,
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "SummonAmount",
+      "label": "Summon Amount",
+      "kind": "choice",
+      "options": ["1", "10"],
+      "default": "10",
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "SummonBanner",
+      "label": "Summon Banner",
+      "kind": "choice",
+      "options": ["Standard", "Limited"],
+      "default": "Limited",
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "KeepGemsReserve",
+      "label": "Keep Gems In Reserve",
+      "kind": "number",
+      "min": 0,
+      "max": 100000,
+      "step": 250,
+      "default": 1000,
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "AutoClaimRewards",
+      "label": "Auto Claim All Rewards",
+      "kind": "toggle",
+      "default": true,
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "AutoCraftGear",
+      "label": "Auto Craft Selected Gear",
+      "kind": "toggle",
+      "default": false,
+      "section": "Economy & Summon"
+    },
+    {
+      "key": "AutoBossRush",
+      "label": "Auto Boss Rush",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
+    },
+    {
+      "key": "BossRushTarget",
+      "label": "Boss Rush Target",
+      "kind": "choice",
+      "options": ["bijuu", "god"],
+      "default": "bijuu",
+      "section": "Events & Boss"
+    },
+    {
+      "key": "AutoRaid",
+      "label": "Auto Raids",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
+    },
+    {
+      "key": "AutoElementalRush",
+      "label": "Auto Elemental Rush",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
+    },
+    {
+      "key": "AutoWorldBoss",
+      "label": "Auto World Boss",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
+    },
+    {
+      "key": "AutoGuildBoss",
+      "label": "Auto Guild Boss",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
+    },
+    {
+      "key": "AutoSecretBoss",
+      "label": "Auto Secret Boss Offers",
+      "kind": "toggle",
+      "default": false,
+      "section": "Events & Boss"
     },
     {
       "key": "AutoEquipSmartTeam",
       "label": "Auto Equip Best Team",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Heroes & Upgrades"
     },
     {
-      "key": "AutoClaimRewards",
-      "label": "Auto Claim Rewards",
+      "key": "AutoSpendDupes",
+      "label": "Auto Spend Duplicates",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Heroes & Upgrades"
+    },
+    {
+      "key": "AutoUseXpScrolls",
+      "label": "Auto Use XP Scrolls",
+      "kind": "toggle",
+      "default": true,
+      "section": "Heroes & Upgrades"
+    },
+    {
+      "key": "AutoAwakenTeam",
+      "label": "Auto Awaken Team",
+      "kind": "toggle",
+      "default": false,
+      "section": "Heroes & Upgrades"
+    },
+    {
+      "key": "AutoRollCrests",
+      "label": "Auto Roll Crests (Anti-Stuck)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Heroes & Upgrades"
+    },
+    {
+      "key": "CrestKeepRarity",
+      "label": "Target Crest Rarity (1-5)",
+      "kind": "number",
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "default": 4,
+      "section": "Heroes & Upgrades"
+    },
+    {
+      "key": "AutoEquipBestGear",
+      "label": "Auto Equip Best Gear",
+      "kind": "toggle",
+      "default": true,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoUpgradeGear",
+      "label": "Auto Upgrade Equipped Gear",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoReforgeGear",
+      "label": "Auto Reforge Equipped Gear",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoSalvageGear",
+      "label": "Auto Salvage Extra Gear",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoHatchPets",
+      "label": "Auto Hatch Pet & Beast Eggs",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoEquipBestPet",
+      "label": "Auto Equip Best Pet",
+      "kind": "toggle",
+      "default": true,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoFusePets",
+      "label": "Auto Fuse Low Rarity Pets",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
+    },
+    {
+      "key": "AutoSellPets",
+      "label": "Auto Sell Low Rarity Pets",
+      "kind": "toggle",
+      "default": false,
+      "section": "Gear & Pets"
     },
     {
       "key": "AutoGuildCheckIn",
       "label": "Auto Guild Claims & Check-In",
       "kind": "toggle",
       "default": true,
-      "section": "Web Remote & Fallback Automation"
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "DailyGuildDonation",
+      "label": "Daily Guild Donation",
+      "kind": "toggle",
+      "default": false,
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "AutoGuildShop",
+      "label": "Auto Buy Guild Token Shop",
+      "kind": "toggle",
+      "default": false,
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "AutoTavernQuests",
+      "label": "Auto Tavern Quests",
+      "kind": "toggle",
+      "default": false,
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "AutoOpenBags",
+      "label": "Auto Open Guild & WB Bags",
+      "kind": "toggle",
+      "default": true,
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "AutoCookEatMeals",
+      "label": "Auto Cook & Eat Meals",
+      "kind": "toggle",
+      "default": false,
+      "section": "Guild & Cooking"
+    },
+    {
+      "key": "AutoAuctionClaimMail",
+      "label": "Auto Claim Auction Mail",
+      "kind": "toggle",
+      "default": false,
+      "section": "Auction & Trade"
+    },
+    {
+      "key": "AutoAcceptTrade",
+      "label": "Auto Accept & Ready Trade",
+      "kind": "toggle",
+      "default": false,
+      "section": "Auction & Trade"
     }
   ],
   "stats": [
     { "name": "License", "numeric": false },
     { "name": "RemoteRev", "numeric": true },
-    { "name": "Gems", "numeric": true },
+    { "name": "Mode", "numeric": false },
+    { "name": "World", "numeric": false },
     { "name": "Wave", "numeric": true },
+    { "name": "Power", "numeric": true },
+    { "name": "Gems", "numeric": true },
+    { "name": "Ore", "numeric": true },
+    { "name": "Fighters", "numeric": true },
+    { "name": "HighRarity", "numeric": true },
+    { "name": "Summons", "numeric": true },
+    { "name": "CrestTokens", "numeric": true },
+    { "name": "Trades", "numeric": true },
+    { "name": "HealthStatus", "numeric": false },
     { "name": "Actions", "numeric": true }
   ],
+  "charts": [
+    { "title": "Accounts by Mode", "kind": "pie", "by": "Mode" },
+    { "title": "Heroes & Stock Overview", "kind": "column", "stats": ["Gems", "Fighters", "HighRarity", "Ore", "CrestTokens"] },
+    { "title": "Summon Throughput / Hour", "kind": "line", "stats": ["Summons"], "agg": "gain" },
+    { "title": "Gems Gained / Hour", "kind": "line", "stats": ["Gems"], "agg": "gain" },
+    { "title": "Power Growth / Hour", "kind": "line", "stats": ["Power"], "agg": "gain" }
+  ],
+  "track": {
+    "columns": ["License", "Mode", "Power", "Gems", "Wave", "Net kbps"],
+    "theme": {
+      "colors": {
+        "bg": "#070b14",
+        "card": "#0d1424",
+        "text": "#eef4ff",
+        "muted": "#8ea0bf",
+        "accent": "#38bdf8",
+        "line": "#1e293b",
+        "good": "#34d399",
+        "warn": "#fbbf24",
+        "bad": "#f87171",
+        "c1": "#38bdf8",
+        "c2": "#34d399",
+        "c3": "#a78bfa",
+        "c4": "#fbbf24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "dots",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "text",
+        "text": "Collection, summon throughput, and farm health across {accounts} running Anime Pixel Legends SDK accounts.",
+        "style": { "color": "muted", "size": 13 }
+      },
+      {
+        "type": "grid",
+        "columns": 4,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Gems Stock",
+            "value": "sum(Gems)",
+            "sub": "{rate(Gems)|compact} an hour",
+            "image": 80666012191360
+          },
+          {
+            "type": "stat",
+            "label": "Total Team Power",
+            "value": "sum(Power)",
+            "sub": "Max {max(Power)|compact} · Avg wave {avg(Wave)|int}",
+            "image": 83085690604602
+          },
+          {
+            "type": "stat",
+            "label": "Mythic+ Fighters",
+            "value": "sum(HighRarity)",
+            "format": "int",
+            "sub": "{sum(Fighters)|int} total fighters owned",
+            "image": 82942619213649
+          },
+          {
+            "type": "stat",
+            "label": "Crest Tokens & Ore",
+            "value": "sum(CrestTokens)",
+            "format": "int",
+            "sub": "{sum(Ore)|compact} ore · {sum(Trades)|int} trades",
+            "image": 100430152639953
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 8,
+            "title": "Summon & Gems Throughput / Hour",
+            "kind": "area",
+            "stats": ["Summons", "Gems", "Actions"],
+            "agg": "gain",
+            "style": { "height": 250 }
+          },
+          {
+            "type": "card",
+            "span": 4,
+            "title": "Farm health",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Needs review",
+                "value": "count(HealthStatus != \"Healthy\")",
+                "format": "int",
+                "sub": "Inspect account status before resuming",
+                "cases": [
+                  { "if": "count(HealthStatus != \"Healthy\") = 0", "style": { "color": "good" } },
+                  { "if": "count(HealthStatus != \"Healthy\") > 0", "style": { "color": "warn" } }
+                ]
+              },
+              {
+                "type": "stat",
+                "label": "Healthy runners",
+                "value": "count(HealthStatus = \"Healthy\")",
+                "format": "int",
+                "sub": "{rate(Summons)|compact} summons/h · Best wave {max(Wave)|int}"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "metrics",
+        "title": "Progression & Economy Rates",
+        "stats": ["Gems", "Power", "Summons", "Ore", "HighRarity", "Actions"]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 5,
+            "title": "Accounts by Play Mode",
+            "kind": "donut",
+            "by": "Mode",
+            "style": { "height": 230 }
+          },
+          {
+            "type": "table",
+            "span": 7,
+            "title": "Top Accounts",
+            "stats": ["Mode", "Wave", "Power", "Gems", "HighRarity", "Actions"],
+            "sort": "Power",
+            "order": "desc",
+            "limit": 25
+          }
+        ]
+      }
+    ]
+  },
   "retain": [
     { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Data"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Resync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Setting"] },

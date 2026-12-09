@@ -1,8 +1,9 @@
 -- QUANTUMBLOXHUB — W Service (wsrb.org) Native SDK Bundle: Anime Pixel Legends
--- Full-parity modular SDK runner (~1.2 tabs, 0 game LocalScripts).
+-- Full-parity modular SDK runner (~1.0-1.2 tabs, 0 game LocalScripts, Track Stats enabled).
 
 local S = require("./state")
 local F = require("./features")
+local DATA = S.DATA
 
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
@@ -49,13 +50,14 @@ end
 
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
-    api.set_status("Missing LicenseKey in SDK settings")
-    api.set_stat("License", "Missing")
+    S.setStatus("Missing LicenseKey")
+    S.setStat("License", "Missing")
+    S.setStat("HealthStatus", "Missing License")
     warn("[QBX-SDK] Set LicenseKey (QBH-XXXX-XXXX-XXXX) in W Service Script Settings.")
     return
 end
 
-api.set_status("Verifying QUANTUMBLOXHUB license...")
+S.setStatus("Verifying license...")
 local username = S.lp and S.lp:name() or "Player"
 local vOk, vStatus, vData = httpJson(VERIFY_URL, {
     key = licenseKey,
@@ -66,21 +68,24 @@ local vOk, vStatus, vData = httpJson(VERIFY_URL, {
 
 if not vOk or vData.valid ~= true then
     local reason = tostring((vData and (vData.message or vData.reason)) or ("HTTP " .. tostring(vStatus)))
-    api.set_status("License failed: " .. reason)
-    api.set_stat("License", "Invalid")
+    S.setStatus("License failed: " .. reason)
+    S.setStat("License", "Invalid")
+    S.setStat("HealthStatus", "License Invalid")
     warn("[QBX-SDK] License verification failed: " .. reason)
     return
 end
 
-api.set_stat("License", "Active")
-api.set_status("License verified; binding remotes...")
+S.setStat("License", "Active")
+S.setStat("HealthStatus", "Healthy")
+S.setStatus("Binding remotes...")
 S.bindRemotes()
 
 local startedAt = api.now()
+local lastInvSig = ""
 
 local function hasAnyActiveApl()
-    if S.remoteRev <= 0 then
-        return config.FinishTutorial or config.AutoClaimCodes or config.AutoStory or config.AutoBattleSpeed or config.AutoFreeSummon or config.AutoEquipSmartTeam or config.AutoClaimRewards or config.AutoGuildCheckIn
+    if S.remoteRev <= 0 or not config.FollowWebRemote then
+        return config.FinishTutorial or config.AutoClaimCodes or config.AutoStory or config.AutoBattle or config.AutoFreeSummon or config.AutoEquipSmartTeam or config.AutoClaimRewards or config.AutoGuildCheckIn
     end
     for _, v in pairs(S.cfg) do
         if v == true then
@@ -88,6 +93,62 @@ local function hasAnyActiveApl()
         end
     end
     return false
+end
+
+local function updateInventoryAndCounts(d)
+    local fighters = 0
+    local highRarity = 0
+    local wsrbInv = {}
+    local sigParts = {}
+
+    if type(d.owned) == "table" then
+        for fid, grade in pairs(d.owned) do
+            fighters = fighters + 1
+            local dupes = type(d.dupes) == "table" and (tonumber(d.dupes[fid]) or 0) or 0
+            local evo = type(d.evo) == "table" and d.evo[fid] == true
+            if evo or (tonumber(grade) or 1) >= 3 or dupes >= 3 then
+                highRarity = highRarity + 1
+            end
+            if #wsrbInv < 60 then
+                table.insert(wsrbInv, {
+                    id = tostring(fid),
+                    name = tostring(fid),
+                    rarity = evo and "Awakened" or ("Grade " .. tostring(tonumber(grade) or 1)),
+                    kind = "Fighter",
+                    rank = tonumber(grade) or 1,
+                    count = 1 + math.max(0, dupes),
+                    value = tonumber(grade) or 1,
+                })
+                table.insert(sigParts, tostring(fid) .. ":" .. tostring(grade) .. ":" .. tostring(dupes))
+            end
+        end
+    end
+    if type(d.gear) == "table" then
+        for gid, g in pairs(d.gear) do
+            if type(g) == "table" and #wsrbInv < 80 then
+                local rNum = tonumber(g.r) or 1
+                local rName = DATA.RARITY_NAMES[rNum] or "Common"
+                table.insert(wsrbInv, {
+                    id = tostring(gid),
+                    name = tostring(g.t or "Gear"),
+                    rarity = rName,
+                    kind = "Gear",
+                    rank = rNum,
+                    count = 1,
+                    value = tonumber(g.l) or 0,
+                })
+                table.insert(sigParts, "g:" .. tostring(gid) .. ":" .. tostring(g.l or 0))
+            end
+        end
+    end
+
+    table.sort(sigParts)
+    local sig = table.concat(sigParts, ";")
+    if sig ~= lastInvSig and #wsrbInv > 0 then
+        lastInvSig = sig
+        pcall(api.set_inventory, wsrbInv)
+    end
+    return fighters, highRarity
 end
 
 local function pushTelemetry()
@@ -112,12 +173,30 @@ local function pushTelemetry()
     local d = S.d
     local gems = tonumber(d.gems) or 0
     local wave = tonumber(d.wave) or 0
+    local ore = tonumber(d.ore) or 0
     local power = (okPow and tonumber(rawPow)) or 0
-    local fighters = S.countTable(d.owned)
+    local fighters, highRarity = updateInventoryAndCounts(d)
     local crestTokens = tonumber(d.crestTokens) or 0
+    local worldLabel = "World " .. tostring(tonumber(d.world) or 1)
+    local modeLabel = tostring(S.activeModeLabel or "Story")
 
-    api.set_stat("Gems", gems)
-    api.set_stat("Wave", wave)
+    S.setStat("Mode", modeLabel)
+    S.setStat("World", worldLabel)
+    S.setStat("Wave", wave)
+    S.setStat("Power", power)
+    S.setStat("Gems", gems)
+    S.setStat("Ore", ore)
+    S.setStat("Fighters", fighters)
+    S.setStat("HighRarity", highRarity)
+    S.setStat("Summons", S.sessionSummons)
+    S.setStat("CrestTokens", crestTokens)
+    S.setStat("Trades", S.sessionTrades)
+    S.setStat("HealthStatus", "Healthy")
+    S.flushActions()
+
+    local active = hasAnyActiveApl()
+    S.setStatus(active and modeLabel or "Standby")
+    S.setInfo(string.format("Power %s | Gems %s | Wave %d", S.formatNumber(power), S.formatNumber(gems), wave))
 
     local ok, _, parsed = httpJson(TELEMETRY_URL, {
         gameId = GAME_ID,
@@ -134,13 +213,13 @@ local function pushTelemetry()
             wave = wave,
             fighters = fighters,
             crestTokens = crestTokens,
-            ore = tonumber(d.ore) or 0,
+            ore = ore,
         },
         unitsOwned = fighters,
         fps = 60,
         ping = math.floor((api.ping() or 0) * 1000),
         progress = string.format("Wave %d | Power %s | Gems %s", wave, S.formatNumber(power), S.formatNumber(gems)),
-        activity = hasAnyActiveApl() and "WSRB SDK Active" or "WSRB SDK Standby",
+        activity = active and "WSRB SDK Active" or "WSRB SDK Standby",
         uptimeSeconds = math.floor(api.now() - startedAt),
         appliedRemoteRevision = S.remoteRev,
         serverPlayers = playerList,
@@ -154,9 +233,9 @@ local function pushTelemetry()
             S.remoteRev = rev
             local ctrls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
             S.cfg = type(ctrls.apl) == "table" and ctrls.apl or {}
-            api.set_stat("RemoteRev", rev)
+            S.setStat("RemoteRev", rev)
             F.handleOneShotNonces()
-            api.set_status(hasAnyActiveApl() and ("Web Control Active (Rev " .. rev .. ")") or ("Standby (Rev " .. rev .. ")"))
+            S.setStatus(hasAnyActiveApl() and modeLabel or ("Standby (Rev " .. rev .. ")"))
         end
     end
 end
@@ -169,8 +248,6 @@ api.spawn(function()
         pcall(pushTelemetry)
     end
 end)
-
-api.set_status("Running (WSRB SDK Full Mode)")
 
 while true do
     pcall(F.step)

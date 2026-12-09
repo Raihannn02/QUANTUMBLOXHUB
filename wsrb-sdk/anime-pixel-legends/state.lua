@@ -47,10 +47,15 @@ M.sessionNewFighters = 0
 M.sessionTrades = 0
 M.lossStreak = 0
 M.restUntil = 0
+M.pendingDefeat = false
 M.activeBattleOwner = nil
-M.activeModeLabel = "Standby"
+M.activeModeLabel = "Idle"
 M.lastGuildBossView = nil
 
+local statCache = {}
+local lastStatus = ""
+local lastInfo = ""
+local lastActionsFlush = 0
 local remoteCache = {}
 
 function M.trim(s)
@@ -60,9 +65,43 @@ function M.trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+function M.setStat(name, val)
+    if statCache[name] == val then
+        return
+    end
+    statCache[name] = val
+    pcall(api.set_stat, name, val)
+end
+
+function M.setStatus(text)
+    local clean = tostring(text or ""):sub(1, 80)
+    if clean == "" or clean == lastStatus then
+        return
+    end
+    lastStatus = clean
+    pcall(api.set_status, clean)
+end
+
+function M.setInfo(text)
+    local clean = tostring(text or ""):sub(1, 100)
+    if clean == lastInfo then
+        return
+    end
+    lastInfo = clean
+    pcall(api.set_info, clean)
+end
+
 function M.bumpActions()
     M.actionsCount = M.actionsCount + 1
-    api.set_stat("Actions", M.actionsCount)
+    local now = api.now()
+    if (now - lastActionsFlush) >= 1.5 then
+        lastActionsFlush = now
+        M.setStat("Actions", M.actionsCount)
+    end
+end
+
+function M.flushActions()
+    M.setStat("Actions", M.actionsCount)
 end
 
 function M.isCooling(key)
@@ -81,19 +120,16 @@ function M.isAplEnabled(key, fallbackVal)
 end
 
 function M.getAplVal(key, defaultVal)
-    if type(M.cfg) == "table" and M.cfg[key] ~= nil then
+    if config.FollowWebRemote and M.remoteRev > 0 and type(M.cfg) == "table" and M.cfg[key] ~= nil then
         return M.cfg[key]
     end
     return defaultVal
 end
 
 function M.effectiveGemReserve(extraReserve)
-    local c = M.cfg
-    return math.max(
-        tonumber(c.globalGemReserve) or 0,
-        tonumber(c.keepGemsInReserve) or 0,
-        tonumber(extraReserve) or 0
-    )
+    local baseRes = tonumber(M.getAplVal("keepGemsInReserve", config.KeepGemsReserve)) or 0
+    local globRes = tonumber(M.getAplVal("globalGemReserve", 0)) or 0
+    return math.max(globRes, baseRes, tonumber(extraReserve) or 0)
 end
 
 function M.getRemote(name)
@@ -179,6 +215,24 @@ function M.bindRemotes()
         dataRem:on(function(payload)
             if type(payload) == "table" then
                 mergeData(M.d, payload)
+                if M.d.defeated == false or M.d.inStory == true then
+                    M.pendingDefeat = false
+                end
+            end
+        end)
+    end
+
+    local battleRem = remotes:child("Battle")
+    if battleRem then
+        battleRem:on(function(evType, payload)
+            local evLow = string.lower(tostring(evType or ""))
+            if evLow == "defeat" or evLow == "revive" or evLow == "lost" or (type(payload) == "table" and payload.lost == true) then
+                M.pendingDefeat = true
+            elseif evLow == "win" or evLow == "start" or evLow == "wave" then
+                M.pendingDefeat = false
+                if evLow == "win" then
+                    M.lossStreak = 0
+                end
             end
         end)
     end
@@ -190,7 +244,7 @@ function M.bindRemotes()
                 local fromName = tostring(payload.from or "")
                 local acceptMode = string.lower(tostring(M.getAplVal("tradeAcceptFrom", "Whitelist")))
                 local allowed = (acceptMode == "anyone" or acceptMode == "all") or isWhitelistedTrader(fromName)
-                if M.isAplEnabled("tradeAutoAccept", false) and allowed then
+                if M.isAplEnabled("tradeAutoAccept", config.AutoAcceptTrade) and allowed then
                     api.spawn(function()
                         api.wait(0.35)
                         M.safeInvoke("Trade", "yes", payload.fromId)
@@ -204,7 +258,7 @@ function M.bindRemotes()
             elseif (evType == "open" or evType == "update") and type(payload) == "table" then
                 local maxTrades = math.max(0, math.floor(tonumber(M.getAplVal("tradeTradesBeforeReset", 0)) or 0))
                 local underCap = (maxTrades == 0) or (M.sessionTrades < maxTrades)
-                if M.isAplEnabled("tradeAutoReady", false) and underCap and payload.youReady == false then
+                if M.isAplEnabled("tradeAutoReady", config.AutoAcceptTrade) and underCap and payload.youReady == false then
                     api.spawn(function()
                         api.wait(0.45)
                         M.safeInvoke("Trade", "ready", true)
@@ -212,11 +266,11 @@ function M.bindRemotes()
                 end
             elseif evType == "done" then
                 M.sessionTrades = M.sessionTrades + 1
+                M.setStat("Trades", M.sessionTrades)
             end
         end)
     end
 
-    -- Trigger initial data sync from server (Clients send Resync on start)
     api.spawn(function()
         api.wait(1.0)
         local resyncRem = remotes:child("Resync")

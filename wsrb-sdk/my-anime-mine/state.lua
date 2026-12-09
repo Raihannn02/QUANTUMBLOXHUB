@@ -13,27 +13,40 @@ M.rs = rs
 M.workspace = workspace
 M.playersSvc = playersSvc
 M.lp = lp
+M.DATA = DATA
 
 M.d2 = {
     Money = 0,
     MineGame = {
         MinerSlots = 5,
-        CurrentZone = "Z1",
+        CurrentZone = 1,
         UnlockedZones = { Z1 = true },
         Holders = {},
         Pickaxes = {},
         Characters = {},
+        Ores = {},
+        CrateJunk = {},
         Items = {},
         Chest = {},
         Found = {},
         Skills = {},
         RecentTrades = {},
+        Enchants = {},
+        EnchantItems = {},
+        Gear = {},
+        GearItems = {},
+        Aces = {},
+        Trial = {},
+        Events = {},
     },
 }
 
 M.controls = {}
 M.remoteRev = 0
 M.actionsCount = 0
+M.oresSoldCount = 0
+M.eventsClaimedCount = 0
+M.healthStatus = "Starting"
 M.sellTravelActive = false
 M.currentTradeSession = nil
 M.pendingTradeRequest = nil
@@ -43,7 +56,12 @@ M.nonces = {}
 M.sessionClaimedEvents = {}
 M.sessionRedeemedCodes = {}
 
+local statCache = {}
+local lastStatus = ""
+local lastInfo = ""
+local lastActionsFlush = 0
 local evNextSlotAt = 0
+
 local CRITICAL_EVENTS = {
     MineSellItems = true,
     MineTeleport = true,
@@ -58,9 +76,43 @@ function M.trim(s)
     return (s:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+function M.setStat(name, val)
+    if statCache[name] == val then
+        return
+    end
+    statCache[name] = val
+    pcall(api.set_stat, name, val)
+end
+
+function M.setStatus(text)
+    local clean = tostring(text or ""):sub(1, 80)
+    if clean == "" or clean == lastStatus then
+        return
+    end
+    lastStatus = clean
+    pcall(api.set_status, clean)
+end
+
+function M.setInfo(text)
+    local clean = tostring(text or ""):sub(1, 100)
+    if clean == lastInfo then
+        return
+    end
+    lastInfo = clean
+    pcall(api.set_info, clean)
+end
+
 function M.bumpActions()
     M.actionsCount = M.actionsCount + 1
-    api.set_stat("Actions", M.actionsCount)
+    local now = api.now()
+    if (now - lastActionsFlush) >= 1.5 then
+        lastActionsFlush = now
+        M.setStat("Actions", M.actionsCount)
+    end
+end
+
+function M.flushActions()
+    M.setStat("Actions", M.actionsCount)
 end
 
 function M.formatNumber(n)
@@ -97,6 +149,20 @@ function M.getMineGame()
     return M.d2.MineGame
 end
 
+function M.getZoneNum(mg)
+    local g = mg or M.getMineGame()
+    local cur = g.CurrentZone
+    if type(cur) == "number" then
+        return math.max(1, math.floor(cur))
+    end
+    local parsed = tonumber(tostring(cur or ""):match("(%d+)"))
+    return parsed and math.max(1, math.floor(parsed)) or 1
+end
+
+function M.getZoneKey(mg)
+    return "Z" .. tostring(M.getZoneNum(mg))
+end
+
 function M.getMoney()
     local d = M.d2
     local m = d and tonumber(d.Money)
@@ -107,12 +173,19 @@ function M.getMoney()
     return tonumber(mg.Money or mg.Cash) or 0
 end
 
+function M.getReservePct()
+    if config.FollowWebRemote and M.remoteRev > 0 and type(M.controls) == "table" and M.controls.keepMoneyReservePct ~= nil then
+        return math.clamp(math.floor(tonumber(M.controls.keepMoneyReservePct) or 0), 0, 90)
+    end
+    return math.clamp(math.floor(tonumber(config.KeepMoneyReserve) or 0), 0, 90)
+end
+
 function M.computeSpendableMoney(money)
     local m = tonumber(money) or M.getMoney()
     if m <= 0 or m ~= m then
         return 0
     end
-    local pct = math.clamp(math.floor(tonumber(M.controls.keepMoneyReservePct) or 0), 0, 90)
+    local pct = M.getReservePct()
     if pct <= 0 then
         return m
     end
@@ -126,11 +199,11 @@ function M.isControlEnabled(remoteKey, fallbackSettingVal)
     return fallbackSettingVal == true
 end
 
-function M.getControlVal(remoteKey, defaultVal)
-    if type(M.controls) == "table" and M.controls[remoteKey] ~= nil then
+function M.getControlVal(remoteKey, fallbackSettingVal)
+    if config.FollowWebRemote and M.remoteRev > 0 and type(M.controls) == "table" and M.controls[remoteKey] ~= nil then
         return M.controls[remoteKey]
     end
-    return defaultVal
+    return fallbackSettingVal
 end
 
 local function deepMerge(dst, src)
@@ -145,6 +218,53 @@ local function deepMerge(dst, src)
         end
     end
     return dst
+end
+
+local function resolveFromRoot(pathArr)
+    if type(pathArr) ~= "table" then
+        return nil
+    end
+    local cur = M.d2
+    local startIdx = 1
+    if pathArr[1] == "Players" then
+        local okUid, myUid = pcall(api.get, lp, "UserId")
+        if okUid and myUid ~= nil and pathArr[2] ~= nil and tostring(pathArr[2]) ~= tostring(myUid) then
+            return nil, true
+        end
+        startIdx = 3
+        if pathArr[3] == "Data" then
+            startIdx = 4
+        end
+    elseif pathArr[1] == "Data" then
+        startIdx = 2
+    end
+    for i = startIdx, #pathArr do
+        local k = pathArr[i]
+        if type(cur[k]) ~= "table" then
+            cur[k] = {}
+        end
+        cur = cur[k]
+    end
+    return cur, false
+end
+
+local function unwrapWireRefs(val, depth)
+    if (depth or 0) > 6 or type(val) ~= "table" then
+        return val
+    end
+    if type(val.ServerLocalReference) == "table" then
+        local resolved = resolveFromRoot(val.ServerLocalReference)
+        if type(resolved) == "table" then
+            return resolved
+        end
+        return {}
+    end
+    for k, v in pairs(val) do
+        if type(v) == "table" then
+            val[k] = unwrapWireRefs(v, (depth or 0) + 1)
+        end
+    end
+    return val
 end
 
 local function setNestedPath(root, pathArg, val)
@@ -194,29 +314,47 @@ function M.bindRemotes()
         error("[QBX-SDK] ReplicatedStorage.Remotes.GamestateEvent not found")
     end
 
-    local function onSyncPayload(...)
-        local a1, a2, a3, a4 = ...
+    local function onSyncPayload(a1, a2, a3, a4)
+        -- 1. Official GameState StateSync pattern: ({ ServerLocalReference = {"Players", uid, "Data", ...} }, key, wireVal, opts)
+        if type(a1) == "table" and type(a1.ServerLocalReference) == "table" then
+            local targetTbl, otherPlayer = resolveFromRoot(a1.ServerLocalReference)
+            if otherPlayer or type(targetTbl) ~= "table" then
+                return
+            end
+            local cleanVal = unwrapWireRefs(a3, 0)
+            if a2 ~= nil then
+                if type(cleanVal) == "table" and type(targetTbl[a2]) == "table" then
+                    deepMerge(targetTbl[a2], cleanVal)
+                else
+                    targetTbl[a2] = cleanVal
+                end
+            elseif type(cleanVal) == "table" then
+                deepMerge(targetTbl, cleanVal)
+            end
+            return
+        end
+
+        -- 2. Direct full snapshot / partial table
         if type(a1) == "table" and (a1.MineGame ~= nil or a1.Money ~= nil or a1.Mailbox ~= nil or a1.Codes ~= nil) then
-            deepMerge(M.d2, a1)
+            deepMerge(M.d2, unwrapWireRefs(a1, 0))
             return
         end
         if type(a1) == "table" and type(a2) == "table" then
-            setNestedPath(M.d2, a1, a2)
+            setNestedPath(M.d2, a1, unwrapWireRefs(a2, 0))
             return
         end
         if (type(a1) == "string" or type(a1) == "table") and a3 ~= nil then
-            -- ClientStateSync(kind, path, wireVal) pattern
             if type(a2) == "table" or type(a2) == "string" then
-                setNestedPath(M.d2, a2, a3)
+                setNestedPath(M.d2, a2, unwrapWireRefs(a3, 0))
             elseif type(a1) == "string" and a2 ~= nil then
-                M.d2[a1] = a2
+                M.d2[a1] = unwrapWireRefs(a2, 0)
             end
             return
         end
         if type(a4) == "table" then
-            deepMerge(M.d2, a4)
+            deepMerge(M.d2, unwrapWireRefs(a4, 0))
         elseif type(a2) == "table" and a1 == "Full" then
-            deepMerge(M.d2, a2)
+            deepMerge(M.d2, unwrapWireRefs(a2, 0))
         end
     end
 
@@ -234,7 +372,20 @@ function M.bindRemotes()
     end
 
     M.gsEvent:on(function(evName, ...)
-        if evName == "MineEventsState" then
+        if evName == "PlayerDataReloaded" then
+            local snap, keyList = ...
+            if type(snap) == "table" then
+                if type(keyList) == "table" then
+                    for _, k in ipairs(keyList) do
+                        if snap[k] ~= nil then
+                            M.d2[k] = unwrapWireRefs(snap[k], 0)
+                        end
+                    end
+                else
+                    deepMerge(M.d2, unwrapWireRefs(snap, 0))
+                end
+            end
+        elseif evName == "MineEventsState" then
             local payload = ...
             if type(payload) == "table" and type(payload.Events) == "table" then
                 for _, ev in ipairs(payload.Events) do
@@ -242,6 +393,13 @@ function M.bindRemotes()
                         M.eventStateCache[ev.Id] = ev
                     end
                 end
+            end
+        elseif evName == "MineSellResult" then
+            local res = ...
+            if type(res) == "table" and res.Ok ~= false then
+                local sold = tonumber(res.SoldCount or res.Count) or 1
+                M.oresSoldCount = M.oresSoldCount + sold
+                M.setStat("OresSold", M.oresSoldCount)
             end
         elseif evName == "MineTradeSync" then
             local sess = ...
@@ -251,13 +409,26 @@ function M.bindRemotes()
                 M.currentTradeSession = nil
             end
         elseif evName == "MineTradeShowRequest" then
-            local req = ...
-            if type(req) == "table" and req.RequestId then
-                M.pendingTradeRequest = req
+            local senderName, senderUid, reqId = ...
+            if type(senderName) == "table" and senderName.RequestId then
+                M.pendingTradeRequest = senderName
+            elseif reqId ~= nil then
+                M.pendingTradeRequest = {
+                    SenderName = tostring(senderName or ""),
+                    SenderUserId = tonumber(senderUid),
+                    RequestId = reqId,
+                }
             end
-        elseif evName == "MineShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", false) then
+        elseif evName == "MineTradeCancelRequest" then
+            local reqId = ...
+            if M.pendingTradeRequest and (reqId == nil or M.pendingTradeRequest.RequestId == reqId) then
+                M.pendingTradeRequest = nil
+            end
+        elseif evName == "MineTradeClosed" then
+            M.currentTradeSession = nil
+        elseif evName == "MineShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
             pcall(M.sendGameEvent, "MineRespondGift", false)
-        elseif evName == "ShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", false) then
+        elseif evName == "ShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
             pcall(M.sendGameEvent, "RespondGift", false)
         end
     end)
@@ -280,7 +451,7 @@ function M.sendGameEvent(eventName, ...)
         end
         local now = api.now()
         local slotAt = math.max(now, evNextSlotAt)
-        evNextSlotAt = slotAt + 0.15
+        evNextSlotAt = slotAt + 0.16
         local waitDur = slotAt - now
         if waitDur > 0.01 then
             api.wait(waitDur)
@@ -381,6 +552,25 @@ function M.parseCharStack(key)
     return name, lv, var, spd, mspd
 end
 
-M.DATA = DATA
+function M.getCharRarity(name)
+    local meta = DATA.CHARS and DATA.CHARS[name]
+    if meta and meta.r then
+        return meta.r
+    end
+    return "Common"
+end
+
+function M.isRarePlus(rar)
+    local r = DATA.RARITY_ORDER[rar] or 1
+    return r >= 6 -- Mythical / Exotic / Secret / Divine / Limited / Scaled
+end
+
+function M.getCharScore(name, lv, var, mspd)
+    local meta = DATA.CHARS and DATA.CHARS[name]
+    local tier = meta and meta.t or 1
+    local rarRank = DATA.RARITY_ORDER[M.getCharRarity(name)] or 1
+    local varRank = DATA.MUTATION_ORDER[string.lower(tostring(var or "normal"))] or 1
+    return tier * 10000 + rarRank * 500 + (tonumber(lv) or 1) * 20 + varRank * 40 + (tonumber(mspd) or 1) * 5
+end
 
 return M
