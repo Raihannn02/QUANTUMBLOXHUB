@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.7.2"
+    local HUB_VERSION = ctx.version or "v2.7.3"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -3155,6 +3155,23 @@ function M.init(ctx)
         return 0
     end
 
+    -- Unified Keep Money Reserve helper (0..90%):
+    -- reservedMoney = currentMoney * (reservePct / 100)
+    -- spendableMoney = max(0, currentMoney - reservedMoney)
+    -- When reservePct == 0, returns 100% of currentMoney with zero rounding loss.
+    local function computeSpendableMoney(currentMoney)
+        local m = tonumber(currentMoney) or 0
+        if m <= 0 or m ~= m then
+            return 0
+        end
+        local reservePct = math.clamp(math.floor(tonumber(mam.keepMoneyReservePct) or 0), 0, 90)
+        if reservePct <= 0 then
+            return m
+        end
+        local reservedMoney = m * (reservePct / 100)
+        return math.max(0, m - reservedMoney)
+    end
+
     local function getItemInfoSafe(charName)
         if type(charName) ~= "string" or charName == "" then
             return nil
@@ -3398,8 +3415,7 @@ function M.init(ctx)
                     local maxOwned = math.max(1, math.min(50, math.floor(tonumber(mam.maxOwnedPerPickaxe) or 8)))
                     local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
                     local money = tonumber(d2.Money) or getPlayerMoney()
-                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
-                    local spendable = math.max(0, money * (1 - reservePct / 100))
+                    local spendable = computeSpendableMoney(money)
                     local boughtAny = false
                     local now = os.clock()
 
@@ -3417,7 +3433,7 @@ function M.init(ctx)
                                     local buyable, remOrReason = isPickaxeBuyableInShop(d2, mg, cfg, stockMod, p)
                                     if buyable then
                                         sendGameEvent("MineBuyPickaxe", idx)
-                                        spendable = spendable - cost
+                                        spendable = math.max(0, spendable - cost)
                                         boughtAny = true
                                         task.wait(0.45)
                                         -- Verify ownership/stock actually updated; if rejected, back off 15s (zero spam)
@@ -3649,8 +3665,7 @@ function M.init(ctx)
 
                 if mg and mg.TutorialDone == true and cfg and type(mg.Holders) == "table" and itemsMod and type(itemsMod.GetItemData) == "function" then
                     local money = getPlayerMoney()
-                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
-                    local spendable = math.max(0, money * (1 - reservePct / 100))
+                    local spendable = computeSpendableMoney(money)
 
                     local holders = {}
                     for hk, hv in pairs(mg.Holders) do
@@ -3826,8 +3841,7 @@ function M.init(ctx)
                     local targetRung = getMutationRung(cfg, targetName)
                     if targetRung >= 2 then
                         local money = getPlayerMoney()
-                        local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
-                        local spendable = math.max(0, money * (1 - reservePct / 100))
+                        local spendable = computeSpendableMoney(money)
                         local now = os.clock()
 
                         for _, slotKey in ipairs(slots) do
@@ -3853,7 +3867,7 @@ function M.init(ctx)
                                         if cost ~= nil and spendable >= cost then
                                             local moneyBefore = getPlayerMoney()
                                             sendGameEvent("MineRollMutation", slotKey)
-                                            spendable = spendable - cost
+                                            spendable = math.max(0, spendable - cost)
                                             rolledThisPass = true
                                             task.wait(0.5)
                                             -- Verify roll took effect; if rejected/no change, cool down slot for 10s
@@ -4386,8 +4400,7 @@ function M.init(ctx)
 
                 if mg and mg.TutorialDone == true and cfg then
                     local money = (d2 and tonumber(d2.Money)) or getPlayerMoney()
-                    local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
-                    local spendable = math.max(0, money * (1 - reservePct / 100))
+                    local spendable = computeSpendableMoney(money)
 
                     -- 1. Auto Research (Cheapest Node First across unlocked zones via MineBuySkill + Team Power gate)
                     if mam.autoResearch and (cooldownUntil.research or 0) <= now then
@@ -4438,7 +4451,7 @@ function M.init(ctx)
                         end
                         if bestNode then
                             sendGameEvent("MineBuySkill", bestNode.zKey, bestNode.family, bestNode.id)
-                            spendable = spendable - (bestCost or 0)
+                            spendable = math.max(0, spendable - (bestCost or 0))
                             task.wait(0.4)
                             local mgAfter = getMineData()
                             local zSkillsAfter = mgAfter and type(mgAfter.Skills) == "table" and type(mgAfter.Skills[bestNode.zKey]) == "table" and mgAfter.Skills[bestNode.zKey] or nil
@@ -4460,7 +4473,7 @@ function M.init(ctx)
                         if curTap < maxTap and type(cost) == "number" and cost > 0 and spendable >= cost then
                             local evName = (type(tapDef) == "table" and tapDef.Event) or "MineUpgradeTap"
                             sendGameEvent(evName)
-                            spendable = spendable - cost
+                            spendable = math.max(0, spendable - cost)
                             task.wait(0.35)
                             local mgAfter = getMineData()
                             local nextTap = mgAfter and tonumber(mgAfter.TapLevel) or curTap
@@ -4481,7 +4494,7 @@ function M.init(ctx)
                         if curCore < maxCore and type(cost) == "number" and cost > 0 and spendable >= cost then
                             local evName = (type(slotDef) == "table" and slotDef.Event) or "MineBuyMinerSlot"
                             sendGameEvent(evName)
-                            spendable = spendable - cost
+                            spendable = math.max(0, spendable - cost)
                             task.wait(0.4)
                             local mgAfter = getMineData()
                             local nextCore = (mgAfter and type(cfg.GetCoreLevel) == "function" and select(2, pcall(cfg.GetCoreLevel, mgAfter, "Slots"))) or curCore
@@ -4528,7 +4541,7 @@ function M.init(ctx)
                                 if gateReady then
                                     sendGameEvent("MineSelectZone", nextLockedKey)
                                     money = math.max(0, money - nextLockedCost)
-                                    spendable = math.max(0, spendable - nextLockedCost)
+                                    spendable = computeSpendableMoney(money)
                                     task.wait(0.5)
                                     local mgAfter = getMineData()
                                     local unlAfter = mgAfter and type(mgAfter.UnlockedZones) == "table" and mgAfter.UnlockedZones or {}
@@ -4591,7 +4604,7 @@ function M.init(ctx)
                                 if not triggeredPrompt then
                                     sendGameEvent("MineExpandPlot")
                                 end
-                                spendable = spendable - cost
+                                spendable = math.max(0, spendable - cost)
                                 task.wait(0.5)
                                 local mgAfter = getMineData()
                                 if not (mgAfter and mgAfter.PlotExpanded == true) then
@@ -5467,7 +5480,7 @@ function M.init(ctx)
         mam.equipBestIntervalSec = math.max(5, math.min(120, math.floor(tonumber(controls.equipBestIntervalSec) or 15)))
         mam.maxOwnedPerPickaxe = math.max(1, math.min(50, math.floor(tonumber(controls.maxOwnedPerPickaxe) or 8)))
         mam.smartGrowthTrainOne = controls.smartGrowthTrainOne == true
-        mam.keepMoneyReservePct = math.max(0, math.min(95, math.floor(tonumber(controls.keepMoneyReservePct) or 0)))
+        mam.keepMoneyReservePct = math.max(0, math.min(90, math.floor(tonumber(controls.keepMoneyReservePct) or 0)))
         mam.maxDamageLevel = math.max(0, math.min(500, math.floor(tonumber(controls.maxDamageLevel) or 0)))
         mam.maxWalkSpeedLevel = math.max(0, math.min(200, math.floor(tonumber(controls.maxWalkSpeedLevel) or 0)))
         mam.maxMiningSpeedLevel = math.max(0, math.min(200, math.floor(tonumber(controls.maxMiningSpeedLevel) or 0)))
