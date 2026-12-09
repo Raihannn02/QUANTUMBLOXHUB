@@ -956,10 +956,30 @@ function HUD.create(STATE, UI, opts)
         applyResponsiveScale()
     end)
 
-    -- Smooth Minimize / Expand + Peek Dropdown State
+    -- Smooth Minimize / Expand + Peek Dropdown State + Draggable Pill Position
     local minimized = false
     local peekOpen = false
     local savedWidePos = card.Position
+    local savedMiniPos = UDim2.new(0.5, 0, 0, 8)
+    local miniHasCustomPos = false
+
+    local function clampMiniPosition(targetPos)
+        local cam = workspace.CurrentCamera
+        if not cam then
+            return targetPos
+        end
+        local vp = cam.ViewportSize
+        if vp.X <= 0 or vp.Y <= 0 then
+            return targetPos
+        end
+        local halfW = 148
+        local pillH = 42
+        local absX = targetPos.X.Scale * vp.X + targetPos.X.Offset
+        local absY = targetPos.Y.Scale * vp.Y + targetPos.Y.Offset
+        local clampedX = math.clamp(absX, halfW + 6, math.max(halfW + 6, vp.X - halfW - 6))
+        local clampedY = math.clamp(absY, 4, math.max(4, vp.Y - pillH - 8))
+        return UDim2.new(0, math.floor(clampedX + 0.5), 0, math.floor(clampedY + 0.5))
+    end
 
     local function setPeekOpen(flag)
         peekOpen = flag == true
@@ -981,12 +1001,13 @@ function HUD.create(STATE, UI, opts)
             task.delay(0.16, function()
                 if STATE.alive() and minimized then
                     card.Visible = false
-                    miniContainer.Position = UDim2.new(0.5, 0, 0, -48)
+                    local destPos = miniHasCustomPos and clampMiniPosition(savedMiniPos) or UDim2.new(0.5, 0, 0, 8)
+                    miniContainer.Position = UDim2.new(destPos.X.Scale, destPos.X.Offset, 0, -48)
                     miniContainer.Visible = true
                     TweenService:Create(
                         miniContainer,
                         TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
-                        { Position = UDim2.new(0.5, 0, 0, 8) }
+                        { Position = destPos }
                     ):Play()
                 end
             end)
@@ -1012,7 +1033,58 @@ function HUD.create(STATE, UI, opts)
     STATE.connect(closeBtn.MouseButton1Click, function()
         setMinimized(true)
     end)
+
+    -- Draggable Minimized Pill (Mouse & Touch) with 6px click-vs-drag threshold
+    local miniPressing = false
+    local miniDragging = false
+    local miniDragStart = nil
+    local miniStartPos = nil
+    local miniSuppressClickUntil = 0
+
+    STATE.connect(miniPill.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            miniPressing = true
+            miniDragging = false
+            miniDragStart = input.Position
+            miniStartPos = miniContainer.Position
+        end
+    end)
+    STATE.connect(UserInputService.InputChanged, function(input)
+        if miniPressing and miniDragStart and (input.UserInputType == Enum.UserInputType.MouseMovement
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - miniDragStart
+            if not miniDragging and (math.abs(delta.X) > 6 or math.abs(delta.Y) > 6) then
+                miniDragging = true
+            end
+            if miniDragging then
+                local nextPos = clampMiniPosition(UDim2.new(
+                    miniStartPos.X.Scale,
+                    miniStartPos.X.Offset + delta.X,
+                    miniStartPos.Y.Scale,
+                    miniStartPos.Y.Offset + delta.Y
+                ))
+                miniContainer.Position = nextPos
+                savedMiniPos = nextPos
+                miniHasCustomPos = true
+            end
+        end
+    end)
+    STATE.connect(UserInputService.InputEnded, function(input)
+        if miniPressing and (input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch) then
+            if miniDragging then
+                miniSuppressClickUntil = os.clock() + 0.18
+            end
+            miniPressing = false
+            miniDragging = false
+        end
+    end)
+
     STATE.connect(miniPill.MouseButton1Click, function()
+        if os.clock() < miniSuppressClickUntil then
+            return
+        end
         setPeekOpen(not peekOpen)
     end)
     STATE.connect(restoreBtn.MouseButton1Click, function()
