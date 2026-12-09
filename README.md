@@ -25,6 +25,18 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 - **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
 - **Anime Pixel Legends:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/anime-pixel-legends`
 
+### WSRB.ORG (Cloud / Headless) Setup
+1. **Universal Mode (Full 8-Module Hub, Points-based):**
+   - Create a `Universal` folder on `wsrb.org` with the game's `PlaceId`, keep `BeforeLoad` OFF, attach a proxy, and run:
+   ```lua
+   _G.QBH_HEADLESS = true
+   _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
+   loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
+   ```
+   - Setting `_G.QBH_HEADLESS = true` disables in-game GUI/HUD allocations (`0` ScreenGui overhead). Note that `~188 scripts running` shown on `wsrb.org` Universal are Roblox's built-in game client LocalScripts running alongside 1 QUANTUMBLOXHUB script.
+2. **SDK Mode (Ultra-Light 1-Script Bundle, ~1.2 Tabs):**
+   - `wsrb.org` SDK folders do **not** support `loadstring`, `getgenv`, or `game`. Copy/download `sdk.json` + `main.lua` from **Loader Scripts → WSRB.ORG → SDK** (or `GET /api/loader/<game>?platform=wsrb-sdk`), paste into your `wsrb.org` SDK folder, enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside the generated `LicenseKey` secret field in **Settings**, ensure a proxy is attached, and start the folder.
+
 ---
 
 ## Key Capabilities
