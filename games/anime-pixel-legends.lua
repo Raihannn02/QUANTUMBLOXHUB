@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.7 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.8 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -26,12 +26,47 @@ function M.init(ctx)
     local UI = ctx.UI
     local WindUI = ctx.WindUI
 
+    local function httpGetWithRetry(url, maxAttempts, baseDelay)
+        maxAttempts = tonumber(maxAttempts) or 5
+        baseDelay = tonumber(baseDelay) or 0.8
+        local lastErr = "HTTP error"
+        for attempt = 1, maxAttempts do
+            local sep = url:find("?", 1, true) and "&" or "?"
+            local ok, body = pcall(function()
+                return game:HttpGet(url .. sep .. "t=" .. tostring(os.time()))
+            end)
+            local trimmed = (ok and type(body) == "string") and (body:match("^%s*(.-)%s*$") or "") or ""
+            local head = trimmed:sub(1, 256):lower()
+            local isHtml = (#trimmed == 0)
+                or head:find("^<!doctype") ~= nil
+                or head:find("^<html") ~= nil
+                or head:find("502 bad gateway", 1, true) ~= nil
+                or head:find("503 service", 1, true) ~= nil
+                or head:find("504 gateway", 1, true) ~= nil
+            if ok and not isHtml then
+                return trimmed
+            end
+            lastErr = ok and "Received empty or HTML gateway error response" or tostring(body)
+            if attempt < maxAttempts then
+                local low = lastErr:lower()
+                if low:find("502", 1, true) or low:find("503", 1, true) or low:find("504", 1, true)
+                    or low:find("429", 1, true) or low:find("gateway", 1, true)
+                    or low:find("timeout", 1, true) or low:find("connection", 1, true) or isHtml then
+                    task.wait(math.min(6, baseDelay * (2 ^ (attempt - 1))) + (math.random(5, 40) / 100))
+                else
+                    break
+                end
+            end
+        end
+        error(lastErr)
+    end
+
     if not STATE then
-        local initLifecycle = loadstring(game:HttpGet(BASE_URL .. "/core/lifecycle.lua?t=" .. tostring(os.time())))()
+        local initLifecycle = loadstring(httpGetWithRetry(BASE_URL .. "/core/lifecycle.lua", 5, 0.8))()
         STATE = initLifecycle(_G.STATE)
     end
     if not UI then
-        UI = loadstring(game:HttpGet(BASE_URL .. "/core/ui.lua?t=" .. tostring(os.time())))()
+        UI = loadstring(httpGetWithRetry(BASE_URL .. "/core/ui.lua", 5, 0.8))()
     end
     -- Minimalist HUD module: never download WindUI (saves 30-60MB RAM per cloud-phone instance)
     UI.attachNotify(STATE, WindUI)
@@ -41,7 +76,7 @@ function M.init(ctx)
         local genvCfg = (type(getgenv) == "function" and getgenv().QBH_CONFIG) or _G.QBH_CONFIG
         if type(genvCfg) == "table" and type(genvCfg.ApiKey) == "string" and genvCfg.ApiKey ~= "" then
             local okTel, createTel = pcall(function()
-                return loadstring(game:HttpGet(BASE_URL .. "/core/telemetry.lua?t=" .. tostring(os.time())))()
+                return loadstring(httpGetWithRetry(BASE_URL .. "/core/telemetry.lua", 5, 0.8))()
             end)
             if okTel and type(createTel) == "function" then
                 Telemetry = createTel(STATE, "anime-pixel-legends")
@@ -51,7 +86,26 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.7"
+    if not game:IsLoaded() then
+        pcall(function()
+            game.Loaded:Wait()
+        end)
+    end
+    do
+        local deadline = os.clock() + 45
+        while STATE.alive() and os.clock() < deadline do
+            local lp = Players.LocalPlayer
+            local pg = lp and lp:FindFirstChild("PlayerGui")
+            local shared = ReplicatedStorage:FindFirstChild("Shared")
+            local client = ReplicatedStorage:FindFirstChild("Client")
+            if lp and pg and shared and client then
+                break
+            end
+            task.wait(0.25)
+        end
+    end
+
+    local HUB_VERSION = ctx.version or "v1.3.8"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -125,8 +179,8 @@ function M.init(ctx)
     local cachedClientMods = {}
 
     local function getClientMod(name)
-        if cachedClientMods[name] ~= nil then
-            return cachedClientMods[name] or nil
+        if cachedClientMods[name] then
+            return cachedClientMods[name]
         end
         local clientFolder = ReplicatedStorage:FindFirstChild("Client")
         local modScript = clientFolder and clientFolder:FindFirstChild(name)
@@ -137,13 +191,12 @@ function M.init(ctx)
                 return mod
             end
         end
-        cachedClientMods[name] = false
         return nil
     end
 
     local function getShared(name)
-        if cachedShared[name] ~= nil then
-            return cachedShared[name] or nil
+        if cachedShared[name] then
+            return cachedShared[name]
         end
         local shared = ReplicatedStorage:FindFirstChild("Shared")
         local modScript = shared and shared:FindFirstChild(name)
@@ -154,7 +207,6 @@ function M.init(ctx)
                 return mod
             end
         end
-        cachedShared[name] = false
         return nil
     end
 
@@ -2077,7 +2129,7 @@ function M.init(ctx)
     local HUD = ctx.HUD
     if not HUD then
         local okHud, fetchedHud = pcall(function()
-            return loadstring(game:HttpGet(BASE_URL .. "/core/hud.lua?t=" .. tostring(os.time())))()
+            return loadstring(httpGetWithRetry(BASE_URL .. "/core/hud.lua", 5, 0.8))()
         end)
         if okHud and type(fetchedHud) == "table" then
             HUD = fetchedHud

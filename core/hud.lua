@@ -122,11 +122,19 @@ local function resolveLogoAsset(UI)
         return nil
     end
     local filename = "qbx_logo.png"
+    if type(isfile) == "function" and isfile(filename) and type(readfile) == "function" then
+        local okRead, existing = pcall(readfile, filename)
+        if not okRead or type(existing) ~= "string" or existing:sub(1, 4) ~= "\137PNG" then
+            if type(delfile) == "function" then
+                pcall(delfile, filename)
+            end
+        end
+    end
     if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" then
         local okFetch, data = pcall(function()
             return game:HttpGet(LOGO_URL)
         end)
-        if okFetch and type(data) == "string" and #data > 100 then
+        if okFetch and type(data) == "string" and #data > 100 and data:sub(1, 4) == "\137PNG" then
             pcall(writefile, filename, data)
         end
     end

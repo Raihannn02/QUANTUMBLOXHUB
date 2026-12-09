@@ -52,12 +52,20 @@ function UI.loadHubLogo()
         return "fish", false
     end
     local filename = "qbx_logo.png"
+    if type(isfile) == "function" and isfile(filename) and type(readfile) == "function" then
+        local okRead, existing = pcall(readfile, filename)
+        if not okRead or type(existing) ~= "string" or existing:sub(1, 4) ~= "\137PNG" then
+            if type(delfile) == "function" then
+                pcall(delfile, filename)
+            end
+        end
+    end
     if type(isfile) == "function" and not isfile(filename) and type(writefile) == "function" and not UI._logoFetchTried then
         UI._logoFetchTried = true
         local ok, data = pcall(function()
             return game:HttpGet(UI.LOGO_URL)
         end)
-        if ok and type(data) == "string" and #data > 100 then
+        if ok and type(data) == "string" and #data > 100 and data:sub(1, 4) == "\137PNG" then
             pcall(writefile, filename, data)
         end
     end

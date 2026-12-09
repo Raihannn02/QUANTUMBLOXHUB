@@ -30,19 +30,100 @@ local function safeLoad(src, chunkName)
     return loader(src, chunkName)
 end
 
+local function isHtmlErrorBody(body)
+    if type(body) ~= "string" then
+        return true
+    end
+    local trimmed = body:match("^%s*(.-)%s*$") or ""
+    if #trimmed == 0 then
+        return true
+    end
+    local head = trimmed:sub(1, 256):lower()
+    if head:find("^<!doctype") or head:find("^<html") or head:find("502 bad gateway") or head:find("503 service") or head:find("504 gateway") then
+        return true
+    end
+    return false
+end
+
+local function isTransientHttpError(errStr)
+    local low = tostring(errStr or ""):lower()
+    return low:find("502", 1, true) ~= nil
+        or low:find("503", 1, true) ~= nil
+        or low:find("504", 1, true) ~= nil
+        or low:find("429", 1, true) ~= nil
+        or low:find("bad gateway", 1, true) ~= nil
+        or low:find("gateway", 1, true) ~= nil
+        or low:find("timeout", 1, true) ~= nil
+        or low:find("timed out", 1, true) ~= nil
+        or low:find("connection", 1, true) ~= nil
+        or low:find("reset", 1, true) ~= nil
+        or low:find("empty", 1, true) ~= nil
+        or low:find("html", 1, true) ~= nil
+end
+
+local function httpGetWithRetry(url, maxAttempts, baseDelay)
+    maxAttempts = tonumber(maxAttempts) or 5
+    baseDelay = tonumber(baseDelay) or 0.8
+    local lastErr = "Unknown HTTP error"
+    for attempt = 1, maxAttempts do
+        local sep = url:find("?", 1, true) and "&" or "?"
+        local reqUrl = url .. sep .. "t=" .. tostring(os.time())
+        local ok, body = pcall(function()
+            return game:HttpGet(reqUrl)
+        end)
+        if ok and type(body) == "string" and not isHtmlErrorBody(body) then
+            return body
+        end
+        lastErr = ok and "Received empty or HTML gateway error response" or tostring(body)
+        if attempt < maxAttempts and isTransientHttpError(lastErr) then
+            local backoff = math.min(6, baseDelay * (2 ^ (attempt - 1)))
+            local jitter = (math.random(5, 45) / 100)
+            task.wait(backoff + jitter)
+        else
+            break
+        end
+    end
+    error(lastErr)
+end
+
 local function fetchModule(relPathOrUrl)
     local url = relPathOrUrl
     if not tostring(url):match("^https?://") then
         url = BASE_URL .. "/" .. tostring(relPathOrUrl):gsub("^/+", "")
     end
-    local sep = url:find("?", 1, true) and "&" or "?"
-    local src = game:HttpGet(url .. sep .. "t=" .. tostring(os.time()))
+    local src = httpGetWithRetry(url, 5, 0.8)
     local fn, compileErr = safeLoad(src, "@" .. tostring(relPathOrUrl))
     if not fn then
         error("Compile error (" .. tostring(relPathOrUrl) .. "): " .. tostring(compileErr))
     end
     return fn()
 end
+
+-- Central Readiness Gate: safe on slow/autoexec cloud VMs (e.g., wsrb.org) without Infinite Yield warnings
+local function waitForGameReadiness()
+    if not game:IsLoaded() then
+        pcall(function()
+            game.Loaded:Wait()
+        end)
+    end
+    if workspace.DistributedGameTime < 15 then
+        math.randomseed(math.floor(os.clock() * 100000) % 2147483647)
+        task.wait(math.random(15, 75) / 100)
+    end
+    local Players = game:GetService("Players")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local deadline = os.clock() + 25
+    while os.clock() < deadline do
+        local lp = Players.LocalPlayer
+        local pg = lp and lp:FindFirstChild("PlayerGui")
+        if lp and pg and ReplicatedStorage then
+            break
+        end
+        task.wait(0.25)
+    end
+end
+
+waitForGameReadiness()
 
 local genv = type(getgenv) == "function" and getgenv() or _G
 

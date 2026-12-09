@@ -280,14 +280,15 @@ local function createTelemetry(STATE, defaultGameId)
         body = nil
 
         local statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
-        if okReq and statusCode >= 200 and statusCode < 300 then
+        local rawBody = (okReq and type(res) == "table") and (res.Body or res.body) or nil
+        local isHtmlProxyErr = type(rawBody) == "string" and rawBody:sub(1, 256):lower():find("<html", 1, true) ~= nil
+        if okReq and statusCode >= 200 and statusCode < 300 and not isHtmlProxyErr then
             consecutiveErrors = 0
             telemetry.lastPushAt = os.clock()
             telemetry.lastError = nil
             telemetry.pushCount = telemetry.pushCount + 1
 
             -- Parse piggybacked Remote Control Config & latest Changelogs version (zero extra polling requests!)
-            local rawBody = (type(res) == "table") and (res.Body or res.body) or nil
             if type(rawBody) == "string" and #rawBody > 2 then
                 local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
                 if okDec and type(parsed) == "table" then

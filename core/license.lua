@@ -170,22 +170,51 @@ function License.verify(rawKey)
         return false, "ENCODE_ERROR", "Failed to encode verification request."
     end
 
-    local okReq, res = pcall(requestFn, {
-        Url = VERIFY_ENDPOINT,
-        Method = "POST",
-        Headers = {
-            ["Content-Type"] = "application/json",
-            ["x-license-key"] = key,
-        },
-        Body = body,
-    })
+    local okReq, res = false, nil
+    local statusCode = 0
+    local rawBody = ""
+    local parsed = nil
+    local okDec = false
+    local maxAttempts = 3
+
+    for attempt = 1, maxAttempts do
+        okReq, res = pcall(requestFn, {
+            Url = VERIFY_ENDPOINT,
+            Method = "POST",
+            Headers = {
+                ["Content-Type"] = "application/json",
+                ["Connection"] = "close",
+                ["x-license-key"] = key,
+            },
+            Body = body,
+        })
+        statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
+        rawBody = (okReq and type(res) == "table") and (res.Body or res.body or "") or ""
+        okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
+
+        local isTransient = (not okReq)
+            or type(res) ~= "table"
+            or statusCode == 0
+            or statusCode == 429
+            or statusCode >= 500
+            or (not okDec and type(rawBody) == "string" and rawBody:lower():find("<html", 1, true) ~= nil)
+
+        if not isTransient then
+            break
+        end
+        if attempt < maxAttempts then
+            task.wait((0.8 * attempt) + (math.random(10, 45) / 100))
+        end
+    end
 
     if not okReq or type(res) ~= "table" then
         return false, "NETWORK_ERROR", "Unable to reach the license server. Check your internet connection and retry."
     end
 
-    local rawBody = res.Body or res.body or ""
-    local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
+    if statusCode >= 500 or statusCode == 429 or statusCode == 0 or (not okDec) then
+        return false, "SERVER_ERROR", string.format("License server temporarily unavailable (HTTP %d). Please retry.", statusCode)
+    end
+
     local data = (okDec and type(parsed) == "table") and parsed or {}
 
     if data.valid == true then
