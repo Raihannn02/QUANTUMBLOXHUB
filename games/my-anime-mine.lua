@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.6.1"
+    local HUB_VERSION = ctx.version or "v2.6.2"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -4480,7 +4480,9 @@ function M.init(ctx)
                                     end
                                 end
                             end
-                            local curZone = tonumber(mg.CurrentZone) or 1
+                            local curZone = tonumber(mg.CurrentZone)
+                                or tonumber(tostring(mg.CurrentZone or ""):match("(%d+)"))
+                                or 1
                             if highestIdx > curZone and (cooldownUntil.zoneMove or 0) <= os.clock() then
                                 sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
                                 cooldownUntil.zoneMove = os.clock() + 10
@@ -4861,42 +4863,59 @@ function M.init(ctx)
 
     function PR.setLowGraphics(enabled)
         local Lighting = game:GetService("Lighting")
+        local terrain = workspace:FindFirstChildOfClass("Terrain")
         if enabled then
             if not PR.savedLowGfxState then
                 local curQ = nil
                 pcall(function() curQ = settings().Rendering.QualityLevel end)
                 PR.savedLowGfxState = {
                     quality = curQ,
-                    fogEnd = Lighting.FogEnd,
-                    parts = setmetatable({}, { __mode = "k" }),
-                    decals = setmetatable({}, { __mode = "k" }),
+                    globalShadows = Lighting.GlobalShadows,
+                    envDiffuse = Lighting.EnvironmentDiffuseScale,
+                    envSpecular = Lighting.EnvironmentSpecularScale,
+                    effects = setmetatable({}, { __mode = "k" }),
                 }
             end
+            -- Zero-rebuild Low Graphics: avoids mutating BasePart.Material (which causes ~1.9GB Roblox cluster rebuilds)
             pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
-            pcall(function() Lighting.GlobalShadows = false end)
-            local char = LocalPlayer.Character
-            for i, d in ipairs(workspace:GetDescendants()) do
-                if i % 400 == 0 then
-                    task.wait()
-                    if not STATE.alive() or not mam.lowGraphics then return end
-                end
-                if not (char and d:IsDescendantOf(char)) then
-                    if d:IsA("BasePart") then
-                        if PR.savedLowGfxState.parts[d] == nil then
-                            PR.savedLowGfxState.parts[d] = { d.Material, d.CastShadow, d.Reflectance }
+            pcall(function()
+                Lighting.GlobalShadows = false
+                Lighting.EnvironmentDiffuseScale = 0
+                Lighting.EnvironmentSpecularScale = 0
+            end)
+            for _, inst in ipairs(Lighting:GetChildren()) do
+                if inst:IsA("PostEffect") or inst:IsA("Atmosphere") then
+                    if inst:IsA("PostEffect") then
+                        if PR.savedLowGfxState.effects[inst] == nil then
+                            PR.savedLowGfxState.effects[inst] = inst.Enabled
                         end
-                        pcall(function()
-                            d.Material = Enum.Material.SmoothPlastic
-                            d.CastShadow = false
-                            d.Reflectance = 0
-                        end)
-                    elseif d:IsA("Texture") then
-                        if PR.savedLowGfxState.decals[d] == nil then
-                            PR.savedLowGfxState.decals[d] = d.Transparency
+                        pcall(function() inst.Enabled = false end)
+                    elseif inst:IsA("Atmosphere") then
+                        if PR.savedLowGfxState.effects[inst] == nil then
+                            PR.savedLowGfxState.effects[inst] = inst.Density
                         end
-                        pcall(function() d.Transparency = 1 end)
+                        pcall(function() inst.Density = 0 end)
                     end
                 end
+            end
+            if terrain then
+                pcall(function()
+                    terrain.WaterWaveSize = 0
+                    terrain.WaterWaveSpeed = 0
+                    terrain.WaterReflectance = 0
+                    terrain.WaterTransparency = 0
+                end)
+                local clouds = terrain:FindFirstChildOfClass("Clouds")
+                if clouds then
+                    if PR.savedLowGfxState.effects[clouds] == nil then
+                        PR.savedLowGfxState.effects[clouds] = clouds.Enabled
+                    end
+                    pcall(function() clouds.Enabled = false end)
+                end
+            end
+            local lagMod = getModule("MineLagToggles")
+            if type(lagMod) == "table" and type(lagMod.SetAll) == "function" then
+                pcall(lagMod.SetAll, true)
             end
         elseif PR.savedLowGfxState then
             local st = PR.savedLowGfxState
@@ -4904,17 +4923,27 @@ function M.init(ctx)
             if st.quality ~= nil then
                 pcall(function() settings().Rendering.QualityLevel = st.quality end)
             end
-            for inst, prev in pairs(st.parts) do
+            pcall(function()
+                if not mam.fpsBoost then
+                    Lighting.GlobalShadows = st.globalShadows
+                end
+                Lighting.EnvironmentDiffuseScale = st.envDiffuse
+                Lighting.EnvironmentSpecularScale = st.envSpecular
+            end)
+            for inst, prev in pairs(st.effects) do
                 if inst and inst.Parent then
-                    pcall(function()
-                        inst.Material = prev[1]
-                        inst.CastShadow = prev[2]
-                        inst.Reflectance = prev[3]
-                    end)
+                    if inst:IsA("Atmosphere") then
+                        pcall(function() inst.Density = prev end)
+                    else
+                        pcall(function() inst.Enabled = prev end)
+                    end
                 end
             end
-            for inst, prev in pairs(st.decals) do
-                if inst and inst.Parent then pcall(function() inst.Transparency = prev end) end
+            if not mam.fpsBoost then
+                local lagMod = getModule("MineLagToggles")
+                if type(lagMod) == "table" and type(lagMod.SetAll) == "function" then
+                    pcall(lagMod.SetAll, false)
+                end
             end
         end
     end
