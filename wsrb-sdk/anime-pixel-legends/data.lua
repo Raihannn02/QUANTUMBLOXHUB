@@ -1,0 +1,55 @@
+--!shared
+-- QUANTUMBLOXHUB — Shared Static Data for Anime Pixel Legends W Service SDK
+
+return {
+    BUILTIN_CODES = {
+        "50KCCU",
+        "100KCCU",
+        "150KCCU",
+        "200KCCU",
+        "310KCCU",
+    },
+    DIFF_MAP = {
+        normal = 1,
+        hard = 2,
+        nightmare = 3,
+        abyss = 4,
+    },
+    RARITY_NAMES = {
+        [1] = "Common",
+        [2] = "Rare",
+        [3] = "Epic",
+        [4] = "Legendary",
+        [5] = "Mythic",
+        [6] = "Secret",
+        [7] = "Divine",
+        [8] = "Limited",
+    },
+    PET_RARITY_NAMES = {
+        [1] = "Common",
+        [2] = "Rare",
+        [3] = "Epic",
+        [4] = "Legendary",
+        [5] = "Mythic",
+        [6] = "Secret",
+    },
+    GUILD_SHOP_ALIASES = {
+        ["xp scroll"] = "scroll",
+        ["5 large xp scrolls"] = "scroll",
+        ["scroll"] = "scroll",
+        ["crest token"] = "crest",
+        ["25 crest tokens"] = "crest",
+        ["crest"] = "crest",
+        ["ore pack"] = "ore",
+        ["500 ore"] = "ore",
+        ["ore"] = "ore",
+        ["pet egg"] = "egg",
+        ["egg"] = "egg",
+        ["elemental key"] = "ekey",
+        ["ekey"] = "ekey",
+        ["guild loot bag"] = "bag",
+        ["bag"] = "bag",
+        ["mythic token"] = "mtoken",
+        ["mtoken"] = "mtoken",
+    },
+}

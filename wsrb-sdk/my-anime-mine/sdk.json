@@ -9,8 +9,8 @@
       "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
     },
     {
-      "title": "Core Automation",
-      "help": "Runs ultra-light SDK automation (~1.2 tabs, 0 game LocalScripts) synced with Web Remote Control."
+      "title": "Web Remote & Fallback Automation",
+      "help": "Syncs all 8 categories from QUANTUMBLOXHUB Dashboard (~1.2 tabs, 0 game LocalScripts). Standalone toggles apply until a Web Profile is assigned."
     }
   ],
   "settings": [
@@ -26,46 +26,77 @@
       "label": "Follow Web Remote Config",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation",
-      "help": "Sync toggle states live from QUANTUMBLOXHUB Dashboard when assigned."
+      "section": "Web Remote & Fallback Automation",
+      "help": "Sync all 8 Web Remote Control modules live from QUANTUMBLOXHUB Dashboard."
     },
     {
       "key": "AutoTapRocks",
       "label": "Auto Tap Rocks",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoTakeChest",
       "label": "Auto Take Chest",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoSellOres",
+      "label": "Auto Sell Ores",
+      "kind": "toggle",
+      "default": false,
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "StayAtSellStand",
+      "label": "Stay at Sell Stand",
+      "kind": "toggle",
+      "default": false,
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoEquipBestMiners",
       "label": "Auto Equip Best Miners",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoEquipBestPickaxes",
+      "label": "Auto Equip Best Pickaxes",
+      "kind": "toggle",
+      "default": false,
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoUnlockBestZone",
+      "label": "Auto Unlock & Move To Best Zone",
+      "kind": "toggle",
+      "default": false,
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoClaimRewards",
       "label": "Auto Claim Rewards",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
     }
   ],
   "stats": [
     { "name": "License", "numeric": false },
     { "name": "RemoteRev", "numeric": true },
+    { "name": "Zone", "numeric": false },
     { "name": "Actions", "numeric": true }
   ],
   "retain": [
-    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"] },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["LocalPlayer", "Backpack", "*"], "class": "Tool" },
+    { "keep": ["Character", "*"], "class": "Tool" },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "attributes": true },
     { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSyncV2"] },
@@ -73,6 +104,13 @@
     { "keep": ["ReplicatedStorage", "Remotes", "PlayerClientLoaded"] },
     { "keep": ["ReplicatedStorage", "Remotes", "RequestData"] },
     { "keep": ["ReplicatedStorage", "Remotes", "UseCode"] },
-    { "keep": [{ "named": "NodeClick" }] }
+    { "keep": ["ReplicatedStorage", "Modules", "MineConfig"], "attributes": true },
+    { "keep": ["Workspace", "SellStand"], "props": ["WorldPivotData"] },
+    { "keep": ["Workspace", "SellStand", "GingerbreadKeeper", "HumanoidRootPart"], "props": ["Position", "CFrame"] },
+    { "keep": [{ "named": "SellPrompt" }], "class": "ProximityPrompt", "props": ["MaxActivationDistance", "HoldDuration", "Enabled"] },
+    { "keep": ["Workspace", "MineWorld", "Plots", "*"], "attributes": true },
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*"], "attributes": true },
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector", "props": ["MaxActivationDistance"] },
+    { "keep": [{ "named": "NodeClick" }], "class": "ClickDetector", "props": ["MaxActivationDistance"] }
   ]
 }

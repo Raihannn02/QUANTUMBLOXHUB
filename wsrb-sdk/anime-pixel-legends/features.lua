@@ -1,0 +1,521 @@
+-- QUANTUMBLOXHUB — Anime Pixel Legends W Service SDK Automation Engine (Full Feature Parity)
+
+local S = require("./state")
+local DATA = S.DATA
+
+local F = {}
+
+local function listContains(list, val)
+    if type(list) ~= "table" or not val then
+        return false
+    end
+    local q = string.lower(tostring(val))
+    for _, v in ipairs(list) do
+        if string.lower(tostring(v)) == q then
+            return true
+        end
+    end
+    return false
+end
+
+local function sumValues(t)
+    if type(t) ~= "table" then
+        return 0
+    end
+    local total = 0
+    for _, v in pairs(t) do
+        total = total + (tonumber(v) or 0)
+    end
+    return total
+end
+
+local function runAutoTutorial(d)
+    local tutVal = tonumber(d.tut) or 0
+    if tutVal >= 2 or S.isCooling("finish_tutorial") then
+        return
+    end
+    S.setCooldown("finish_tutorial", 8)
+    if tutVal < 1 then
+        local okP, resP = S.safeInvoke("Tutorial", "pull")
+        if okP and type(resP) == "table" and resP.ok then
+            d.tut = 1
+            api.wait(0.35)
+        end
+    end
+    if (tonumber(d.tut) or 0) < 2 then
+        local okD, resD = S.safeInvoke("Tutorial", "done")
+        if okD and type(resD) == "table" and resD.ok then
+            d.tut = 2
+        else
+            S.setCooldown("finish_tutorial", 15)
+        end
+    end
+end
+
+function F.redeemCodes(forceRetry)
+    local d = S.d
+    if forceRetry then
+        table.clear(S.codeReqLevel)
+        for k, st in pairs(S.redeemedCodes) do
+            if st ~= "claimed" then
+                S.redeemedCodes[k] = nil
+            end
+        end
+    end
+    local candidates = {}
+    local seen = {}
+    local function addCode(raw)
+        if type(raw) ~= "string" then return end
+        local up = string.upper(S.trim(raw))
+        if up ~= "" and #up <= 20 and not seen[up] then
+            seen[up] = true
+            table.insert(candidates, up)
+        end
+    end
+    for _, bc in ipairs(DATA.BUILTIN_CODES) do
+        addCode(bc)
+    end
+    local extra = S.getAplVal("extraCodes", "")
+    if type(extra) == "string" and extra ~= "" then
+        for cStr in extra:gmatch("[^,%s;]+") do
+            addCode(cStr)
+        end
+    end
+    local okLv, lvAttr = pcall(api.get_attribute, S.lp, "Level")
+    local curLv = tonumber(d.level) or (okLv and tonumber(lvAttr)) or 1
+    for _, code in ipairs(candidates) do
+        local st = S.redeemedCodes[code]
+        local reqLv = tonumber(S.codeReqLevel[code]) or 0
+        if not st and (reqLv == 0 or curLv >= reqLv) then
+            local okC, resC = S.safeInvoke("Code", code)
+            if okC and type(resC) == "table" and resC.ok == true then
+                S.redeemedCodes[code] = "claimed"
+                S.codeReqLevel[code] = nil
+            elseif okC and type(resC) == "table" and type(resC.msg) == "string" then
+                local low = string.lower(resC.msg)
+                local needed = tonumber(low:match("level%s+(%d+)"))
+                if needed and needed > curLv then
+                    S.codeReqLevel[code] = needed
+                else
+                    S.redeemedCodes[code] = "permanent"
+                end
+            else
+                S.redeemedCodes[code] = "permanent"
+            end
+            api.wait(0.7)
+        end
+    end
+end
+
+local function stepStarterAndFarm(d)
+    if S.isAplEnabled("finishTutorial", config.FinishTutorial) then
+        runAutoTutorial(d)
+    end
+    if S.isAplEnabled("autoClaimCodes", config.AutoClaimCodes) and not S.isCooling("auto_codes") then
+        S.setCooldown("auto_codes", 25)
+        F.redeemCodes(false)
+    end
+
+    if S.isAplEnabled("keepAutoBattleOn", config.AutoBattleSpeed) and d.auto == false and not S.isCooling("auto_battle") then
+        S.setCooldown("auto_battle", 4)
+        S.safeFire("Setting", "auto", true)
+    end
+    local wantSpeed = math.max(1, math.min(5, math.floor(tonumber(S.getAplVal("battleSpeed", 2)) or 2)))
+    if (S.isAplEnabled("keepAutoBattleOn", config.AutoBattleSpeed) or S.isAplEnabled("autoStory", config.AutoStory))
+        and tonumber(d.speed) and d.speed ~= wantSpeed and not S.isCooling("battle_speed")
+    then
+        S.setCooldown("battle_speed", 6)
+        S.safeFire("Setting", "speed", wantSpeed)
+    end
+    if S.isAplEnabled("autoGearAbilities", false) and not S.isCooling("gear_ability") then
+        S.setCooldown("gear_ability", 8)
+        S.safeFire("GearAbility")
+    end
+
+    local waveThreshold = math.max(10, math.floor(tonumber(S.getAplVal("resetAfterWave", 50)) or 50))
+    if S.isAplEnabled("waveResetFarm", false) and (tonumber(d.wave) or 0) >= waveThreshold and S.activeBattleOwner ~= "EVENT" and not S.isCooling("wave_reset") then
+        S.setCooldown("wave_reset", 15)
+        S.safeInvoke("Story", "leave")
+    end
+
+    if S.isAplEnabled("autoStory", config.AutoStory) and S.activeBattleOwner ~= "EVENT" and not S.isCooling("auto_story") then
+        local diffKey = string.lower(tostring(S.getAplVal("storyDifficulty", "Normal")))
+        local diffId = DATA.DIFF_MAP[diffKey] or 1
+        local replay = S.isAplEnabled("replaySameStage", false)
+        local targetStage = math.max(1, math.floor(tonumber(S.getAplVal("stageToReplay", 1)) or 1))
+        if not replay and type(d.story) == "table" and type(d.story[diffId]) == "table" then
+            local prog = d.story[diffId]
+            local nextIdx = 1
+            for i = 1, 60 do
+                if (tonumber(prog[i]) or 0) > 0 then
+                    nextIdx = i + 1
+                else
+                    break
+                end
+            end
+            targetStage = nextIdx
+        end
+        local wantStoryAuto = replay and "repeat" or true
+        if d.storyAuto ~= wantStoryAuto and not S.isCooling("story_auto_set") then
+            S.setCooldown("story_auto_set", 8)
+            S.safeFire("Setting", "storyAuto", wantStoryAuto)
+        end
+        S.setCooldown("auto_story", 12)
+        if not d.inStory then
+            local okS, resS = S.safeInvoke("Story", "start", targetStage, diffId)
+            if okS and type(resS) == "table" and resS.ok then
+                S.activeBattleOwner = "STORY"
+                S.activeModeLabel = "Story S" .. tostring(targetStage)
+            end
+        end
+    end
+end
+
+local function stepEconomyAndEvents(d)
+    local nowSec = tonumber(d.now) or api.time()
+
+    if S.isAplEnabled("autoFreeSummon", config.AutoFreeSummon) and tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and not S.isCooling("free_summon") then
+        S.setCooldown("free_summon", 8)
+        local okFree, resFree = S.safeInvoke("Roll", 10, nil, "free", nil, nil)
+        if okFree and type(resFree) == "table" and resFree.ok then
+            S.sessionSummons = S.sessionSummons + 10
+        end
+    end
+
+    if S.isAplEnabled("autoSummonWithGems", false) and not S.isCooling("gem_summon") then
+        local gems = tonumber(d.gems) or 0
+        local reserve = S.effectiveGemReserve(0)
+        local amt = math.max(1, math.floor(tonumber(S.getAplVal("summonAmount", 10)) or 10))
+        local limit = math.max(0, math.floor(tonumber(S.getAplVal("sessionSummonLimit", 0)) or 0))
+        local wantTier = string.lower(tostring(S.getAplVal("luckTier", "Normal")))
+        local tierId = (wantTier:find("diamond") and "diamond") or (wantTier:find("gold") and "gold") or "normal"
+        local costEstimate = amt * 50
+        if (limit == 0 or S.sessionSummons < limit) and gems >= (reserve + costEstimate) then
+            S.setCooldown("gem_summon", 5)
+            local okR, resR = S.safeInvoke("Roll", amt, nil, nil, nil, tierId)
+            if okR and type(resR) == "table" and resR.ok then
+                S.sessionSummons = S.sessionSummons + amt
+            else
+                S.setCooldown("gem_summon", 12)
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoClaimRewards", config.AutoClaimRewards) and not S.isCooling("claim_all") then
+        S.setCooldown("claim_all", 35)
+        S.safeInvoke("Claim", "all")
+        api.wait(0.2)
+        S.safeInvoke("Claim", "daily")
+        api.wait(0.2)
+        S.safeInvoke("Claim", "bonus")
+        api.wait(0.2)
+        S.safeInvoke("Claim", "offline")
+    end
+
+    if S.isAplEnabled("autoCraftSelectedGear", false) and not S.isCooling("craft_gear") then
+        local gearTypes = S.getAplVal("gearTypesToCraft", {})
+        local frags = sumValues(d.frags)
+        local keepFrags = math.max(0, math.floor(tonumber(S.getAplVal("keepMapFragmentsInReserve", 0)) or 0))
+        if type(gearTypes) == "table" and #gearTypes > 0 and frags > keepFrags and S.countTable(d.gear) < 95 then
+            S.setCooldown("craft_gear", 15)
+            S.safeInvoke("Gear", "craft", tostring(gearTypes[1]))
+        end
+    end
+
+    -- Event Loop
+    if not S.isCooling("event_tick") then
+        S.setCooldown("event_tick", 12)
+        if S.isAplEnabled("autoBossRush", false) then
+            S.safeInvoke("Rush", "start", tostring(S.getAplVal("bossRushTarget", "bijuu")))
+        elseif S.isAplEnabled("autoWorldBoss", false) and type(d.wb) == "table" then
+            S.safeInvoke("WorldBoss", "fight")
+        elseif S.isAplEnabled("autoGuildBoss", false) and type(d.guild) == "string" and d.guild ~= "" then
+            S.safeInvoke("Guild", "bossstart")
+        elseif S.isAplEnabled("autoRaid", false) then
+            local rDiff = tonumber(tostring(S.getAplVal("raidDifficulty", "1")):match("(%d+)")) or 1
+            local okC = S.safeInvoke("Raid", "create", rDiff, tostring(S.getAplVal("raidBoss", "raid_gun")))
+            if okC then
+                api.wait(0.35)
+                S.safeInvoke("Raid", "start")
+            end
+        elseif S.isAplEnabled("autoElementalRush", false) then
+            S.safeInvoke("Elem", "start", tostring(S.getAplVal("elementalBoss", "er_puck")))
+        elseif S.isAplEnabled("autoSecretBossOffers", false) then
+            S.safeInvoke("Secret", "hold")
+        end
+    end
+end
+
+local function stepHeroes(d)
+    local teamArr = type(d.team) == "table" and d.team or {}
+
+    if S.isAplEnabled("autoEquipSmartTeam", config.AutoEquipSmartTeam) and type(d.owned) == "table" and not S.isCooling("smart_team") then
+        S.setCooldown("smart_team", 25)
+        local scored = {}
+        for fid, grade in pairs(d.owned) do
+            local dupes = type(d.dupes) == "table" and (tonumber(d.dupes[fid]) or 0) or 0
+            local evo = type(d.evo) == "table" and d.evo[fid] == true and 500 or 0
+            table.insert(scored, { id = fid, score = (tonumber(grade) or 1) * 100 + dupes * 5 + evo })
+        end
+        table.sort(scored, function(a, b) return a.score > b.score end)
+        local maxSlots = math.max(4, #teamArr)
+        local best = {}
+        for i = 1, math.min(maxSlots, #scored) do
+            table.insert(best, scored[i].id)
+        end
+        if #best > 0 then
+            local curSet = {}
+            for _, fid in ipairs(teamArr) do curSet[fid] = true end
+            local diff = (#best ~= #teamArr)
+            if not diff then
+                for _, fid in ipairs(best) do
+                    if not curSet[fid] then diff = true break end
+                end
+            end
+            if diff then
+                S.safeFire("SetTeam", best)
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoSpendDuplicates", false) and type(d.dupes) == "table" and not S.isCooling("spend_dupes") then
+        local keep = math.max(0, math.floor(tonumber(S.getAplVal("keepDuplicatesPerFighter", 0)) or 0))
+        for fid, cnt in pairs(d.dupes) do
+            local curGrade = type(d.owned) == "table" and tonumber(d.owned[fid]) or 0
+            if (tonumber(cnt) or 0) > keep and curGrade > 0 and curGrade < 5 then
+                S.setCooldown("spend_dupes", 3)
+                S.safeInvoke("Level", "dupe", fid)
+                break
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoUseXpScrolls", false) and type(d.scrolls) == "table" and #teamArr > 0 and not S.isCooling("use_scrolls") then
+        local keep = math.max(0, math.floor(tonumber(S.getAplVal("keepScrollsInReserve", 0)) or 0))
+        for _, sid in ipairs({ "s", "m", "l" }) do
+            local have = tonumber(d.scrolls[sid]) or 0
+            if have > keep then
+                S.setCooldown("use_scrolls", 3)
+                S.safeInvoke("Level", "scroll", teamArr[1], sid, math.min(10, have - keep))
+                break
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoUpgradeEquippedGear", false) and type(d.equip) == "table" and type(d.gear) == "table" and not S.isCooling("upg_gear") then
+        local gems = tonumber(d.gems) or 0
+        local reserve = S.effectiveGemReserve(S.getAplVal("keepGemsForAutoUpgrades", 0))
+        local targetLv = math.max(1, math.min(20, math.floor(tonumber(S.getAplVal("gearUpgradeTarget", 8)) or 8)))
+        if gems > reserve then
+            for _, fid in ipairs(teamArr) do
+                local slots = d.equip[fid]
+                if type(slots) == "table" then
+                    for _, gid in pairs(slots) do
+                        local g = d.gear[gid]
+                        if type(g) == "table" and (tonumber(g.l) or 0) < targetLv then
+                            S.setCooldown("upg_gear", 4)
+                            S.safeInvoke("Gear", "upgrade", gid)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if (S.isAplEnabled("autoSellGear", false) or S.isAplEnabled("autoSalvageExtraGear", false)) and type(d.gear) == "table" and not S.isCooling("sell_gear") then
+        local worn = {}
+        if type(d.equip) == "table" then
+            for _, slots in pairs(d.equip) do
+                if type(slots) == "table" then
+                    for _, gid in pairs(slots) do worn[gid] = true end
+                end
+            end
+        end
+        local rarities = S.getAplVal("gearRaritiesToSell", {})
+        local keepUpgraded = S.getAplVal("keepUpgradedGear", true) == true
+        local sellIds = {}
+        for gid, g in pairs(d.gear) do
+            if type(g) == "table" and not worn[gid] and not g.lk then
+                if not (keepUpgraded and (tonumber(g.l) or 0) > 0) then
+                    local rName = DATA.RARITY_NAMES[tonumber(g.r) or 1] or "Common"
+                    if listContains(rarities, rName) then
+                        table.insert(sellIds, gid)
+                        if #sellIds >= 40 then break end
+                    end
+                end
+            end
+        end
+        if #sellIds > 0 then
+            S.setCooldown("sell_gear", 12)
+            S.safeInvoke("Gear", "salvagemany", sellIds)
+        else
+            S.setCooldown("sell_gear", 20)
+        end
+    end
+
+    -- Resolve Crest Pending safely + Roll Crests
+    if S.isAplEnabled("autoRollCrests", false) and not S.isCooling("roll_crest") then
+        if type(d.crestPending) == "table" and d.crestPending.k and d.crestPending.c then
+            S.setCooldown("roll_crest", 2.5)
+            local okRes, resRes = S.safeInvoke("Crest", "keep")
+            if okRes and type(resRes) == "table" and resRes.ok then
+                d.crestPending = nil
+            end
+        else
+            local tokens = tonumber(d.crestTokens) or 0
+            local keep = math.max(0, math.floor(tonumber(S.getAplVal("keepCrestTokensInReserve", 0)) or 0))
+            local crestsMap = type(d.crests) == "table" and d.crests or {}
+            if tokens > keep and #teamArr > 0 then
+                for _, fid in ipairs(teamArr) do
+                    if not crestsMap[fid] then
+                        S.setCooldown("roll_crest", 3)
+                        local okRoll, resRoll = S.safeInvoke("Crest", "roll", fid)
+                        if okRoll and type(resRoll) == "table" and resRoll.ok then
+                            local r = type(resRoll.res) == "table" and resRoll.res or resRoll
+                            if r.pending then
+                                S.safeInvoke("Crest", "replace")
+                            end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoHatchPetEggs", false) and not S.isCooling("hatch_pet") then
+        local pe = tonumber(d.petEggs) or 0
+        local be = tonumber(d.beastEggs) or 0
+        if pe > 0 then
+            S.setCooldown("hatch_pet", 4)
+            S.safeInvoke("Pet", "hatch", math.min(10, pe))
+        elseif be > 0 then
+            S.setCooldown("hatch_pet", 4)
+            S.safeInvoke("Pet", "beast", math.min(10, be))
+        end
+    end
+
+    if S.isAplEnabled("autoEquipBestPet", false) and type(d.petBag) == "table" and not S.isCooling("best_pet") then
+        S.setCooldown("best_pet", 20)
+        local bestId, bestSc = nil, -1
+        for pid, p in pairs(d.petBag) do
+            if type(p) == "table" then
+                local sc = (tonumber(p.r) or 1) * 1000 + (tonumber(p.st) or 0) * 100 + (p.sh and 250 or 0)
+                if sc > bestSc then bestSc = sc; bestId = pid end
+            end
+        end
+        if bestId and bestId ~= d.petId then
+            S.safeInvoke("Pet", "equip", bestId)
+        end
+    end
+end
+
+local function stepGuildAuctionTrade(d)
+    if S.isAplEnabled("autoJoinGuild", false) and (type(d.guild) ~= "string" or d.guild == "") and not S.isCooling("guild_join") then
+        local gid = S.trim(S.getAplVal("guildIdToJoin", ""))
+        if gid ~= "" then
+            S.setCooldown("guild_join", 30)
+            S.safeInvoke("Guild", "join", gid)
+        end
+    end
+
+    if type(d.guild) == "string" and d.guild ~= "" and S.isAplEnabled("autoGuildClaimsCheckIn", config.AutoGuildCheckIn) and not S.isCooling("guild_view") then
+        S.setCooldown("guild_view", 45)
+        local okV, resV = S.safeInvoke("Guild", "view")
+        if okV and type(resV) == "table" and resV.ok == true then
+            local g = type(resV.guild) == "table" and resV.guild or {}
+            if resV.checked == false then S.safeInvoke("Guild", "checkin") end
+            if type(g.boss) == "table" and (g.boss.claim == true or (tonumber(g.boss.pend) or 0) > 0) then
+                S.safeInvoke("Guild", "bossclaim")
+            end
+            if type(g.quests) == "table" and type(g.quests.list) == "table" then
+                for _, q in ipairs(g.quests.list) do
+                    if type(q) == "table" and not q.got and (tonumber(q.have) or 0) >= (tonumber(q.goal) or 1) and q.id then
+                        S.safeInvoke("Guild", "quest", q.id)
+                    end
+                end
+            end
+            if type(g.milestones) == "table" then
+                for _, m in ipairs(g.milestones) do
+                    if type(m) == "table" and not m.got and (tonumber(m.have) or 0) >= (tonumber(m.goal) or 1) and m.id then
+                        S.safeInvoke("Guild", "milestone", m.id)
+                    end
+                end
+            end
+            if type(g.chest) == "table" and g.chest.claim == true then
+                S.safeInvoke("Guild", "claim")
+            end
+        end
+    end
+
+    if type(d.guild) == "string" and d.guild ~= "" and S.isAplEnabled("autoGuildShop", false) and not S.isCooling("guild_shop") then
+        local items = S.getAplVal("guildShopItems", {})
+        if type(items) == "table" and #items > 0 then
+            S.setCooldown("guild_shop", 40)
+            for _, raw in ipairs(items) do
+                local mapped = DATA.GUILD_SHOP_ALIASES[string.lower(tostring(raw or ""))] or tostring(raw or "")
+                if mapped ~= "" then
+                    S.safeInvoke("TokenShop", "buy", "guild", mapped)
+                    api.wait(0.25)
+                end
+            end
+        end
+    end
+
+    if S.isAplEnabled("autoOpenGuildAndWbBags", false) and not S.isCooling("open_bags") then
+        S.setCooldown("open_bags", 20)
+        if (tonumber(d.wbBags) or 0) > 0 then S.safeInvoke("WorldBoss", "openbag") end
+        if (tonumber(d.lootBags) or 0) > 0 then S.safeInvoke("Guild", "openbag") end
+    end
+
+    if S.isAplEnabled("auctionAutoClaimMail", false) and not S.isCooling("auction_mail") then
+        local iv = math.max(10, math.min(120, tonumber(S.getAplVal("auctionPollIntervalSec", 25)) or 25))
+        S.setCooldown("auction_mail", iv)
+        S.safeInvoke("Auction", "claim", "all")
+    end
+
+    if S.isAplEnabled("tradeAutoRequest", false) and not S.isCooling("trade_req") then
+        local targetName = string.lower(S.trim(S.getAplVal("tradeRequestUsername", "")))
+        local iv = math.max(10, math.min(300, tonumber(S.getAplVal("tradeRequestIntervalSec", 60)) or 60))
+        S.setCooldown("trade_req", iv)
+        if targetName ~= "" and S.playersSvc then
+            for _, p in S.playersSvc:children() do
+                if p ~= S.lp and string.lower(p:name()) == targetName then
+                    local okUid, uid = pcall(api.get, p, "UserId")
+                    if okUid and tonumber(uid) then
+                        S.safeInvoke("Trade", "ask", tonumber(uid))
+                        break
+                    end
+                end
+            end
+        end
+    end
+end
+
+function F.handleOneShotNonces()
+    local c = S.cfg
+    local function once(key, fn)
+        local n = math.floor(tonumber(c[key]) or 0)
+        if n > 0 and n ~= S.nonces[key] then
+            S.nonces[key] = n
+            api.spawn(fn)
+        end
+    end
+    once("claimEverythingNowNonce", function() S.safeInvoke("Claim", "all") end)
+    once("claimAvailableCodesNonce", function() F.redeemCodes(true) end)
+    once("leaveToInfiniteWavesNonce", function() S.safeInvoke("Story", "leave") end)
+    once("leaveBossRushNonce", function() S.safeInvoke("Rush", "leave") end)
+    once("summonNowNonce", function() S.safeInvoke("Roll", math.max(1, math.floor(tonumber(c.summonAmount) or 10)), nil, nil, nil, nil) end)
+    once("refreshAuctionMarketNonce", function() S.safeInvoke("Auction", "mine") end)
+end
+
+function F.step()
+    local d = S.d
+    stepStarterAndFarm(d)
+    stepEconomyAndEvents(d)
+    stepHeroes(d)
+    stepGuildAuctionTrade(d)
+end
+
+return F

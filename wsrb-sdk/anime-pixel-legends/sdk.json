@@ -9,8 +9,8 @@
       "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running."
     },
     {
-      "title": "Core Automation",
-      "help": "Runs ultra-light SDK automation (~1.2 tabs, 0 game LocalScripts) synced with Web Remote Control."
+      "title": "Web Remote & Fallback Automation",
+      "help": "Syncs all 8 categories from QUANTUMBLOXHUB Dashboard (~1.2 tabs, 0 game LocalScripts). Standalone toggles apply until a Web Profile is assigned."
     }
   ],
   "settings": [
@@ -26,52 +26,105 @@
       "label": "Follow Web Remote Config",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation",
+      "help": "Sync all 8 Web Remote Control categories live from QUANTUMBLOXHUB Dashboard."
+    },
+    {
+      "key": "FinishTutorial",
+      "label": "Auto Tutorial (+500 Gems)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoClaimCodes",
+      "label": "Auto Claim Redeem Codes",
+      "kind": "toggle",
+      "default": true,
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoStory",
+      "label": "Auto Story / Farm",
+      "kind": "toggle",
+      "default": true,
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoBattleSpeed",
       "label": "Keep Auto Battle & 2x Speed",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoFreeSummon",
       "label": "Auto Free Summon",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
+    },
+    {
+      "key": "AutoEquipSmartTeam",
+      "label": "Auto Equip Best Team",
+      "kind": "toggle",
+      "default": true,
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoClaimRewards",
       "label": "Auto Claim Rewards",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
     },
     {
       "key": "AutoGuildCheckIn",
-      "label": "Auto Guild Check-In",
+      "label": "Auto Guild Claims & Check-In",
       "kind": "toggle",
       "default": true,
-      "section": "Core Automation"
+      "section": "Web Remote & Fallback Automation"
     }
   ],
   "stats": [
     { "name": "License", "numeric": false },
     { "name": "RemoteRev", "numeric": true },
+    { "name": "Gems", "numeric": true },
+    { "name": "Wave", "numeric": true },
     { "name": "Actions", "numeric": true }
   ],
   "retain": [
-    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"] },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["ReplicatedStorage", "Remotes", "Data"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Resync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Setting"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "SetTeam"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "GearAbility"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Story"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Roll"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Equip"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Claims"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Claim"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Code"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Tutorial"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Level"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Evolve"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Gear"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Pet"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Crest"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Revive"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Rush"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Raid"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Elem"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "WorldBoss"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Guild"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "GuildEv"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "TokenShop"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Ramen"] },
     { "keep": ["ReplicatedStorage", "Remotes", "Tavern"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Codes"] }
+    { "keep": ["ReplicatedStorage", "Remotes", "Auction"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Trade"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "TradeEv"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Secret"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Battle"] }
   ]
 }

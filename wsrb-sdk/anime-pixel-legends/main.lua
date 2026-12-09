@@ -1,21 +1,13 @@
 -- QUANTUMBLOXHUB — W Service (wsrb.org) Native SDK Bundle: Anime Pixel Legends
--- Ultra-lightweight 1-script SDK runner (~1.2 tabs, 0 game LocalScripts).
+-- Full-parity modular SDK runner (~1.2 tabs, 0 game LocalScripts).
+
+local S = require("./state")
+local F = require("./features")
 
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
 local TELEMETRY_URL = DASHBOARD_URL .. "/api/telemetry/push"
 local GAME_ID = "anime-pixel-legends"
-
-local rs = api.service("ReplicatedStorage")
-local playersSvc = api.service("Players")
-local lp = api.local_player()
-
-local function trim(s)
-    if type(s) ~= "string" then
-        return ""
-    end
-    return (s:gsub("^%s+", ""):gsub("%s+$", ""))
-end
 
 local function httpJson(url, payload, extraHeaders)
     local headers = {
@@ -55,7 +47,7 @@ local function httpJson(url, payload, extraHeaders)
     return false, 0, {}
 end
 
-local licenseKey = trim(config.LicenseKey):upper()
+local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     api.set_status("Missing LicenseKey in SDK settings")
     api.set_stat("License", "Missing")
@@ -64,7 +56,7 @@ if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
 end
 
 api.set_status("Verifying QUANTUMBLOXHUB license...")
-local username = lp and lp:name() or "Player"
+local username = S.lp and S.lp:name() or "Player"
 local vOk, vStatus, vData = httpJson(VERIFY_URL, {
     key = licenseKey,
     username = username,
@@ -81,38 +73,33 @@ if not vOk or vData.valid ~= true then
 end
 
 api.set_stat("License", "Active")
-local remotes = rs and rs:wait_for_child("Remotes", 60)
-if not remotes then
-    api.set_status("Remotes folder not found")
-    error("[QBX-SDK] ReplicatedStorage.Remotes missing")
-end
+api.set_status("License verified; binding remotes...")
+S.bindRemotes()
 
 local startedAt = api.now()
-local remoteRev = 0
-local remoteApl = {}
-local actionsCount = 0
 
-local function bumpActions()
-    actionsCount = actionsCount + 1
-    api.set_stat("Actions", actionsCount)
-end
-
-local function isAplEnabled(key, fallbackVal)
-    if config.FollowWebRemote and remoteRev > 0 and type(remoteApl) == "table" and remoteApl[key] ~= nil then
-        return remoteApl[key] == true
+local function hasAnyActiveApl()
+    if S.remoteRev <= 0 then
+        return config.FinishTutorial or config.AutoClaimCodes or config.AutoStory or config.AutoBattleSpeed or config.AutoFreeSummon or config.AutoEquipSmartTeam or config.AutoClaimRewards or config.AutoGuildCheckIn
     end
-    return fallbackVal == true
+    for _, v in pairs(S.cfg) do
+        if v == true then
+            return true
+        end
+    end
+    return false
 end
 
 local function pushTelemetry()
-    local okUid, rawUid = pcall(function() return lp:get("UserId") end)
-    local okDisp, rawDisp = pcall(function() return lp:get("DisplayName") end)
+    local okUid, rawUid = pcall(api.get, S.lp, "UserId")
+    local okDisp, rawDisp = pcall(api.get, S.lp, "DisplayName")
+    local okPow, rawPow = pcall(api.get_attribute, S.lp, "Power")
     local playerList = {}
-    if playersSvc then
-        for _, p in playersSvc:children() do
-            if p ~= lp and #playerList < 25 then
-                local _, pUid = pcall(function() return p:get("UserId") end)
-                local _, pDisp = pcall(function() return p:get("DisplayName") end)
+    if S.playersSvc then
+        for _, p in S.playersSvc:children() do
+            if p ~= S.lp and #playerList < 25 then
+                local _, pUid = pcall(api.get, p, "UserId")
+                local _, pDisp = pcall(api.get, p, "DisplayName")
                 table.insert(playerList, {
                     username = p:name(),
                     displayName = type(pDisp) == "string" and pDisp or p:name(),
@@ -122,6 +109,16 @@ local function pushTelemetry()
         end
     end
 
+    local d = S.d
+    local gems = tonumber(d.gems) or 0
+    local wave = tonumber(d.wave) or 0
+    local power = (okPow and tonumber(rawPow)) or 0
+    local fighters = S.countTable(d.owned)
+    local crestTokens = tonumber(d.crestTokens) or 0
+
+    api.set_stat("Gems", gems)
+    api.set_stat("Wave", wave)
+
     local ok, _, parsed = httpJson(TELEMETRY_URL, {
         gameId = GAME_ID,
         placeId = api.place_id(),
@@ -129,76 +126,53 @@ local function pushTelemetry()
         displayName = (okDisp and type(rawDisp) == "string") and rawDisp or username,
         robloxUserId = (okUid and tonumber(rawUid)) or 0,
         jobId = api.job_id(),
-        currency = 0,
+        currency = gems,
+        currencyFormatted = S.formatNumber(gems),
+        specialCurrencies = {
+            gems = gems,
+            power = power,
+            wave = wave,
+            fighters = fighters,
+            crestTokens = crestTokens,
+            ore = tonumber(d.ore) or 0,
+        },
+        unitsOwned = fighters,
         fps = 60,
-        ping = 0,
-        progress = "WSRB SDK Active",
-        activity = "SDK Running",
+        ping = math.floor((api.ping() or 0) * 1000),
+        progress = string.format("Wave %d | Power %s | Gems %s", wave, S.formatNumber(power), S.formatNumber(gems)),
+        activity = hasAnyActiveApl() and "WSRB SDK Active" or "WSRB SDK Standby",
         uptimeSeconds = math.floor(api.now() - startedAt),
-        appliedRemoteRevision = remoteRev,
+        appliedRemoteRevision = S.remoteRev,
         serverPlayers = playerList,
     }, {
         ["x-api-key"] = licenseKey,
     })
+
     if ok and type(parsed) == "table" and type(parsed.remoteConfig) == "table" then
         local rev = tonumber(parsed.remoteConfig.revision) or 0
-        if rev > 0 and rev ~= remoteRev then
-            remoteRev = rev
+        if rev ~= S.remoteRev then
+            S.remoteRev = rev
             local ctrls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
-            remoteApl = type(ctrls.apl) == "table" and ctrls.apl or {}
+            S.cfg = type(ctrls.apl) == "table" and ctrls.apl or {}
             api.set_stat("RemoteRev", rev)
+            F.handleOneShotNonces()
+            api.set_status(hasAnyActiveApl() and ("Web Control Active (Rev " .. rev .. ")") or ("Standby (Rev " .. rev .. ")"))
         end
     end
 end
 
 pushTelemetry()
-api.every(20, function()
-    pushTelemetry()
+api.spawn(function()
+    while true do
+        local interval = hasAnyActiveApl() and 15 or 25
+        api.wait(interval)
+        pcall(pushTelemetry)
+    end
 end)
 
-local settingRem = remotes:child("Setting")
-local rollRem = remotes:child("Roll")
-local claimsRem = remotes:child("Claims")
-local guildRem = remotes:child("Guild")
-
-local lastSettingAt = 0
-local lastSummonAt = 0
-local lastRewardsAt = 0
-local lastGuildAt = 0
-
-api.set_status("Running (WSRB SDK Light Mode)")
+api.set_status("Running (WSRB SDK Full Mode)")
 
 while true do
-    local now = api.now()
-
-    if settingRem and isAplEnabled("keepAutoBattleOn", config.AutoBattleSpeed) and (now - lastSettingAt) >= 20 then
-        lastSettingAt = now
-        pcall(api.fire_server, settingRem, "auto", true)
-        pcall(api.fire_server, settingRem, "speed", 2)
-        bumpActions()
-    end
-
-    if rollRem and isAplEnabled("autoFreeSummon", config.AutoFreeSummon) and (now - lastSummonAt) >= 35 then
-        lastSummonAt = now
-        if pcall(api.invoke_server, rollRem, "free") then
-            bumpActions()
-        end
-    end
-
-    if claimsRem and isAplEnabled("autoClaimRewards", config.AutoClaimRewards) and (now - lastRewardsAt) >= 45 then
-        lastRewardsAt = now
-        pcall(api.invoke_server, claimsRem, "daily")
-        api.wait(0.2)
-        pcall(api.invoke_server, claimsRem, "quests")
-        bumpActions()
-    end
-
-    if guildRem and isAplEnabled("autoGuildClaimsCheckIn", config.AutoGuildCheckIn) and (now - lastGuildAt) >= 60 then
-        lastGuildAt = now
-        if pcall(api.invoke_server, guildRem, "checkin") then
-            bumpActions()
-        end
-    end
-
-    api.wait(2)
+    pcall(F.step)
+    api.wait(2.0)
 end
