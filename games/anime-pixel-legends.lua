@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.3 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.4 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -51,7 +51,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.3"
+    local HUB_VERSION = ctx.version or "v1.3.4"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -800,7 +800,7 @@ function M.init(ctx)
                 local d = getPlayerData()
                 if d and not isCoolingDown("event_tick") then
                     local nowSec = getServerNow(d)
-                    local storyPriorityBusy = (c.modePriority == "Story First") and (apl.activeBattleOwner == "STORY") and (d.storyAuto == true)
+                    local storyPriorityBusy = (c.modePriority == "Story First") and (apl.activeBattleOwner == "STORY") and (d.storyAuto == true or d.storyAuto == "repeat")
                     if not storyPriorityBusy then
                         setCooldown("event_tick", 10)
                         local rushMod = getShared("BossRush")
@@ -981,21 +981,27 @@ function M.init(ctx)
                         end
                     end
 
-                    -- 4A. Auto Spend Duplicates (official Level:InvokeServer("dupe", fighterId))
+                    -- 4A. Auto Spend Duplicates (official Level:InvokeServer("dupe", fighterId) — respects MaxGrade cap)
                     if c.autoSpendDuplicates and type(d.dupes) == "table" and not isCoolingDown("spend_dupes") then
+                        local balanceMod = getShared("Balance")
+                        local maxGrade = (balanceMod and tonumber(balanceMod.MaxGrade)) or 5
                         local keepDupes = math.max(0, math.floor(tonumber(c.keepDuplicatesPerFighter) or 0))
                         local candidates = c.spendDuplicatesOnTeamOnly and priorityRoster or nil
                         local targetFid = nil
+                        local function isDupeEligible(fid)
+                            local curGrade = (type(d.owned) == "table" and tonumber(d.owned[fid])) or 0
+                            return (tonumber(d.dupes[fid]) or 0) > keepDupes and curGrade < maxGrade
+                        end
                         if candidates then
                             for _, fid in ipairs(candidates) do
-                                if (tonumber(d.dupes[fid]) or 0) > keepDupes then
+                                if isDupeEligible(fid) then
                                     targetFid = fid
                                     break
                                 end
                             end
                         else
-                            for fid, cnt in pairs(d.dupes) do
-                                if (tonumber(cnt) or 0) > keepDupes and type(d.owned) == "table" and d.owned[fid] ~= nil then
+                            for fid, _ in pairs(d.dupes) do
+                                if type(d.owned) == "table" and d.owned[fid] ~= nil and isDupeEligible(fid) then
                                     targetFid = fid
                                     break
                                 end
@@ -1007,6 +1013,8 @@ function M.init(ctx)
                             if not (okD and type(resD) == "table" and resD.ok) then
                                 setCooldown("spend_dupes", 10)
                             end
+                        else
+                            setCooldown("spend_dupes", 10)
                         end
                     end
 
@@ -1056,24 +1064,50 @@ function M.init(ctx)
                         end
                     end
 
-                    -- 4C. Auto Craft Awakening Medals & Auto Awaken Team (official Evolve remote — covers bestTeam + active team)
+                    -- 4C. Auto Craft Awakening Medals & Auto Awaken Team (official Evolve remote — verifies MedalCraftCost, owned medals, Ore/Gem reserves)
                     if (c.autoCraftAwakeningMedals or c.autoAwakenTeam) and #priorityRoster > 0 and not isCoolingDown("awaken_team") then
+                        local didEvolveAction = false
+                        local curOre = tonumber(d.ore) or 0
+                        local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
+                        local curGems = tonumber(d.gems) or 0
+                        local gemRes = effectiveGemReserve(c.keepGemsForAutoUpgrades)
                         for _, fid in ipairs(priorityRoster) do
                             if not (type(d.evo) == "table" and d.evo[fid] == true) then
                                 if c.autoAwakenTeam and defs and type(defs.CanAwaken) == "function" then
                                     local okC, canAw = pcall(defs.CanAwaken, d, fid)
-                                    if okC and canAw then
+                                    local awGemCost = 0
+                                    if type(defs.AwakenReq) == "function" then
+                                        local okReq, reqTab = pcall(defs.AwakenReq, fid)
+                                        if okReq and type(reqTab) == "table" then
+                                            awGemCost = tonumber(reqTab.gems) or 0
+                                        end
+                                    end
+                                    if okC and canAw and curGems >= (gemRes + awGemCost) then
                                         setCooldown("awaken_team", 5)
                                         safeInvoke("Evolve", fid)
+                                        didEvolveAction = true
                                         break
                                     end
                                 end
-                                if c.autoCraftAwakeningMedals then
-                                    setCooldown("awaken_team", 15)
-                                    safeInvoke("Evolve", fid, "craftmedal")
-                                    break
+                                if c.autoCraftAwakeningMedals and defs and type(defs.MedalCraftCost) == "function" then
+                                    local hasMedal = type(d.medals) == "table" and (tonumber(d.medals[fid]) or 0) > 0
+                                    if not hasMedal then
+                                        local okMC, craftOreCost = pcall(defs.MedalCraftCost, fid)
+                                        if okMC and type(craftOreCost) == "number" and craftOreCost > 0 and curOre >= (keepOre + craftOreCost) then
+                                            setCooldown("awaken_team", 10)
+                                            local okCraft, resCraft = safeInvoke("Evolve", fid, "craftmedal")
+                                            if not (okCraft and type(resCraft) == "table" and resCraft.ok) then
+                                                setCooldown("awaken_team", 20)
+                                            end
+                                            didEvolveAction = true
+                                            break
+                                        end
+                                    end
                                 end
                             end
+                        end
+                        if not didEvolveAction then
+                            setCooldown("awaken_team", 15)
                         end
                     end
 
@@ -1129,55 +1163,72 @@ function M.init(ctx)
                             table.sort(freeGear, function(a, b) return a.power > b.power end)
                             if #freeGear > 0 then
                                 local bestFree = freeGear[1]
+                                local targetFid, targetSlot, weakestPow = nil, nil, bestFree.power
                                 for _, fid in ipairs(teamArr) do
                                     local slots = type(equipMap[fid]) == "table" and equipMap[fid] or {}
-                                    local equipped = false
                                     for slotIdx = 1, 2 do
                                         local curGid = slots[slotIdx]
                                         local curPow = -1
-                                        if curGid and d.gear[curGid] then
+                                        if curGid and curGid ~= "" and d.gear[curGid] then
                                             local okCP, cp = pcall(equipMod.Power, d.gear[curGid])
                                             curPow = (okCP and tonumber(cp)) or 0
                                         end
-                                        if bestFree.power > curPow then
-                                            safeInvoke("Gear", "equip", fid, slotIdx, bestFree.id)
-                                            equipped = true
-                                            break
+                                        if curPow < weakestPow then
+                                            weakestPow = curPow
+                                            targetFid = fid
+                                            targetSlot = slotIdx
                                         end
                                     end
-                                    if equipped then break end
+                                end
+                                if targetFid and targetSlot then
+                                    safeInvoke("Gear", "equip", targetFid, targetSlot, bestFree.id)
                                 end
                             end
                         end
                     end
 
-                    -- 4F. Auto Upgrade Equipped Gear (official Gear:InvokeServer("upgrade", gearId))
+                    -- 4F. Auto Upgrade Equipped Gear (official Gear:InvokeServer("upgrade", gearId) — enforces Meta.UpgradeCost + Gem Reserve)
                     if c.autoUpgradeEquippedGear and type(d.equip) == "table" and type(d.gear) == "table" and not isCoolingDown("upgrade_gear") then
                         local gems = tonumber(d.gems) or 0
                         local reserve = effectiveGemReserve(c.keepGemsForAutoUpgrades)
+                        local spendable = gems - reserve
                         local targetLv = math.max(1, math.min(20, math.floor(tonumber(c.gearUpgradeTarget) or 8)))
-                        if gems > reserve then
-                            local upgradeGid = nil
+                        if spendable > 0 then
+                            local metaMod = getShared("Meta")
+                            local candidates = {}
                             for _, fid in ipairs(teamArr) do
                                 local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
                                 for _, gid in pairs(slots) do
                                     local g = d.gear[gid]
                                     if type(g) == "table" and (tonumber(g.l) or 0) < targetLv then
-                                        upgradeGid = gid
-                                        break
+                                        local cost = 1
+                                        if metaMod and type(metaMod.UpgradeCost) == "function" then
+                                            local okCost, uc = pcall(metaMod.UpgradeCost, g)
+                                            if okCost and type(uc) == "number" then
+                                                cost = uc
+                                            end
+                                        end
+                                        if cost > 0 and spendable >= cost then
+                                            table.insert(candidates, { id = gid, rarity = tonumber(g.r) or 1, cost = cost })
+                                        end
                                     end
                                 end
-                                if upgradeGid then break end
                             end
-                            if upgradeGid then
+                            table.sort(candidates, function(a, b)
+                                if a.rarity ~= b.rarity then return a.rarity > b.rarity end
+                                return a.cost < b.cost
+                            end)
+                            if candidates[1] then
                                 setCooldown("upgrade_gear", 3)
-                                local okU, resU = safeInvoke("Gear", "upgrade", upgradeGid)
+                                local okU, resU = safeInvoke("Gear", "upgrade", candidates[1].id)
                                 if not (okU and type(resU) == "table" and resU.ok) then
                                     setCooldown("upgrade_gear", 15)
                                 end
                             else
                                 setCooldown("upgrade_gear", 12)
                             end
+                        else
+                            setCooldown("upgrade_gear", 12)
                         end
                     end
 
@@ -1357,15 +1408,15 @@ function M.init(ctx)
                         end
                     end
 
-                    -- 4K. Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
+                    -- 4K. Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + immediate "replace" / "keep")
                     -- Verified via CrestsUI:
-                    --   1) ALWAYS resolve existing d.crestPending FIRST (even with 0 tokens) so CrestRoll modal never gets stuck.
-                    --   2) d.crests[fid] & resRoll.crest / crestPending.c are string crest IDs resolved via Crests.Defs[id].r.
-                    --   3) After server confirms keep/replace, clear d.crestPending and dismiss any leftover HUD.CrestRoll overlay.
+                    --   - Crests.Rarities has 5 tiers: 1 Common, 2 Epic, 3 Legendary, 4 Mythic, 5 Secret.
+                    --   - Crest:InvokeServer("roll", fid) returns { ok = true, res = { key, crest, pending, old, skipped, same } } (payload is in .res!).
+                    --   - Resolving .res.pending IMMEDIATELY with "replace"/"keep" clears d.crestPending before CrestsUI.WatchPending's 2s timer pops HUD.CrestRoll.
                     if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
-                        local targetR = math.max(1, math.min(6, math.floor(tonumber(c.crestKeepRarity) or 4)))
+                        local targetR = math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4)))
                         local crestsMap = type(d.crests) == "table" and d.crests or {}
                         local crestsMod = getShared("Crests")
                         local rollCost = (crestsMod and tonumber(crestsMod.RollCost)) or 1
@@ -1395,13 +1446,15 @@ function M.init(ctx)
                                 local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
                                 local rb = pg and pg:FindFirstChild("RollBrawl")
                                 local hud = rb and rb:FindFirstChild("HUD")
-                                local ov = hud and hud:FindFirstChild("CrestRoll")
-                                if ov then
-                                    ov:Destroy()
+                                if hud then
+                                    local ov = hud:FindFirstChild("CrestRoll")
+                                    if ov then
+                                        ov:Destroy()
+                                    end
                                 end
                             end)
                         end
-                        -- Step 1: Resolve any existing d.crestPending ({ k = fighterId, c = newCrestId }) immediately
+                        -- Step 1: Resolve any existing d.crestPending ({ k = fighterId, c = newCrestId }) immediately (even at 0 tokens)
                         if type(d.crestPending) == "table" and d.crestPending.k and d.crestPending.c then
                             local pFid = d.crestPending.k
                             local pCrest = d.crestPending.c
@@ -1419,9 +1472,9 @@ function M.init(ctx)
                             else
                                 setCooldown("roll_crest", 6)
                             end
-                        elseif tokens >= (keep + rollCost) and #teamArr > 0 then
+                        elseif tokens >= (keep + rollCost) and #priorityRoster > 0 then
                             local targetFighter, targetCurR = nil, 0
-                            for _, fid in ipairs(teamArr) do
+                            for _, fid in ipairs(priorityRoster) do
                                 local curR = resolveCrestRarity(crestsMap[fid])
                                 if curR < targetR then
                                     targetFighter = fid
@@ -1433,15 +1486,21 @@ function M.init(ctx)
                                 setCooldown("roll_crest", 2.5)
                                 local okRoll, resRoll = safeInvoke("Crest", "roll", targetFighter)
                                 if okRoll and type(resRoll) == "table" and resRoll.ok then
-                                    if resRoll.pending then
-                                        local newR = tonumber(resRoll.rarity) or resolveCrestRarity(resRoll.crest)
-                                        task.wait(0.25)
-                                        local action = (newR > targetCurR) and "replace" or "keep"
+                                    local rollRes = type(resRoll.res) == "table" and resRoll.res or resRoll
+                                    local rolledCrest = rollRes.crest
+                                    local rolledRarity = tonumber(rollRes.rarity) or resolveCrestRarity(rolledCrest)
+                                    if rollRes.pending or type(d.crestPending) == "table" then
+                                        local action = (rolledRarity > targetCurR) and "replace" or "keep"
                                         local okPick, resPick = safeInvoke("Crest", action)
                                         if okPick and type(resPick) == "table" and resPick.ok then
                                             d.crestPending = nil
+                                            if action == "replace" and type(rolledCrest) == "string" then
+                                                crestsMap[targetFighter] = rolledCrest
+                                            end
                                             dismissCrestOverlay()
                                         end
+                                    elseif type(rolledCrest) == "string" and not rollRes.skipped and not rollRes.same then
+                                        crestsMap[targetFighter] = rolledCrest
                                     end
                                 else
                                     setCooldown("roll_crest", 10)
@@ -1449,6 +1508,9 @@ function M.init(ctx)
                             else
                                 setCooldown("roll_crest", 15)
                             end
+                        else
+                            dismissCrestOverlay()
+                            setCooldown("roll_crest", 12)
                         end
                     end
 
@@ -1476,10 +1538,11 @@ function M.init(ctx)
                         else
                             local ore = tonumber(d.ore) or 0
                             local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
+                            local metaMod = getShared("Meta")
                             if ore > keepOre then
                                 local gradeOrder = { D = 1, C = 2, B = 3, A = 4, S = 5, X = 6 }
                                 local wantRank = gradeOrder[string.upper(tostring(c.reforgeTargetTier or "A"))] or 4
-                                local targetGid, targetGear = nil, nil
+                                local targetGid, targetGear, reforgeOreCost = nil, nil, 1
                                 for _, fid in ipairs(teamArr) do
                                     local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
                                     for _, gid in pairs(slots) do
@@ -1488,9 +1551,19 @@ function M.init(ctx)
                                             local okGr, gr = pcall(equipMod.Grade, g)
                                             local grRank = gradeOrder[(okGr and type(gr) == "table" and gr.id) or "D"] or 1
                                             if grRank < wantRank then
-                                                targetGid = gid
-                                                targetGear = g
-                                                break
+                                                local rCost = 1
+                                                if metaMod and type(metaMod.ReforgeCostOf) == "function" then
+                                                    local okRC, rcTab = pcall(metaMod.ReforgeCostOf, g)
+                                                    if okRC and type(rcTab) == "table" and tonumber(rcTab.ore) then
+                                                        rCost = tonumber(rcTab.ore)
+                                                    end
+                                                end
+                                                if ore >= (keepOre + rCost) then
+                                                    targetGid = gid
+                                                    targetGear = g
+                                                    reforgeOreCost = rCost
+                                                    break
+                                                end
                                             end
                                         end
                                     end
@@ -1501,9 +1574,11 @@ function M.init(ctx)
                                     local oldQ = (type(equipMod.Quality) == "function" and select(2, pcall(equipMod.Quality, targetGear))) or 0
                                     local okRf, resRf = safeInvoke("Gear", "reforge", targetGid)
                                     if okRf and type(resRf) == "table" and resRf.ok then
-                                        task.wait(0.25)
                                         local dNow = getPlayerData()
-                                        local pending = (dNow and type(dNow.smithPending) == "table" and dNow.smithPending) or (type(resRf.pending) == "table" and resRf.pending) or nil
+                                        local pending = (dNow and type(dNow.smithPending) == "table" and dNow.smithPending)
+                                            or (type(resRf.pending) == "table" and resRf.pending)
+                                            or (type(resRf.extra) == "table" and resRf.extra.s and resRf.extra)
+                                            or nil
                                         local shouldTake = false
                                         if pending and pending.s and type(equipMod.Quality) == "function" then
                                             local cand = { t = targetGear.t, r = targetGear.r, l = targetGear.l, s = pending.s }
@@ -1522,6 +1597,8 @@ function M.init(ctx)
                                 else
                                     setCooldown("reforge_gear", 15)
                                 end
+                            else
+                                setCooldown("reforge_gear", 15)
                             end
                         end
                     end
@@ -1543,7 +1620,7 @@ function M.init(ctx)
                 local d = getPlayerData()
                 if d and not isCoolingDown("guild_tick") then
                     setCooldown("guild_tick", 12)
-                    if c.finishTutorial and (tonumber(d.tut) or 99) < 10 then
+                    if c.finishTutorial and (tonumber(d.tut) or 99) < 2 then
                         safeInvoke("Tutorial", "done")
                     end
                     if c.autoJoinGuild and (type(d.guild) ~= "string" or d.guild == "") and type(c.guildIdToJoin) == "string" and c.guildIdToJoin ~= "" then
