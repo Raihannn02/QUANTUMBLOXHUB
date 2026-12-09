@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.1 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.2 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.1"
+    local HUB_VERSION = ctx.version or "v1.2.2"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -542,6 +542,55 @@ function M.init(ctx)
     -- =========================================================================
     -- 2. ECONOMY Engine (Summon, Rewards, Codes, Gear Crafting)
     -- =========================================================================
+    local function resolveSummonArgs(c, isFree)
+        local bannerUI = getClientMod("BannerUI")
+        local featuredNow = nil
+        if bannerUI and type(bannerUI.FeaturedNow) == "function" then
+            local okF, f = pcall(bannerUI.FeaturedNow)
+            if okF and f ~= nil then featuredNow = f end
+        end
+
+        if isFree then
+            return 10, nil, "free", featuredNow, nil
+        end
+
+        local amt = math.max(1, math.floor(tonumber(c.summonAmount) or 10))
+        local bannerId = nil
+        local wantBanner = string.lower(tostring(c.summonBanner or "Standard"))
+        if wantBanner == "limited" or wantBanner == "featured" then
+            local liveList = (bannerUI and type(bannerUI.Live) == "function" and select(2, pcall(bannerUI.Live))) or {}
+            local pref = tostring(c.limitedBanner or "")
+            if pref ~= "" and not string.lower(pref):find("auto") then
+                for _, b in ipairs(liveList) do
+                    if b.id == pref or string.lower(tostring(b.name or "")) == string.lower(pref) then
+                        bannerId = b.id
+                        break
+                    end
+                end
+            end
+            if not bannerId and type(liveList) == "table" and liveList[1] and liveList[1].id then
+                bannerId = liveList[1].id
+            end
+        end
+
+        local featuredArg = (bannerId == nil) and featuredNow or nil
+        local tierId = nil
+        local wantTier = string.lower(tostring(c.luckTier or "Game Selected"))
+        if wantTier == "" or wantTier:find("game") then
+            if bannerUI and type(bannerUI.TierId) == "function" then
+                local okT, tid = pcall(bannerUI.TierId)
+                if okT and tid ~= nil then tierId = tid end
+            end
+        elseif wantTier:find("ultra") or wantTier:find("secret") then
+            tierId = "ultra"
+        elseif wantTier:find("super") or wantTier:find("mythic") then
+            tierId = "super"
+        else
+            tierId = "normal"
+        end
+        return amt, bannerId, nil, featuredArg, tierId
+    end
+
     local function startEconomyLoop()
         economyToken = economyToken + 1
         local token = economyToken
@@ -552,29 +601,30 @@ function M.init(ctx)
                 local d = getPlayerData()
                 if d then
                     local nowSec = getServerNow(d)
-                    -- Auto Free Summon (official Roll:InvokeServer(1, false, "free", nil, nil))
+                    -- Auto Free Summon (official Roll:InvokeServer(10, nil, "free", featuredNow, nil))
                     if c.autoFreeSummon and tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and not isCoolingDown("free_summon") then
-                        setCooldown("free_summon", 5)
-                        local okFree, resFree = safeInvoke("Roll", 1, false, "free", nil, nil)
+                        setCooldown("free_summon", 6)
+                        local a1, a2, a3, a4, a5 = resolveSummonArgs(c, true)
+                        local okFree, resFree = safeInvoke("Roll", a1, a2, a3, a4, a5)
                         if okFree and type(resFree) == "table" and resFree.ok then
-                            apl.sessionSummons = apl.sessionSummons + 1
+                            apl.sessionSummons = apl.sessionSummons + 10
                         end
                         task.wait(0.8)
                     end
-                    -- Auto Summon With Gems (official Roll:InvokeServer(amt, false, nil, nil, nil))
+                    -- Auto Summon With Gems (official Roll:InvokeServer(amt, bannerId, nil, featuredNow, tierId))
                     if c.autoSummonWithGems and not stoppedForNewFighter and not isCoolingDown("gem_summon") then
                         local gems = tonumber(d.gems) or 0
                         local reserve = effectiveGemReserve(0)
                         local limit = math.max(0, math.floor(tonumber(c.sessionSummonLimit) or 0))
-                        local amt = math.max(1, math.floor(tonumber(c.summonAmount) or 1))
+                        local amt, bannerId, modeArg, featuredArg, tierId = resolveSummonArgs(c, false)
                         local underLimit = (limit == 0) or (apl.sessionSummons < limit)
                         if underLimit and gems > reserve + 50 then
                             local defs = getShared("Defs")
                             local waitGap = (defs and type(defs.SummonWait) == "function" and select(2, pcall(defs.SummonWait, amt))) or 3
                             setCooldown("gem_summon", math.max(2.5, tonumber(waitGap) or 3))
                             local beforeOwned = countTable(d.owned)
-                            local okR, resR = safeInvoke("Roll", amt, false, nil, nil, nil)
-                            if okR and (type(resR) ~= "table" or resR.ok ~= false) then
+                            local okR, resR = safeInvoke("Roll", amt, bannerId, modeArg, featuredArg, tierId)
+                            if okR and type(resR) == "table" and resR.ok == true then
                                 apl.sessionSummons = apl.sessionSummons + amt
                                 task.wait(0.6)
                                 local dAfter = getPlayerData()
@@ -585,7 +635,7 @@ function M.init(ctx)
                                     end
                                 end
                             else
-                                setCooldown("gem_summon", 12)
+                                setCooldown("gem_summon", 8)
                             end
                         end
                     end
@@ -642,30 +692,42 @@ function M.init(ctx)
                         local rushMod = getShared("BossRush")
                         local rushLeft = (rushMod and type(rushMod.RestLeft) == "function" and select(2, pcall(rushMod.RestLeft, d.rushClearAt, nowSec))) or 0
                         if c.autoBossRush and rushLeft <= 0 then
-                            apl.activeBattleOwner = "EVENT"
-                            apl.activeModeLabel = "Boss Rush (" .. tostring(c.bossRushTarget or "bijuu") .. ")"
-                            safeInvoke("Rush", "start", tostring(c.bossRushTarget or "bijuu"))
+                            local okR, resR = safeInvoke("Rush", "start", tostring(c.bossRushTarget or "bijuu"))
+                            if okR and type(resR) == "table" and resR.ok == true then
+                                apl.activeBattleOwner = "EVENT"
+                                apl.activeModeLabel = "Boss Rush (" .. tostring(c.bossRushTarget or "bijuu") .. ")"
+                            end
                         elseif c.autoWorldBoss and type(d.wb) == "table" then
-                            apl.activeBattleOwner = "EVENT"
-                            apl.activeModeLabel = "World Boss"
-                            safeInvoke("WorldBoss", "fight")
+                            local okW, resW = safeInvoke("WorldBoss", "fight")
+                            if okW and type(resW) == "table" and resW.ok == true then
+                                apl.activeBattleOwner = "EVENT"
+                                apl.activeModeLabel = "World Boss"
+                            elseif apl.activeBattleOwner == "EVENT" and apl.activeModeLabel == "World Boss" then
+                                apl.activeBattleOwner = nil
+                            end
                         elseif c.autoGuildBoss and type(d.guild) == "string" and d.guild ~= "" then
-                            apl.activeBattleOwner = "EVENT"
-                            apl.activeModeLabel = "Guild Boss"
-                            safeInvoke("Guild", "boss")
+                            local okG, resG = safeInvoke("Guild", "boss")
+                            if okG and type(resG) == "table" and resG.ok == true then
+                                apl.activeBattleOwner = "EVENT"
+                                apl.activeModeLabel = "Guild Boss"
+                            end
                         elseif c.autoRaid then
-                            apl.activeBattleOwner = "EVENT"
-                            apl.activeModeLabel = "Raid (" .. tostring(c.raidBoss or "raid_gun") .. ")"
                             local rDiff = tonumber(tostring(c.raidDifficulty or "1"):match("(%d+)")) or 1
                             local okC, resC = safeInvoke("Raid", "create", rDiff, tostring(c.raidBoss or "raid_gun"))
                             if okC and (type(resC) ~= "table" or resC.ok ~= false) then
                                 task.wait(0.4)
-                                safeInvoke("Raid", "start")
+                                local okS, resS = safeInvoke("Raid", "start")
+                                if okS and type(resS) == "table" and resS.ok == true then
+                                    apl.activeBattleOwner = "EVENT"
+                                    apl.activeModeLabel = "Raid (" .. tostring(c.raidBoss or "raid_gun") .. ")"
+                                end
                             end
                         elseif c.autoElementalRush then
-                            apl.activeBattleOwner = "EVENT"
-                            apl.activeModeLabel = "Elemental Rush (" .. tostring(c.elementalBoss or "er_puck") .. ")"
-                            safeInvoke("Elem", "start", tostring(c.elementalBoss or "er_puck"))
+                            local okE, resE = safeInvoke("Elem", "start", tostring(c.elementalBoss or "er_puck"))
+                            if okE and type(resE) == "table" and resE.ok == true then
+                                apl.activeBattleOwner = "EVENT"
+                                apl.activeModeLabel = "Elemental Rush (" .. tostring(c.elementalBoss or "er_puck") .. ")"
+                            end
                         elseif c.autoSecretBossOffers then
                             safeInvoke("Secret", "hold")
                         end
@@ -709,9 +771,10 @@ function M.init(ctx)
             local okR, r = pcall(defs.RarityOf, fid)
             if okR and type(r) == "table" then rarityScore = tonumber(r.order or r.rank or r.id) or 1 end
         end
-        local evoBonus = (type(d.evo) == "table" and d.evo[fid] == true) and 1.35 or 1.0
+        local evoBonus = (type(d.evo) == "table" and d.evo[fid] == true) and 1.45 or 1.0
         local dupesBonus = 1 + math.min(20, (type(d.owned) == "table" and tonumber(d.owned[fid]) or 0)) * 0.04
-        return (rarityScore * 100 + lv * 3.5) * evoBonus * dupesBonus
+        -- Prioritize higher rarity tiers strongly (Mythic/Secret/Divine always outrank lower rarities even at Lv 1)
+        return (rarityScore * rarityScore * 450 + lv * 4.0) * evoBonus * dupesBonus
     end
 
     local function startHeroesLoop()
@@ -787,6 +850,31 @@ function M.init(ctx)
                                     targetFid = fid
                                     break
                                 end
+                            end
+                            if not targetFid and c.trainFutureUpgradeWithScrolls and type(d.owned) == "table" then
+                                -- Find highest-rarity bench unit below potentialTrainingTargetLevel
+                                local potTarget = math.max(1, math.floor(tonumber(c.potentialTrainingTargetLevel) or 60))
+                                local bestBenchFid, bestBenchSr = nil, 0
+                                local teamSet = {}
+                                for _, fid in ipairs(teamArr) do teamSet[fid] = true end
+                                for fid in pairs(d.owned) do
+                                    if not teamSet[fid] then
+                                        local sr = (defs and type(defs.SortRarity) == "function" and select(2, pcall(defs.SortRarity, fid))) or 0
+                                        local curLv, capLv = 1, 60
+                                        if defs and type(defs.LevelOf) == "function" then
+                                            local okL, l, cap = pcall(defs.LevelOf, d, fid)
+                                            if okL then
+                                                curLv = tonumber(l) or 1
+                                                capLv = tonumber(cap) or 60
+                                            end
+                                        end
+                                        if (tonumber(sr) or 0) > bestBenchSr and curLv < math.min(capLv, potTarget) then
+                                            bestBenchSr = tonumber(sr) or 0
+                                            bestBenchFid = fid
+                                        end
+                                    end
+                                end
+                                targetFid = bestBenchFid
                             end
                             if targetFid then
                                 local useQty = availScrolls >= 10 and 10 or 1
@@ -1346,7 +1434,8 @@ function M.init(ctx)
         end)
         handleOneShotNonce(nextApl, "leaveToInfiniteWavesNonce", function() safeInvoke("Story", "leave") end)
         handleOneShotNonce(nextApl, "summonNowNonce", function()
-            safeInvoke("Roll", math.max(1, tonumber(nextApl.summonAmount) or 1), false, nil, nil, nil)
+            local a1, a2, a3, a4, a5 = resolveSummonArgs(nextApl, false)
+            safeInvoke("Roll", a1, a2, a3, a4, a5)
         end)
         handleOneShotNonce(nextApl, "resetSessionSummonCounterNonce", function()
             apl.sessionSummons = 0
