@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.4.1"
+    local HUB_VERSION = ctx.version or "v2.5.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -145,6 +145,11 @@ function M.init(ctx)
     mam.autoDeclineGiftRequests = false
     mam.customCodeInput = ""
     mam.lastRedeemCodeNonce = 0
+
+    -- Performance & Settings configuration (all toggles default OFF)
+    mam.antiAfk = false
+    mam.fpsBoost = false
+    mam.lowGraphics = false
     mam.autoAcceptTrade = mam.autoAcceptTrade == true
     mam.autoReady = (mam.autoReady == nil) and true or (mam.autoReady == true)
     mam.targetUserId = mam.targetUserId or nil
@@ -2496,6 +2501,10 @@ function M.init(ctx)
         progressRunToken = 0,
         rewardsRunToken = 0,
         sessionRedeemedCodes = {},
+        groupBuffIneligible = false,
+        inCreatorGroup = nil,
+        savedFpsState = nil,
+        savedLowGfxState = nil,
     }
 
     -- =========================================================================
@@ -2530,31 +2539,37 @@ function M.init(ctx)
             range = math.max(6, tonumber(prompt.MaxActivationDistance))
         end
 
-        -- Face the hub side (Sell wayfinding trail) so we never land inside the stand geometry
+        -- Stand directly in front of the Item Buyer NPC (Keeper LookVector faces Hub)
         local dir = nil
-        local mw = workspace:FindFirstChild("MineWorld")
-        local trail = mw and mw:FindFirstChild("Hub") and mw.Hub:FindFirstChild("HubWayfinding")
-        trail = trail and trail:FindFirstChild("Trails") and trail.Trails:FindFirstChild("Sell")
-        if trail then
-            local okT, tcf = pcall(function() return trail:GetPivot() end)
-            if okT and tcf then
-                local d = tcf.Position - anchorPos
-                d = Vector3.new(d.X, 0, d.Z)
-                if d.Magnitude > 0.5 then
-                    dir = d.Unit
-                end
-            end
-        end
-        if not dir and anchorPart then
-            local lv = anchorPart.CFrame.LookVector
+        local keeper = stand:FindFirstChild("GingerbreadKeeper")
+        local keeperHrp = keeper and keeper:FindFirstChild("HumanoidRootPart")
+        if keeperHrp and keeperHrp:IsA("BasePart") then
+            anchorPart = keeperHrp
+            anchorPos = keeperHrp.Position
+            local lv = keeperHrp.CFrame.LookVector
             local flat = Vector3.new(lv.X, 0, lv.Z)
             if flat.Magnitude > 0.1 then
                 dir = flat.Unit
             end
         end
+        if not dir then
+            local mw = workspace:FindFirstChild("MineWorld")
+            local trail = mw and mw:FindFirstChild("Hub") and mw.Hub:FindFirstChild("HubWayfinding")
+            trail = trail and trail:FindFirstChild("Trails") and trail.Trails:FindFirstChild("Sell")
+            if trail then
+                local okT, tcf = pcall(function() return trail:GetPivot() end)
+                if okT and tcf then
+                    local d = tcf.Position - anchorPos
+                    d = Vector3.new(d.X, 0, d.Z)
+                    if d.Magnitude > 0.5 then
+                        dir = d.Unit
+                    end
+                end
+            end
+        end
         dir = dir or Vector3.new(-1, 0, 0)
 
-        local standXZ = anchorPos + dir * 6
+        local standXZ = anchorPos + dir * 5.5
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
         local excl = { stand }
@@ -2599,9 +2614,24 @@ function M.init(ctx)
         end
 
         local savedCF = hrp.CFrame
+        local wasOnPlot = LocalPlayer:GetAttribute("MinePlotIndex") ~= nil
+        -- If far from Hub (on Plot), use official MineTeleport("Hub") first so server updates player region
+        if wasOnPlot or (hrp.Position - info.anchorPos).Magnitude > 40 then
+            sendGameEvent("MineTeleport", "Hub")
+            local hubWaitEnd = os.clock() + 1.4
+            while isValid() and os.clock() < hubWaitEnd do
+                if LocalPlayer:GetAttribute("MinePlotIndex") == nil or (hrp.Position - info.anchorPos).Magnitude < 90 then
+                    break
+                end
+                task.wait(0.1)
+            end
+            task.wait(0.2)
+            info = getSellStandInfo() or info
+        end
+
         for attempt = 1, 3 do
             if not isValid() then
-                return false, savedCF, "Cancelled"
+                return false, savedCF, "Cancelled", wasOnPlot
             end
             if hum.Sit then
                 hum.Sit = false
@@ -2612,14 +2642,14 @@ function M.init(ctx)
                 hrp.AssemblyAngularVelocity = Vector3.zero
             end)
             -- Require the position to stay valid long enough for the server to replicate it
-            local holdNeeded = 0.45 + attempt * 0.25
+            local holdNeeded = 0.55 + attempt * 0.25
             local deadline = os.clock() + holdNeeded + 1.5
             local stableSince = nil
             while isValid() and os.clock() < deadline do
                 if isNearSellStand(info) then
                     stableSince = stableSince or os.clock()
                     if os.clock() - stableSince >= holdNeeded then
-                        return true, savedCF, nil
+                        return true, savedCF, nil, wasOnPlot
                     end
                 else
                     stableSince = nil
@@ -2627,7 +2657,7 @@ function M.init(ctx)
                 task.wait(0.1)
             end
         end
-        return false, savedCF, "Could not reach item buyer"
+        return false, savedCF, "Could not reach item buyer", wasOnPlot
     end
 
     local function isSpecialRockNode(node)
@@ -2990,7 +3020,7 @@ function M.init(ctx)
                         local keysToSell, unitsBefore = collectAutoSellKeys(mg, inv)
                         if #keysToSell > 0 then
                             sellTravelActive = true
-                            local reached, savedCF, reason = travelToSellStand(isValid)
+                            local reached, savedCF, reason, wasOnPlot = travelToSellStand(isValid)
                             local sold = false
                             if reached and isValid() then
                                 -- Re-collect right before selling so filters/stock are fresh
@@ -3031,13 +3061,17 @@ function M.init(ctx)
                             -- Return to the original spot unless the user wants to stay at the Sell Stand
                             if savedCF and not mam.stayAtSellStand and STATE.alive() then
                                 task.wait(0.25)
-                                local char = LocalPlayer.Character
-                                local hrp = char and char:FindFirstChild("HumanoidRootPart")
-                                if hrp and currentSession == nil then
-                                    pcall(function()
-                                        char:PivotTo(savedCF)
-                                        hrp.AssemblyLinearVelocity = Vector3.zero
-                                    end)
+                                if wasOnPlot and currentSession == nil then
+                                    sendGameEvent("MineTeleport", "Plot")
+                                else
+                                    local char = LocalPlayer.Character
+                                    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+                                    if hrp and currentSession == nil then
+                                        pcall(function()
+                                            char:PivotTo(savedCF)
+                                            hrp.AssemblyLinearVelocity = Vector3.zero
+                                        end)
+                                    end
                                 end
                             end
                             sellTravelActive = false
@@ -4531,20 +4565,39 @@ function M.init(ctx)
                         cooldownUntil.codes = now + (redeemedAny and 10 or 60)
                     end
 
-                    -- 2. Auto Daily Spin (MineDailySpinConfig.Ready -> MineDailySpin)
+                    -- 2. Auto Daily Spin (strict NextAt check against server clock — zero cooldown toast spam)
                     if mam.autoDailySpin and (cooldownUntil.dailySpin or 0) <= now then
-                        local spinMod = getModule("MineDailySpinConfig")
-                        local canSpin = false
-                        if type(spinMod) == "table" and type(spinMod.Ready) == "function" then
-                            local okS, res = pcall(spinMod.Ready, mg)
-                            canSpin = okS and res == true
-                        end
-                        if canSpin then
-                            local evName = (type(spinMod) == "table" and type(spinMod.Events) == "table" and spinMod.Events.Spin) or "MineDailySpin"
-                            sendGameEvent(evName)
-                            cooldownUntil.dailySpin = now + 10
+                        local sc = getModule("ServerClock")
+                        local nowUnix = (type(sc) == "table" and type(sc.Now) == "function" and select(2, pcall(sc.Now))) or os.time()
+                        local spinTbl = type(mg.DailySpin) == "table" and mg.DailySpin or nil
+                        local nextAt = spinTbl and tonumber(spinTbl.NextAt) or 0
+                        if nextAt > nowUnix then
+                            -- Still on cooldown: sleep until ready (capped at 300s recheck)
+                            cooldownUntil.dailySpin = now + math.min(300, math.max(30, nextAt - nowUnix))
                         else
-                            cooldownUntil.dailySpin = now + 20
+                            local spinMod = getModule("MineDailySpinConfig")
+                            local canSpin = true
+                            if type(spinMod) == "table" and type(spinMod.Ready) == "function" then
+                                local okS, res = pcall(spinMod.Ready, mg, nowUnix)
+                                if okS and res == false then
+                                    canSpin = false
+                                end
+                            end
+                            if canSpin then
+                                local evName = (type(spinMod) == "table" and type(spinMod.Events) == "table" and spinMod.Events.Spin) or "MineDailySpin"
+                                sendGameEvent(evName)
+                                task.wait(1.2)
+                                local mgAfter = getMineData()
+                                local nextAfter = (mgAfter and type(mgAfter.DailySpin) == "table" and tonumber(mgAfter.DailySpin.NextAt)) or 0
+                                if nextAfter > os.time() then
+                                    cooldownUntil.dailySpin = os.clock() + math.min(300, math.max(30, nextAfter - os.time()))
+                                else
+                                    -- Rejected or still cooling down on server: back off 120s (zero spam)
+                                    cooldownUntil.dailySpin = os.clock() + 120
+                                end
+                            else
+                                cooldownUntil.dailySpin = now + 60
+                            end
                         end
                     end
 
@@ -4601,15 +4654,40 @@ function M.init(ctx)
                         cooldownUntil.dailyQuests = now + (claimedAny and 5 or 12)
                     end
 
-                    -- 5. Auto Claim Group Buff (2x Damage via MineBuffModeClaim)
-                    if mam.autoClaimGroupBuff and (cooldownUntil.groupBuff or 0) <= now then
-                        local npcMod = getModule("MineNewPlayerConfig")
-                        local padHidden = type(npcMod) == "table" and type(npcMod.GroupPadHidden) == "function" and select(2, pcall(npcMod.GroupPadHidden, mg)) == true
-                        if mg.BuffModeClaimed ~= true and not padHidden then
-                            sendGameEvent("MineBuffModeClaim")
-                            cooldownUntil.groupBuff = now + 60
+                    -- 5. Auto Claim Group Buff (2x Damage — checks group membership first, zero toast spam)
+                    if mam.autoClaimGroupBuff and not PR.groupBuffIneligible and (cooldownUntil.groupBuff or 0) <= now then
+                        if mg.BuffModeClaimed == true then
+                            cooldownUntil.groupBuff = now + 120
                         else
-                            cooldownUntil.groupBuff = now + 45
+                            local npcMod = getModule("MineNewPlayerConfig")
+                            local padHidden = type(npcMod) == "table" and type(npcMod.GroupPadHidden) == "function" and select(2, pcall(npcMod.GroupPadHidden, mg)) == true
+                            if padHidden then
+                                cooldownUntil.groupBuff = now + 60
+                            else
+                                if PR.inCreatorGroup == nil and game.CreatorType == Enum.CreatorType.Group and game.CreatorId > 0 then
+                                    local okGrp, isMem = pcall(function()
+                                        return LocalPlayer:IsInGroup(game.CreatorId)
+                                    end)
+                                    if okGrp then
+                                        PR.inCreatorGroup = (isMem == true)
+                                    end
+                                end
+                                if PR.inCreatorGroup == false then
+                                    PR.groupBuffIneligible = true
+                                    cooldownUntil.groupBuff = now + 600
+                                else
+                                    sendGameEvent("MineBuffModeClaim")
+                                    task.wait(1.5)
+                                    local mgAfter = getMineData()
+                                    if mgAfter and mgAfter.BuffModeClaimed == true then
+                                        cooldownUntil.groupBuff = os.clock() + 120
+                                    else
+                                        -- Account is not eligible (not in group / not liked): stop spamming for this session
+                                        PR.groupBuffIneligible = true
+                                        cooldownUntil.groupBuff = os.clock() + 600
+                                    end
+                                end
+                            end
                         end
                     end
                 end
@@ -4628,6 +4706,130 @@ function M.init(ctx)
         if not STATE.alive() or mam.autoDeclineGiftRequests ~= true then return end
         sendGameEvent("RespondGift", false)
     end)
+
+    -- =========================================================================
+    -- PERFORMANCE & SETTINGS (Anti AFK, FPS Boost, Low Graphics — Safe & Reversible)
+    -- =========================================================================
+    STATE.connect(LocalPlayer.Idled, function()
+        if not STATE.alive() or mam.antiAfk ~= true then return end
+        pcall(function()
+            local vu = game:GetService("VirtualUser")
+            vu:CaptureController()
+            vu:ClickButton2(Vector2.new())
+        end)
+    end)
+
+    function PR.setFpsBoost(enabled)
+        local Lighting = game:GetService("Lighting")
+        if enabled then
+            if not PR.savedFpsState then
+                PR.savedFpsState = {
+                    globalShadows = Lighting.GlobalShadows,
+                    fx = {},
+                    effects = {},
+                }
+            end
+            pcall(function() Lighting.GlobalShadows = false end)
+            for _, inst in ipairs(Lighting:GetChildren()) do
+                if inst:IsA("PostEffect") then
+                    if PR.savedFpsState.effects[inst] == nil then
+                        PR.savedFpsState.effects[inst] = inst.Enabled
+                    end
+                    pcall(function() inst.Enabled = false end)
+                end
+            end
+            for i, d in ipairs(workspace:GetDescendants()) do
+                if i % 400 == 0 then
+                    task.wait()
+                    if not STATE.alive() or not mam.fpsBoost then return end
+                end
+                if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+                    if PR.savedFpsState.fx[d] == nil then
+                        PR.savedFpsState.fx[d] = d.Enabled
+                    end
+                    pcall(function() d.Enabled = false end)
+                end
+            end
+            local lagMod = getModule("MineLagToggles")
+            if type(lagMod) == "table" and type(lagMod.SetAll) == "function" then
+                pcall(lagMod.SetAll, true)
+            end
+        elseif PR.savedFpsState then
+            local st = PR.savedFpsState
+            PR.savedFpsState = nil
+            pcall(function() Lighting.GlobalShadows = st.globalShadows end)
+            for inst, prev in pairs(st.effects) do
+                if inst and inst.Parent then pcall(function() inst.Enabled = prev end) end
+            end
+            for inst, prev in pairs(st.fx) do
+                if inst and inst.Parent then pcall(function() inst.Enabled = prev end) end
+            end
+            local lagMod = getModule("MineLagToggles")
+            if type(lagMod) == "table" and type(lagMod.SetAll) == "function" then
+                pcall(lagMod.SetAll, false)
+            end
+        end
+    end
+
+    function PR.setLowGraphics(enabled)
+        local Lighting = game:GetService("Lighting")
+        if enabled then
+            if not PR.savedLowGfxState then
+                local curQ = nil
+                pcall(function() curQ = settings().Rendering.QualityLevel end)
+                PR.savedLowGfxState = {
+                    quality = curQ,
+                    fogEnd = Lighting.FogEnd,
+                    parts = {},
+                    decals = {},
+                }
+            end
+            pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+            pcall(function() Lighting.GlobalShadows = false end)
+            local char = LocalPlayer.Character
+            for i, d in ipairs(workspace:GetDescendants()) do
+                if i % 400 == 0 then
+                    task.wait()
+                    if not STATE.alive() or not mam.lowGraphics then return end
+                end
+                if not (char and d:IsDescendantOf(char)) then
+                    if d:IsA("BasePart") then
+                        if PR.savedLowGfxState.parts[d] == nil then
+                            PR.savedLowGfxState.parts[d] = { d.Material, d.CastShadow, d.Reflectance }
+                        end
+                        pcall(function()
+                            d.Material = Enum.Material.SmoothPlastic
+                            d.CastShadow = false
+                            d.Reflectance = 0
+                        end)
+                    elseif d:IsA("Texture") then
+                        if PR.savedLowGfxState.decals[d] == nil then
+                            PR.savedLowGfxState.decals[d] = d.Transparency
+                        end
+                        pcall(function() d.Transparency = 1 end)
+                    end
+                end
+            end
+        elseif PR.savedLowGfxState then
+            local st = PR.savedLowGfxState
+            PR.savedLowGfxState = nil
+            if st.quality ~= nil then
+                pcall(function() settings().Rendering.QualityLevel = st.quality end)
+            end
+            for inst, prev in pairs(st.parts) do
+                if inst and inst.Parent then
+                    pcall(function()
+                        inst.Material = prev[1]
+                        inst.CastShadow = prev[2]
+                        inst.Reflectance = prev[3]
+                    end)
+                end
+            end
+            for inst, prev in pairs(st.decals) do
+                if inst and inst.Parent then pcall(function() inst.Transparency = prev end) end
+            end
+        end
+    end
 
     local function applyRemoteControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
@@ -5093,6 +5295,19 @@ function M.init(ctx)
             end
         end
 
+        -- 10f. Performance & Settings Controls (Anti AFK, FPS Boost, Low Graphics)
+        mam.antiAfk = controls.antiAfk == true
+        local nextFpsBoost = controls.fpsBoost == true
+        if nextFpsBoost ~= mam.fpsBoost then
+            mam.fpsBoost = nextFpsBoost
+            STATE.spawn(function() PR.setFpsBoost(nextFpsBoost) end)
+        end
+        local nextLowGfx = controls.lowGraphics == true
+        if nextLowGfx ~= mam.lowGraphics then
+            mam.lowGraphics = nextLowGfx
+            STATE.spawn(function() PR.setLowGraphics(nextLowGfx) end)
+        end
+
         -- 11. Update Minimalist HUD Web Control status
         if hudView then
             local activeList = {}
@@ -5108,6 +5323,7 @@ function M.init(ctx)
             if mam.autoSummon or mam.autoRollEnchant or mam.autoEquipBestEnchants then table.insert(activeList, "Summon") end
             if nowProgressActive then table.insert(activeList, "Progress") end
             if nowRewardsActive or mam.autoClaimIndexRewards or mam.autoDeclineGiftRequests then table.insert(activeList, "Rewards") end
+            if mam.antiAfk or mam.fpsBoost or mam.lowGraphics then table.insert(activeList, "Perf") end
             if #activeList > 0 then
                 hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
             else
@@ -5362,6 +5578,11 @@ function M.init(ctx)
         stopAutoEquipBestEnchants()
         PR.stopProgress()
         PR.stopRewards()
+        PR.setFpsBoost(false)
+        PR.setLowGraphics(false)
+        mam.antiAfk = false
+        mam.fpsBoost = false
+        mam.lowGraphics = false
         table.clear(PR.sessionRedeemedCodes)
         stopAutoReadyLoop()
         tradeSessionOwner = nil
