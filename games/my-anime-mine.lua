@@ -112,7 +112,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.6"
+    local HUB_VERSION = ctx.version or "v2.8.7"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -3295,18 +3295,97 @@ function M.init(ctx)
         return nil
     end
 
-    local function getUnitPowerScore(charName, level)
+    local function isAceCharacterInfo(info)
+        return type(info) == "table" and (
+            info.MineRole == "Ace"
+            or info.Role == "Ace"
+            or info.IsAce == true
+            or info.Ace == true
+        )
+    end
+
+    local function isHaulerCharacterInfo(info)
+        return type(info) == "table" and (info.MineRole == "Hauler" or info.Role == "Hauler")
+    end
+
+    local function getUnitPowerScore(charName, level, variant, mineSpeedLevel, mgOrNil, scaledOpt)
         if type(charName) ~= "string" or charName == "" then
             return 0
         end
+        local info = getItemInfoSafe(charName)
         local cfg = getModule("MineConfig")
-        if type(cfg) == "table" and type(cfg.GetCharacterDamage) == "function" then
-            local okD, dmg = pcall(cfg.GetCharacterDamage, charName, tonumber(level) or 1)
-            if okD and type(dmg) == "number" and dmg > 0 then
-                return dmg
+        local lvl = math.max(1, math.floor(tonumber(level) or 1))
+        local mspdLvl = math.max(1, math.floor(tonumber(mineSpeedLevel) or 1))
+
+        if type(cfg) == "table" and type(info) == "table" then
+            -- Build a pickaxe-free holder table matching MineTutorialClient.crewGain()
+            -- so placed holders and bag units are compared 1:1 on character DPS (tier, level, variant, mine speed, scaled).
+            local virt = {
+                CharName = charName,
+                CharVariant = (type(variant) == "string" and variant ~= "") and variant or nil,
+                CharLevel = lvl,
+                CharSpeedLevel = 1,
+                CharMineSpeedLevel = mspdLvl,
+                Scaled = type(scaledOpt) == "table" and scaledOpt or nil,
+            }
+            if not virt.Scaled and type(mgOrNil) == "table" and type(cfg.GetScaledPct) == "function" then
+                local okSp, sp = pcall(cfg.GetScaledPct, info)
+                if okSp and type(sp) == "number" and sp > 0 and type(cfg.GetScaledReference) == "function" then
+                    local okAny, anyZone = pcall(cfg.IsScaledAnyZone, info)
+                    local itemsMod = getModule("Items")
+                    local getFn = itemsMod and itemsMod.GetItemData
+                    if type(getFn) == "function" then
+                        local okRef, ref = pcall(cfg.GetScaledReference, mgOrNil, getFn, okAny and anyZone == true or false)
+                        if okRef and type(ref) == "table" and tonumber(ref.Power) then
+                            virt.Scaled = { Base = tonumber(ref.Power) * sp }
+                        end
+                    end
+                end
+            end
+
+            if type(cfg.GetHolderDamage) == "function" then
+                local okD, dmg = pcall(cfg.GetHolderDamage, virt, info)
+                if okD and type(dmg) == "number" and dmg > 0 then
+                    local spd = 1
+                    if type(cfg.GetHolderMineSpeed) == "function" then
+                        local okMs, ms = pcall(cfg.GetHolderMineSpeed, virt)
+                        if okMs and type(ms) == "number" and ms > 0 then
+                            spd = ms
+                        end
+                    end
+                    return dmg * spd
+                end
+            end
+
+            if type(cfg.GetCharacterDamage) == "function" then
+                local okCd, baseDmg = pcall(cfg.GetCharacterDamage, info)
+                if okCd and type(baseDmg) == "number" and baseDmg > 0 then
+                    local lvMult = 1
+                    if type(cfg.GetCharacterLevelMultiplier) == "function" then
+                        local okLm, lm = pcall(cfg.GetCharacterLevelMultiplier, lvl)
+                        if okLm and type(lm) == "number" and lm > 0 then
+                            lvMult = lm
+                        end
+                    end
+                    local varMult = 1
+                    if virt.CharVariant and type(cfg.GetVariantMult) == "function" then
+                        local okVm, vm = pcall(cfg.GetVariantMult, virt.CharVariant)
+                        if okVm and type(vm) == "number" and vm > 0 then
+                            varMult = vm
+                        end
+                    end
+                    local spd = 1
+                    if type(cfg.GetCharacterMineSpeed) == "function" then
+                        local okMs, ms = pcall(cfg.GetCharacterMineSpeed, mspdLvl)
+                        if okMs and type(ms) == "number" and ms > 0 then
+                            spd = ms
+                        end
+                    end
+                    return baseDmg * lvMult * varMult * spd
+                end
             end
         end
-        local info = getItemInfoSafe(charName)
+
         if type(info) ~= "table" then
             return 0
         end
@@ -3316,6 +3395,35 @@ function M.init(ctx)
             return tier * 1000 + mult * 100
         end
         return tonumber(info.Damage or info.BaseDamage or info.Power or info.Strength or info.DPS) or 0
+    end
+
+    local function getHolderUnitPowerScore(cfg, mg, hv)
+        if type(hv) ~= "table" or type(hv.CharName) ~= "string" or hv.CharName == "" then
+            return 0
+        end
+        local lvl = hv.CharLevel or hv.Level or 1
+        if type(cfg) == "table" and type(cfg.GetHolderLevel) == "function" then
+            local okL, resL = pcall(cfg.GetHolderLevel, hv)
+            if okL and tonumber(resL) then lvl = tonumber(resL) end
+        end
+        local var = hv.CharVariant or hv.Mutation
+        if type(cfg) == "table" and type(cfg.GetHolderVariant) == "function" then
+            local okV, resV = pcall(cfg.GetHolderVariant, hv)
+            if okV and type(resV) == "string" and resV ~= "" then var = resV end
+        end
+        local mspd = hv.CharMineSpeedLevel or 1
+        if type(cfg) == "table" and type(cfg.GetHolderMineSpeedLevel) == "function" then
+            local okM, resM = pcall(cfg.GetHolderMineSpeedLevel, hv)
+            if okM and tonumber(resM) then mspd = tonumber(resM) end
+        end
+        local scaled = nil
+        if type(cfg) == "table" and type(cfg.GetHolderScaled) == "function" then
+            local okS, resS = pcall(cfg.GetHolderScaled, hv)
+            if okS and type(resS) == "table" then scaled = resS end
+        elseif type(hv.Scaled) == "table" then
+            scaled = hv.Scaled
+        end
+        return getUnitPowerScore(hv.CharName, lvl, var, mspd, mg, scaled)
     end
 
     local function runEquipBestMiners()
@@ -3333,30 +3441,50 @@ function M.init(ctx)
         if not mg or not inv or type(inv.Collect) ~= "function" then
             return false, ""
         end
+        local holdersMap = type(mg.Holders) == "table" and mg.Holders or {}
+        local baseSlots = tonumber(mg.MinerSlots) or (cfg and tonumber(cfg.BaseMinerSlots)) or 1
+        local totalCap = (cfg and tonumber(cfg.TotalMinerSlots)) or 12
+        local regularSlots = math.max(1, math.min(baseSlots, totalCap))
         local placedCount = 0
+        local hasOpenSlot = false
         local weakestPower = nil
-        if type(mg.Holders) == "table" then
-            for hk, hv in pairs(mg.Holders) do
-                if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
-                    placedCount = placedCount + 1
-                    local pw = nil
-                    if type(cfg) == "table" and type(cfg.GetHolderDamage) == "function" then
-                        local okH, hd = pcall(cfg.GetHolderDamage, mg, hk)
-                        if okH and type(hd) == "number" and hd > 0 then
-                            pw = hd
+        local hasScaledPlaced = false
+
+        for i = 1, regularSlots do
+            local hv = holdersMap["M" .. i]
+            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                placedCount = placedCount + 1
+                local info = getItemInfoSafe(hv.CharName)
+                if not isAceCharacterInfo(info) and not isHaulerCharacterInfo(info) then
+                    if cfg and type(cfg.GetScaledPct) == "function" then
+                        local okSp, sp = pcall(cfg.GetScaledPct, info)
+                        if okSp and sp then
+                            hasScaledPlaced = true
                         end
                     end
-                    if not pw then
-                        pw = getUnitPowerScore(hv.CharName, hv.Level)
+                    local pw = getHolderUnitPowerScore(cfg, mg, hv)
+                    if weakestPower == nil or pw < weakestPower then
+                        weakestPower = pw
                     end
+                end
+            else
+                hasOpenSlot = true
+            end
+        end
+        for hk, hv in pairs(holdersMap) do
+            local idxNum = type(hk) == "string" and tonumber(hk:match("^M(%d+)$")) or nil
+            if idxNum and idxNum > regularSlots and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                placedCount = placedCount + 1
+                local info = getItemInfoSafe(hv.CharName)
+                if not isAceCharacterInfo(info) and not isHaulerCharacterInfo(info) then
+                    local pw = getHolderUnitPowerScore(cfg, mg, hv)
                     if weakestPower == nil or pw < weakestPower then
                         weakestPower = pw
                     end
                 end
             end
         end
-        local unlockedSlots = tonumber(mg.MinerSlots) or (cfg and tonumber(cfg.BaseMinerSlots)) or 1
-        local lockedSet = getLockedEquippedKeySet(mg)
+
         local okC, entries = pcall(inv.Collect, mg, "All")
         if not okC or type(entries) ~= "table" then
             return false, ""
@@ -3365,23 +3493,26 @@ function M.init(ctx)
         local totalChars = 0
         local maxCandPower = 0
         for _, e in ipairs(entries) do
-            if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and not lockedSet[e.Key] and (tonumber(e.Count) or 0) > 0 then
+            if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and (tonumber(e.Count) or 0) > 0 then
                 totalChars = totalChars + (tonumber(e.Count) or 0)
                 local cname = tostring(e.Name or e.Display or e.Key)
                 local info = getItemInfoSafe(cname)
-                local isAce = type(info) == "table" and (info.MineRole == "Ace" or info.Role == "Ace" or info.IsAce == true or info.Ace == true)
-                if not isAce then
-                    local candPow = getUnitPowerScore(cname, e.Level)
+                if not isAceCharacterInfo(info) and not isHaulerCharacterInfo(info) then
+                    local candPow = getUnitPowerScore(cname, e.Level, e.Variant, e.MineSpeedLevel, mg)
                     if candPow > maxCandPower then
                         maxCandPower = candPow
                     end
-                    if placedCount < unlockedSlots or weakestPower == nil or candPow > weakestPower then
+                    if hasOpenSlot or weakestPower == nil or candPow > (weakestPower * 1.000001) then
                         hasUpgrade = true
                     end
                 end
             end
         end
-        local sig = tostring(placedCount) .. "/" .. tostring(unlockedSlots) .. ":" .. tostring(totalChars) .. ":" .. tostring(math.floor(maxCandPower))
+        if hasScaledPlaced and not hasOpenSlot then
+            -- Match MineTutorialClient safety: if any placed miner is Scaled, avoid misleading numeric comparisons unless an open slot exists.
+            hasUpgrade = false
+        end
+        local sig = string.format("%d/%d:%d:%.4e:%.4e", placedCount, regularSlots, totalChars, maxCandPower, weakestPower or -1)
         return hasUpgrade, sig
     end
 
@@ -3400,10 +3531,16 @@ function M.init(ctx)
                         local now = os.clock()
                         if hasBetter and (invSig ~= lastBlockedSig or now >= blockedUntil) then
                             runEquipBestMiners()
-                            task.wait(0.45)
+                            task.wait(0.6)
                             local d2After = getFullPlayerData(true)
                             local mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
                             local stillBetter = mgAfter and select(1, hasBetterMinerAvailable(mgAfter))
+                            if stillBetter then
+                                task.wait(0.45)
+                                d2After = getFullPlayerData(true)
+                                mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
+                                stillBetter = mgAfter and select(1, hasBetterMinerAvailable(mgAfter))
+                            end
                             if stillBetter then
                                 lastBlockedSig = invSig
                                 blockedUntil = os.clock() + 45
@@ -3422,6 +3559,7 @@ function M.init(ctx)
 
     local function runPreviewBetterMiner()
         local mg = getMineData()
+        local cfg = getModule("MineConfig")
         local inv = getModule("MineInventory")
         if not mg or not inv or type(inv.Collect) ~= "function" then
             queueNotify("Preview Better Miner", "Mine data is still loading.", 3)
@@ -3434,28 +3572,29 @@ function M.init(ctx)
             for _, hv in pairs(mg.Holders) do
                 if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
                     placedCount = placedCount + 1
-                    local pw = getUnitPowerScore(hv.CharName)
-                    if weakestPower == nil or pw < weakestPower then
-                        weakestPower = pw
-                        weakestName = hv.CharName
+                    local info = getItemInfoSafe(hv.CharName)
+                    if not isAceCharacterInfo(info) and not isHaulerCharacterInfo(info) then
+                        local pw = getHolderUnitPowerScore(cfg, mg, hv)
+                        if weakestPower == nil or pw < weakestPower then
+                            weakestPower = pw
+                            weakestName = hv.CharName
+                        end
                     end
                 end
             end
         end
 
-        local lockedSet = getLockedEquippedKeySet(mg)
         local okC, entries = pcall(inv.Collect, mg, "All")
         local bestBagName, bestBagPower = nil, -1
         if okC and type(entries) == "table" then
             for _, e in ipairs(entries) do
-                if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and not lockedSet[e.Key] then
+                if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" then
                     local cnt = tonumber(e.Count) or 0
                     if cnt > 0 then
                         local cname = tostring(e.Name or e.Display or e.Key)
                         local info = getItemInfoSafe(cname)
-                        local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
-                        if not isAce then
-                            local pw = getUnitPowerScore(cname)
+                        if not isAceCharacterInfo(info) and not isHaulerCharacterInfo(info) then
+                            local pw = getUnitPowerScore(cname, e.Level, e.Variant, e.MineSpeedLevel, mg)
                             if pw > bestBagPower then
                                 bestBagPower = pw
                                 bestBagName = cname
@@ -3498,13 +3637,14 @@ function M.init(ctx)
                 return false, "free"
             end
         end
+        if pickDef.RobuxOnly == true or type(pickDef.Stock) ~= "table" then
+            return false, "not_for_sale"
+        end
         if type(cfg.PickaxeObtainable) == "function" then
             local okO, obtainable = pcall(cfg.PickaxeObtainable, pickDef)
             if not okO or obtainable ~= true then
                 return false, "not_obtainable"
             end
-        elseif type(pickDef.Stock) ~= "table" then
-            return false, "not_for_sale"
         end
         local unlockedZones = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
         if type(pickDef.ZoneReq) == "string" and pickDef.ZoneReq ~= "" and unlockedZones[pickDef.ZoneReq] ~= true then
@@ -3525,53 +3665,111 @@ function M.init(ctx)
         local token = buyPickaxeRunToken
         STATE.spawn(function()
             local pickCooldownUntil = {}
+            local lastStockWindow = nil
             while STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token do
                 local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
-                local d2 = (not busyTrading) and getFullPlayerData() or nil
+                local d2 = (not busyTrading) and getFullPlayerData(true) or nil
                 local mg = d2 and type(d2.MineGame) == "table" and d2.MineGame or nil
                 local cfg = getModule("MineConfig")
                 local stockMod = getModule("MineStock")
 
                 if mg and mg.TutorialDone == true and cfg and stockMod and type(cfg.Pickaxes) == "table" and type(mam.pickaxesToBuy) == "table" and next(mam.pickaxesToBuy) ~= nil then
+                    if type(stockMod.WindowStart) == "function" then
+                        local okW, curWin = pcall(stockMod.WindowStart)
+                        if okW and curWin ~= nil and curWin ~= lastStockWindow then
+                            lastStockWindow = curWin
+                            pickCooldownUntil = {}
+                        end
+                    end
+
                     local maxOwned = math.max(1, math.min(50, math.floor(tonumber(mam.maxOwnedPerPickaxe) or 8)))
                     local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
                     local money = tonumber(d2.Money) or getPlayerMoney()
                     local spendable = computeSpendableMoney(money)
                     local boughtAny = false
                     local now = os.clock()
+                    local secLeft = 8
+                    if type(stockMod.SecondsLeft) == "function" then
+                        local okSec, s = pcall(stockMod.SecondsLeft)
+                        if okSec and type(s) == "number" and s >= 0 then
+                            secLeft = s
+                        end
+                    end
 
+                    -- Prioritize highest-multiplier unlocked pickaxes first so spendable budget goes to best tools first.
+                    local candidates = {}
                     for idx, p in ipairs(cfg.Pickaxes) do
+                        if type(p) == "table" and type(p.Name) == "string" then
+                            local low = string.lower(p.Name)
+                            if mam.pickaxesToBuy[low] == true then
+                                table.insert(candidates, {
+                                    idx = idx,
+                                    p = p,
+                                    mult = tonumber(p.Multiplier) or 1,
+                                    cost = tonumber(p.Cost) or 0,
+                                })
+                            end
+                        end
+                    end
+                    table.sort(candidates, function(a, b)
+                        if a.mult ~= b.mult then return a.mult > b.mult end
+                        if a.cost ~= b.cost then return a.cost > b.cost end
+                        return a.idx > b.idx
+                    end)
+
+                    for _, item in ipairs(candidates) do
                         if not (STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token) then
                             break
                         end
-                        if type(p) == "table" and type(p.Name) == "string" then
-                            local low = string.lower(p.Name)
-                            if mam.pickaxesToBuy[low] == true and (pickCooldownUntil[p.Name] or 0) <= now then
-                                local owned = tonumber(ownedMap[p.Name]) or 0
-                                local cost = tonumber(p.Cost) or 0
-                                if owned < maxOwned and cost > 0 and spendable >= cost then
-                                    -- Check availability FIRST: obtainable, zone unlocked, and live shop stock > 0
-                                    local buyable, remOrReason = isPickaxeBuyableInShop(d2, mg, cfg, stockMod, p)
-                                    if buyable then
-                                        sendGameEvent("MineBuyPickaxe", idx)
-                                        spendable = math.max(0, spendable - cost)
+                        local p = item.p
+                        local cost = item.cost
+                        now = os.clock()
+                        if (pickCooldownUntil[p.Name] or 0) <= now and cost > 0 then
+                            local owned = tonumber(ownedMap[p.Name]) or 0
+                            if owned < maxOwned and spendable >= cost then
+                                local buyable, remOrReason = isPickaxeBuyableInShop(d2, mg, cfg, stockMod, p)
+                                if buyable then
+                                    local maxCopies = math.min(maxOwned - owned, math.floor(tonumber(remOrReason) or 1), 8)
+                                    for _ = 1, math.max(1, maxCopies) do
+                                        if not (STATE.alive() and mam.autoBuyPickaxes and buyPickaxeRunToken == token) then
+                                            break
+                                        end
+                                        local curOwned = tonumber(ownedMap[p.Name]) or 0
+                                        local curMoney = tonumber(d2 and d2.Money) or getPlayerMoney()
+                                        local curSpendable = computeSpendableMoney(curMoney)
+                                        if curOwned >= maxOwned or curSpendable < cost then
+                                            break
+                                        end
+                                        local okNow = select(1, isPickaxeBuyableInShop(d2, mg, cfg, stockMod, p))
+                                        if not okNow then
+                                            break
+                                        end
+                                        sendGameEvent("MineBuyPickaxe", item.idx)
                                         boughtAny = true
                                         task.wait(0.45)
-                                        -- Verify ownership/stock actually updated; if rejected, back off 15s (zero spam)
-                                        local d2After = getFullPlayerData()
+                                        local d2After = getFullPlayerData(true)
                                         local mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
-                                        local ownedAfter = (mgAfter and type(mgAfter.Pickaxes) == "table" and tonumber(mgAfter.Pickaxes[p.Name])) or owned
-                                        if ownedAfter <= owned then
+                                        local ownedAfter = (mgAfter and type(mgAfter.Pickaxes) == "table" and tonumber(mgAfter.Pickaxes[p.Name])) or curOwned
+                                        if ownedAfter <= curOwned then
+                                            task.wait(0.4)
+                                            d2After = getFullPlayerData(true)
+                                            mgAfter = d2After and type(d2After.MineGame) == "table" and d2After.MineGame or nil
+                                            ownedAfter = (mgAfter and type(mgAfter.Pickaxes) == "table" and tonumber(mgAfter.Pickaxes[p.Name])) or curOwned
+                                        end
+                                        if ownedAfter <= curOwned then
                                             pickCooldownUntil[p.Name] = os.clock() + 15
+                                            break
                                         else
                                             d2 = d2After
                                             mg = mgAfter
                                             ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or ownedMap
+                                            spendable = computeSpendableMoney(tonumber(d2.Money) or curMoney)
                                         end
-                                    elseif remOrReason == "sold_out" or remOrReason == "zone_locked" or remOrReason == "not_obtainable" or remOrReason == "not_for_sale" then
-                                        -- Skip silently with cooldown so we never spam unavailable/sold-out items
-                                        pickCooldownUntil[p.Name] = now + 8
                                     end
+                                elseif remOrReason == "sold_out" then
+                                    pickCooldownUntil[p.Name] = now + math.min(8, math.max(1.5, secLeft + 0.5))
+                                elseif remOrReason == "zone_locked" or remOrReason == "not_obtainable" or remOrReason == "not_for_sale" then
+                                    pickCooldownUntil[p.Name] = now + 8
                                 end
                             end
                         end
@@ -3580,8 +3778,8 @@ function M.init(ctx)
                     -- Adaptive restock-aware sleep: poll faster right at restock boundary, relax otherwise
                     local sleepSec = boughtAny and 1.2 or 5.0
                     if not boughtAny and type(stockMod.SecondsLeft) == "function" then
-                        local okSec, secLeft = pcall(stockMod.SecondsLeft)
-                        if okSec and type(secLeft) == "number" and secLeft >= 0 and secLeft <= 4 then
+                        local okSec, sLeft = pcall(stockMod.SecondsLeft)
+                        if okSec and type(sLeft) == "number" and sLeft >= 0 and sLeft <= 4 then
                             sleepSec = 1.5
                         end
                     end
@@ -3655,7 +3853,7 @@ function M.init(ctx)
                             local curPick = resolveHolderPickaxeName(cfg, hv)
                             table.insert(holders, {
                                 key = hk,
-                                power = getUnitPowerScore(hv.CharName, hv.Level),
+                                power = getHolderUnitPowerScore(cfg, mg, hv),
                                 curPick = curPick,
                                 curMult = multByName[curPick] or 1,
                             })
@@ -3758,12 +3956,11 @@ function M.init(ctx)
                                 if type(e) == "table" and e.Kind == "Character" and type(e.Key) == "string" and (tonumber(e.Count) or 0) > 0 then
                                     local cname = tostring(e.Name or e.Display or e.Key)
                                     local info = getItemInfoSafe(cname)
-                                    local isAce = type(info) == "table" and (info.Role == "Ace" or info.IsAce == true or info.Ace == true)
-                                    if isAce and not equippedAceKeys[e.Key] then
+                                    if isAceCharacterInfo(info) and not equippedAceKeys[e.Key] then
                                         table.insert(candidates, {
                                             key = e.Key,
                                             name = cname,
-                                            power = getUnitPowerScore(cname),
+                                            power = getUnitPowerScore(cname, e.Level, e.Variant, e.MineSpeedLevel, mg),
                                         })
                                     end
                                 end
@@ -3782,7 +3979,17 @@ function M.init(ctx)
                             local curKey = acesArr[slotIdx]
                             local cand = candidates[candIdx]
                             if cand then
-                                local curPower = (type(curKey) == "string" and curKey ~= "") and getUnitPowerScore(curKey) or -1
+                                local curPower = -1
+                                if type(curKey) == "string" and curKey ~= "" then
+                                    local aName, aLv, aVar, _, aMspd = curKey, 1, nil, 1, 1
+                                    if type(cfg.ParseCharStack) == "function" then
+                                        local okP, n, lv, vr, _, ms = pcall(cfg.ParseCharStack, curKey)
+                                        if okP and type(n) == "string" and n ~= "" then
+                                            aName, aLv, aVar, aMspd = n, lv or 1, vr, ms or 1
+                                        end
+                                    end
+                                    curPower = getUnitPowerScore(aName, aLv, aVar, aMspd, mg)
+                                end
                                 if curPower < 0 or cand.power > curPower then
                                     sendGameEvent("MineAceSet", slotIdx, cand.key, "bag")
                                     candIdx = candIdx + 1
@@ -3835,7 +4042,7 @@ function M.init(ctx)
                                     key = hk,
                                     hv = hv,
                                     item = item,
-                                    power = getUnitPowerScore(hv.CharName),
+                                    power = getHolderUnitPowerScore(cfg, mg, hv),
                                 })
                             end
                         end
@@ -4312,7 +4519,7 @@ function M.init(ctx)
                                 local curEnch = type(wornMap[hk]) == "string" and wornMap[hk] or ""
                                 table.insert(holders, {
                                     key = hk,
-                                    power = getUnitPowerScore(hv.CharName),
+                                    power = getHolderUnitPowerScore(cfg, mg, hv),
                                     curEnch = curEnch,
                                     curTier = getEnchantTier(cat, curEnch),
                                     curRank = getEnchantRank(cat, curEnch),
