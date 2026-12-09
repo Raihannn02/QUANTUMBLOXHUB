@@ -17,10 +17,14 @@
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-local Stats = game:GetService("Stats")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local CoreGui = game:GetService("CoreGui")
+local Stats = nil
+local TweenService = nil
+local UserInputService = nil
+local CoreGui = nil
+pcall(function() Stats = game:GetService("Stats") end)
+pcall(function() TweenService = game:GetService("TweenService") end)
+pcall(function() UserInputService = game:GetService("UserInputService") end)
+pcall(function() CoreGui = game:GetService("CoreGui") end)
 
 local LOGO_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main/assets/logo.png"
 
@@ -284,10 +288,54 @@ local function readPingMs(lp)
     return 0
 end
 
+local function createHeadlessHudStub()
+    local noop = function() end
+    return {
+        setStatTiles = noop,
+        setStats = noop,
+        setWebStatus = noop,
+        setVersion = noop,
+        setMinimized = noop,
+        isMinimized = function() return true end,
+        isExpanded = function() return false end,
+        onExpand = noop,
+    }
+end
+
+local function isHeadlessEnvironment(opts)
+    if opts and opts.headless == true then
+        return true
+    end
+    local g = type(getgenv) == "function" and getgenv() or _G
+    if g.QBH_HEADLESS == true or _G.QBH_HEADLESS == true then
+        return true
+    end
+    if type(g.QBH_CONFIG) == "table" and g.QBH_CONFIG.Headless == true then
+        return true
+    end
+    local hasGui = (type(gethui) == "function" and pcall(gethui))
+        or pcall(function() return CoreGui and CoreGui.Name end)
+    if not hasGui or not TweenService then
+        return true
+    end
+    local cam = workspace.CurrentCamera
+    local smallVp = (not cam) or (cam.ViewportSize.X <= 1 and cam.ViewportSize.Y <= 1)
+    if smallVp and (not UserInputService or (not UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.MouseEnabled)) then
+        return true
+    end
+    return false
+end
+
 function HUD.create(STATE, UI, opts)
     opts = opts or {}
+    if isHeadlessEnvironment(opts) then
+        return createHeadlessHudStub()
+    end
     local LocalPlayer = Players.LocalPlayer
     local parent = getGuiParent()
+    if not parent then
+        return createHeadlessHudStub()
+    end
     local startClock = os.clock()
     local logoAsset = resolveLogoAsset(UI)
     local gameName = tostring(opts.gameName or "Roblox")
@@ -304,7 +352,13 @@ function HUD.create(STATE, UI, opts)
     screenGui.IgnoreGuiInset = true
     screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     screenGui.DisplayOrder = 950
-    screenGui.Parent = parent
+    local okAttach = pcall(function()
+        screenGui.Parent = parent
+    end)
+    if not okAttach or not screenGui.Parent then
+        pcall(function() screenGui:Destroy() end)
+        return createHeadlessHudStub()
+    end
 
     -- =========================================================================
     -- 1. RESPONSIVE WORKSPACE WINDOW (Wide 860x476 Desktop / Compact 540x404 Split)

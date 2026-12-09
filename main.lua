@@ -61,21 +61,69 @@ local function isTransientHttpError(errStr)
         or low:find("html", 1, true) ~= nil
 end
 
+local function isHeadlessEnvironment()
+    local g = type(getgenv) == "function" and getgenv() or _G
+    if g.QBH_HEADLESS == true or _G.QBH_HEADLESS == true then
+        return true
+    end
+    if type(g.QBH_CONFIG) == "table" and g.QBH_CONFIG.Headless == true then
+        return true
+    end
+    local hasGuiParent = (type(gethui) == "function" and pcall(gethui))
+        or pcall(function() return game:GetService("CoreGui").Name end)
+    if not hasGuiParent then
+        return true
+    end
+    local okUis, uis = pcall(game.GetService, game, "UserInputService")
+    local cam = workspace.CurrentCamera
+    local smallVp = (not cam) or (cam.ViewportSize.X <= 1 and cam.ViewportSize.Y <= 1)
+    if smallVp and (not okUis or (not uis.TouchEnabled and not uis.KeyboardEnabled and not uis.MouseEnabled)) then
+        return true
+    end
+    return false
+end
+
 local function httpGetWithRetry(url, maxAttempts, baseDelay)
     maxAttempts = tonumber(maxAttempts) or 5
     baseDelay = tonumber(baseDelay) or 0.8
+    local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
     local lastErr = "Unknown HTTP error"
     for attempt = 1, maxAttempts do
         local sep = url:find("?", 1, true) and "&" or "?"
         local reqUrl = url .. sep .. "t=" .. tostring(os.time())
+        local useReq = (attempt % 2 == 0) and type(reqFn) == "function"
         local ok, body = pcall(function()
+            if useReq then
+                local r = reqFn({
+                    Url = reqUrl,
+                    Method = "GET",
+                    Headers = { ["Connection"] = "close", ["Accept"] = "text/plain, application/json, */*" },
+                })
+                local sc = type(r) == "table" and (tonumber(r.StatusCode) or tonumber(r.status_code) or 200) or 0
+                if sc >= 200 and sc < 300 then
+                    return r.Body or r.body or ""
+                end
+                error("HTTP " .. tostring(sc))
+            end
             return game:HttpGet(reqUrl)
         end)
         if ok and type(body) == "string" and not isHtmlErrorBody(body) then
             return body
         end
+        if (not ok or isHtmlErrorBody(body)) and not useReq and type(reqFn) == "function" then
+            local ok2, r2 = pcall(reqFn, {
+                Url = reqUrl,
+                Method = "GET",
+                Headers = { ["Connection"] = "close", ["Accept"] = "text/plain, application/json, */*" },
+            })
+            local sc2 = (ok2 and type(r2) == "table") and (tonumber(r2.StatusCode) or tonumber(r2.status_code) or 200) or 0
+            local b2 = (ok2 and type(r2) == "table") and (r2.Body or r2.body or "") or ""
+            if sc2 >= 200 and sc2 < 300 and not isHtmlErrorBody(b2) then
+                return b2
+            end
+        end
         lastErr = ok and "Received empty or HTML gateway error response" or tostring(body)
-        if attempt < maxAttempts and isTransientHttpError(lastErr) then
+        if attempt < maxAttempts and (isTransientHttpError(lastErr) or lastErr:find("unreachable", 1, true) ~= nil) then
             local backoff = math.min(6, baseDelay * (2 ^ (attempt - 1)))
             local jitter = (math.random(5, 45) / 100)
             task.wait(backoff + jitter)
@@ -116,7 +164,7 @@ local function waitForGameReadiness()
     while os.clock() < deadline do
         local lp = Players.LocalPlayer
         local pg = lp and lp:FindFirstChild("PlayerGui")
-        if lp and pg and ReplicatedStorage then
+        if lp and (pg or (os.clock() + 10 >= deadline)) and ReplicatedStorage then
             break
         end
         task.wait(0.25)
@@ -174,6 +222,10 @@ if type(expectedGameId) == "string" and expectedGameId ~= "" then
 end
 
 if not entry then
+    if isHeadlessEnvironment() then
+        warn(string.format("[QBX] Unsupported game in headless mode PlaceId=%s GameId=%s", tostring(placeId), tostring(gameId)))
+        return
+    end
     -- Fallback aman untuk map yang belum didukung (lazy-load WindUI hanya saat dibutuhkan)
     WindUI = WindUI or UI.loadWindUI()
     UI.attachNotify(STATE, WindUI)

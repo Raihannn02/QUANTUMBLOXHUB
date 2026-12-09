@@ -32,7 +32,7 @@ Registry.GAMES = {
     {
         id = "my-anime-mine",
         name = "My Anime Mine",
-        version = "v2.8.5",
+        version = "v2.8.6",
         minimalistHud = true,
         placeIds = { 79389059854988 },
         gameIds = { 10740316645 },
@@ -41,7 +41,7 @@ Registry.GAMES = {
     {
         id = "anime-pixel-legends",
         name = "Anime Pixel Legends",
-        version = "v1.3.9",
+        version = "v1.3.10",
         minimalistHud = true,
         placeIds = { 127888232241302 },
         gameIds = { 10774764208 },

@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.9 — Web-Controlled + Minimalist HUD)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.10 — Web-Controlled + Minimalist HUD)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -29,29 +29,49 @@ function M.init(ctx)
     local function httpGetWithRetry(url, maxAttempts, baseDelay)
         maxAttempts = tonumber(maxAttempts) or 5
         baseDelay = tonumber(baseDelay) or 0.8
+        local reqFn = request or http_request or (syn and syn.request) or (fluxus and fluxus.request)
         local lastErr = "HTTP error"
-        for attempt = 1, maxAttempts do
-            local sep = url:find("?", 1, true) and "&" or "?"
-            local ok, body = pcall(function()
-                return game:HttpGet(url .. sep .. "t=" .. tostring(os.time()))
-            end)
-            local trimmed = (ok and type(body) == "string") and (body:match("^%s*(.-)%s*$") or "") or ""
+        local function isBad(body)
+            if type(body) ~= "string" then return true end
+            local trimmed = body:match("^%s*(.-)%s*$") or ""
             local head = trimmed:sub(1, 256):lower()
-            local isHtml = (#trimmed == 0)
+            return (#trimmed == 0)
                 or head:find("^<!doctype") ~= nil
                 or head:find("^<html") ~= nil
                 or head:find("502 bad gateway", 1, true) ~= nil
                 or head:find("503 service", 1, true) ~= nil
                 or head:find("504 gateway", 1, true) ~= nil
-            if ok and not isHtml then
-                return trimmed
+        end
+        for attempt = 1, maxAttempts do
+            local sep = url:find("?", 1, true) and "&" or "?"
+            local reqUrl = url .. sep .. "t=" .. tostring(os.time())
+            local useReq = (attempt % 2 == 0) and type(reqFn) == "function"
+            local ok, body = pcall(function()
+                if useReq then
+                    local r = reqFn({ Url = reqUrl, Method = "GET", Headers = { ["Connection"] = "close", ["Accept"] = "text/plain, */*" } })
+                    local sc = type(r) == "table" and (tonumber(r.StatusCode) or tonumber(r.status_code) or 200) or 0
+                    if sc >= 200 and sc < 300 then return r.Body or r.body or "" end
+                    error("HTTP " .. tostring(sc))
+                end
+                return game:HttpGet(reqUrl)
+            end)
+            if ok and not isBad(body) then
+                return body:match("^%s*(.-)%s*$")
+            end
+            if (not ok or isBad(body)) and not useReq and type(reqFn) == "function" then
+                local ok2, r2 = pcall(reqFn, { Url = reqUrl, Method = "GET", Headers = { ["Connection"] = "close", ["Accept"] = "text/plain, */*" } })
+                local sc2 = (ok2 and type(r2) == "table") and (tonumber(r2.StatusCode) or tonumber(r2.status_code) or 200) or 0
+                local b2 = (ok2 and type(r2) == "table") and (r2.Body or r2.body or "") or ""
+                if sc2 >= 200 and sc2 < 300 and not isBad(b2) then
+                    return b2:match("^%s*(.-)%s*$")
+                end
             end
             lastErr = ok and "Received empty or HTML gateway error response" or tostring(body)
             if attempt < maxAttempts then
                 local low = lastErr:lower()
                 if low:find("502", 1, true) or low:find("503", 1, true) or low:find("504", 1, true)
-                    or low:find("429", 1, true) or low:find("gateway", 1, true)
-                    or low:find("timeout", 1, true) or low:find("connection", 1, true) or isHtml then
+                    or low:find("429", 1, true) or low:find("gateway", 1, true) or low:find("unreachable", 1, true)
+                    or low:find("timeout", 1, true) or low:find("connection", 1, true) or isBad(body) then
                     task.wait(math.min(6, baseDelay * (2 ^ (attempt - 1))) + (math.random(5, 40) / 100))
                 else
                     break
@@ -92,20 +112,22 @@ function M.init(ctx)
         end)
     end
     do
-        local deadline = os.clock() + 45
+        local startClk = os.clock()
+        local deadline = startClk + 60
         while STATE.alive() and os.clock() < deadline do
             local lp = Players.LocalPlayer
             local pg = lp and lp:FindFirstChild("PlayerGui")
             local shared = ReplicatedStorage:FindFirstChild("Shared")
             local client = ReplicatedStorage:FindFirstChild("Client")
-            if lp and pg and shared and client then
+            local guiReadyOrTimedOut = (pg ~= nil) or ((os.clock() - startClk) >= 15)
+            if lp and guiReadyOrTimedOut and shared and client then
                 break
             end
             task.wait(0.25)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.9"
+    local HUB_VERSION = ctx.version or "v1.3.10"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}

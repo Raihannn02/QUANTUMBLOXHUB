@@ -12,9 +12,12 @@
 
 local HttpService = game:GetService("HttpService")
 local Players = game:GetService("Players")
-local TweenService = game:GetService("TweenService")
-local UserInputService = game:GetService("UserInputService")
-local CoreGui = game:GetService("CoreGui")
+local TweenService = nil
+local UserInputService = nil
+local CoreGui = nil
+pcall(function() TweenService = game:GetService("TweenService") end)
+pcall(function() UserInputService = game:GetService("UserInputService") end)
+pcall(function() CoreGui = game:GetService("CoreGui") end)
 
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_ENDPOINT = DASHBOARD_URL .. "/api/licenses/verify"
@@ -60,6 +63,27 @@ end
 
 local function isPlaceholderKey(k)
     return k == "" or k == "QBH-YOUR-LICENSE-KEY" or k == "YOUR-LICENSE-KEY"
+end
+
+local function isHeadlessEnv()
+    local g = type(getgenv) == "function" and getgenv() or _G
+    if g.QBH_HEADLESS == true or _G.QBH_HEADLESS == true then
+        return true
+    end
+    if type(g.QBH_CONFIG) == "table" and g.QBH_CONFIG.Headless == true then
+        return true
+    end
+    local hasGui = (type(gethui) == "function" and pcall(gethui))
+        or pcall(function() return CoreGui and CoreGui.Name end)
+    if not hasGui then
+        return true
+    end
+    local cam = workspace.CurrentCamera
+    local smallVp = (not cam) or (cam.ViewportSize.X <= 1 and cam.ViewportSize.Y <= 1)
+    if smallVp and (not UserInputService or (not UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled and not UserInputService.MouseEnabled)) then
+        return true
+    end
+    return false
 end
 
 local function getGuiParent()
@@ -175,7 +199,7 @@ function License.verify(rawKey)
     local rawBody = ""
     local parsed = nil
     local okDec = false
-    local maxAttempts = 3
+    local maxAttempts = 4
 
     for attempt = 1, maxAttempts do
         okReq, res = pcall(requestFn, {
@@ -183,6 +207,7 @@ function License.verify(rawKey)
             Method = "POST",
             Headers = {
                 ["Content-Type"] = "application/json",
+                ["Accept"] = "application/json",
                 ["Connection"] = "close",
                 ["x-license-key"] = key,
             },
@@ -805,8 +830,14 @@ end
 -- ============================================================================
 function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
     local initialKey, keySource = License.readProvidedKey()
+    local headless = isHeadlessEnv()
+
     if initialKey ~= "" then
         local ok, reason, metaOrMsg = License.verify(initialKey)
+        if not ok and headless and (reason == "SERVER_ERROR" or reason == "NETWORK_ERROR") then
+            task.wait(2.5)
+            ok, reason, metaOrMsg = License.verify(initialKey)
+        end
         if ok then
             License.applyVerifiedKey(initialKey, gameEntry and gameEntry.id or nil)
             onSuccess(initialKey, metaOrMsg)
@@ -815,8 +846,17 @@ function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
         if keySource == "saved" and (reason == "REVOKED" or reason == "INVALID_KEY") then
             clearSavedKey()
         end
+        if headless then
+            warn("[QBX] Headless license verification failed (" .. tostring(reason) .. "): " .. tostring(metaOrMsg))
+            return
+        end
         local prefill = (keySource == "global") and initialKey or ""
         License.showGateUI(STATE, UI, WindUI, gameEntry, tostring(metaOrMsg), prefill, onSuccess)
+        return
+    end
+
+    if headless then
+        warn('[QBX] Headless mode: no active license key detected. Set _G.qbh_key = "QBH-XXXX-XXXX-XXXX" (redeemed at https://quantumbloxhub-dashboard.vercel.app) before running the loader.')
         return
     end
 
