@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.6.0"
+    local HUB_VERSION = ctx.version or "v2.6.1"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -4332,10 +4332,11 @@ function M.init(ctx)
                     local reservePct = math.clamp(tonumber(mam.keepMoneyReservePct) or 0, 0, 95)
                     local spendable = math.max(0, money * (1 - reservePct / 100))
 
-                    -- 1. Auto Research (Cheapest Node First across unlocked zones via MineBuySkill)
+                    -- 1. Auto Research (Cheapest Node First across unlocked zones via MineBuySkill + Team Power gate)
                     if mam.autoResearch and (cooldownUntil.research or 0) <= now then
                         local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
                         local allSkills = type(mg.Skills) == "table" and mg.Skills or {}
+                        local myPower = tonumber(LocalPlayer:GetAttribute("MinePower")) or 0
                         local bestNode, bestCost = nil, nil
                         if type(cfg.GetSkillNodes) == "function" and type(cfg.IsSkillNodeOpen) == "function" and type(cfg.IsSkillNodeMaxed) == "function" then
                             for zIdx = 1, 16 do
@@ -4351,14 +4352,24 @@ function M.init(ctx)
                                                 local cdKey = "res:" .. zKey .. ":" .. tostring(node.Id)
                                                 if okMax and not isMax and okOpen and isOpen and (cooldownUntil[cdKey] or 0) <= now then
                                                     local curLv = tonumber(zSkills[node.Family]) or 0
-                                                    local cost = nil
-                                                    if type(cfg.GetSkillCost) == "function" then
-                                                        local okC, cVal = pcall(cfg.GetSkillCost, zKey, node.Family, curLv)
-                                                        if okC and type(cVal) == "number" then cost = cVal end
+                                                    -- Verify Team Power requirement (MineConfig.GetSkillPowerReq) before buying (zero toast spam)
+                                                    local powerOk = true
+                                                    if type(cfg.GetSkillPowerReq) == "function" then
+                                                        local okP, reqPower = pcall(cfg.GetSkillPowerReq, zKey, node.Family, curLv + 1)
+                                                        if okP and type(reqPower) == "number" and reqPower > 0 and myPower < reqPower then
+                                                            powerOk = false
+                                                        end
                                                     end
-                                                    if cost and cost > 0 and spendable >= cost and (bestCost == nil or cost < bestCost) then
-                                                        bestCost = cost
-                                                        bestNode = { zKey = zKey, family = node.Family, id = node.Id, prevLv = curLv, cdKey = cdKey }
+                                                    if powerOk then
+                                                        local cost = nil
+                                                        if type(cfg.GetSkillCost) == "function" then
+                                                            local okC, cVal = pcall(cfg.GetSkillCost, zKey, node.Family, curLv)
+                                                            if okC and type(cVal) == "number" then cost = cVal end
+                                                        end
+                                                        if cost and cost > 0 and spendable >= cost and (bestCost == nil or cost < bestCost) then
+                                                            bestCost = cost
+                                                            bestNode = { zKey = zKey, family = node.Family, id = node.Id, prevLv = curLv, cdKey = cdKey }
+                                                        end
                                                     end
                                                 end
                                             end
@@ -4445,15 +4456,28 @@ function M.init(ctx)
                                 end
                             end
                             if nextLockedKey and nextLockedCost and nextLockedCost > 0 and spendable >= nextLockedCost then
-                                sendGameEvent("MineSelectZone", nextLockedKey)
-                                spendable = spendable - nextLockedCost
-                                task.wait(0.5)
-                                local mgAfter = getMineData()
-                                local unlAfter = mgAfter and type(mgAfter.UnlockedZones) == "table" and mgAfter.UnlockedZones or {}
-                                if unlAfter[nextLockedKey] == true then
-                                    highestIdx = nextLockedIdx
-                                else
-                                    cooldownUntil.zones = os.clock() + 15
+                                -- Verify previous zone's research completion gate (MineConfig.ZoneResearchGateFor / IsZoneResearchComplete)
+                                local gateReady = true
+                                if type(cfg.ZoneResearchGateFor) == "function" and type(cfg.IsZoneResearchComplete) == "function" then
+                                    local okG, prevZoneKey = pcall(cfg.ZoneResearchGateFor, nextLockedKey)
+                                    if okG and type(prevZoneKey) == "string" and prevZoneKey ~= "" then
+                                        local okC, isDone = pcall(cfg.IsZoneResearchComplete, mg, prevZoneKey)
+                                        if okC and isDone ~= true then
+                                            gateReady = false
+                                        end
+                                    end
+                                end
+                                if gateReady then
+                                    sendGameEvent("MineSelectZone", nextLockedKey)
+                                    spendable = spendable - nextLockedCost
+                                    task.wait(0.5)
+                                    local mgAfter = getMineData()
+                                    local unlAfter = mgAfter and type(mgAfter.UnlockedZones) == "table" and mgAfter.UnlockedZones or {}
+                                    if unlAfter[nextLockedKey] == true then
+                                        highestIdx = nextLockedIdx
+                                    else
+                                        cooldownUntil.zones = os.clock() + 15
+                                    end
                                 end
                             end
                             local curZone = tonumber(mg.CurrentZone) or 1
