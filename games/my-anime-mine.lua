@@ -57,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.1"
+    local HUB_VERSION = ctx.version or "v2.8.2"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -3148,13 +3148,20 @@ function M.init(ctx)
     -- =========================================================================
     -- Crew Management & Auto Upgrade (Cheapest First) Engines
     -- =========================================================================
-    local function getFullPlayerData()
+    local function getFullPlayerData(forceFresh)
         local gs = getModule("GameState")
-        if gs and type(gs.GetData2) == "function" then
-            local ok, d2 = pcall(gs.GetData2)
-            if ok and type(d2) == "table" then
-                return d2
-            end
+        if not gs or type(gs.GetData2) ~= "function" then
+            return nil
+        end
+        local now = os.clock()
+        if not forceFresh and mam._d2Snap and (now - (mam._d2SnapAt or 0)) < 0.2 then
+            return mam._d2Snap
+        end
+        local ok, d2 = pcall(gs.GetData2)
+        if ok and type(d2) == "table" then
+            mam._d2Snap = d2
+            mam._d2SnapAt = now
+            return d2
         end
         return nil
     end
@@ -5050,22 +5057,83 @@ function M.init(ctx)
     -- PERFORMANCE & SETTINGS (Anti AFK, FPS Boost, Low Graphics, Auto Reconnect)
     -- Uses weak-key tables (__mode = "k") so destroyed Instances never leak RAM
     -- =========================================================================
+    -- Neutralizes BOTH Roblox's 20m idle kick AND My Anime Mine's PlayerScripts.Essentials.IdleRejoin
+    -- (IdleRejoin runs a 5s loop calling TeleportService:Teleport after 900s without UIS input,
+    -- which triggers Error Code 256 on Redfinger Android multi-instance executors).
     PR.disabledIdledConns = {}
-    local function syncAntiAfkIdledConnections(enabled)
-        if type(getconnections) ~= "function" then return end
-        if enabled then
-            local ok, conns = pcall(getconnections, LocalPlayer.Idled)
-            if ok and type(conns) == "table" then
+    local antiAfkToken = 0
+
+    local function setGameIdleRejoinEnabled(enabled)
+        pcall(function()
+            local ps = LocalPlayer:FindFirstChild("PlayerScripts")
+            local ess = ps and ps:FindFirstChild("Essentials")
+            local ir = ess and ess:FindFirstChild("IdleRejoin")
+            if ir and ir:IsA("LocalScript") then
+                ir.Enabled = enabled == true
+            end
+        end)
+    end
+
+    local function pulseVirtualInputActivity()
+        local okVim, vim = pcall(game.GetService, game, "VirtualInputManager")
+        if okVim and vim then
+            pcall(function()
+                -- Enum.KeyCode.F15 is unused by any game script (verified across 584 scripts)
+                -- and fires UserInputService.InputBegan/Ended so Roblox + IdleRejoin timers stay reset.
+                vim:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+                task.wait(0.02)
+                vim:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+            end)
+        end
+        if type(getconnections) == "function" and debug and type(debug.getupvalues) == "function" and type(debug.setupvalue) == "function" then
+            local okC, conns = pcall(getconnections, LocalPlayer.Idled)
+            if okC and type(conns) == "table" then
+                local nowClk = os.clock()
                 for _, conn in ipairs(conns) do
-                    if conn and conn ~= PR.ownIdledConn and type(conn.Disable) == "function" then
-                        local okDis = pcall(function() conn:Disable() end)
-                        if okDis then
-                            PR.disabledIdledConns[conn] = true
+                    local fn = conn and conn.Function
+                    local info = fn and debug.getinfo and debug.getinfo(fn)
+                    if info and tostring(info.short_src):find("IdleRejoin", 1, true) then
+                        for k, v in pairs(debug.getupvalues(fn)) do
+                            if type(v) == "number" and v > 100 then
+                                pcall(debug.setupvalue, fn, k, nowClk)
+                            end
                         end
                     end
                 end
             end
+        end
+    end
+
+    local function syncAntiAfkIdledConnections(enabled)
+        setGameIdleRejoinEnabled(not enabled)
+        if enabled then
+            if type(getconnections) == "function" then
+                local ok, conns = pcall(getconnections, LocalPlayer.Idled)
+                if ok and type(conns) == "table" then
+                    for _, conn in ipairs(conns) do
+                        if conn and conn ~= PR.ownIdledConn and type(conn.Disable) == "function" then
+                            local okDis = pcall(function() conn:Disable() end)
+                            if okDis then
+                                PR.disabledIdledConns[conn] = true
+                            end
+                        end
+                    end
+                end
+            end
+            antiAfkToken = antiAfkToken + 1
+            local myTok = antiAfkToken
+            STATE.spawn(function()
+                pulseVirtualInputActivity()
+                while STATE.alive() and mam.antiAfk == true and antiAfkToken == myTok do
+                    task.wait(60)
+                    if STATE.alive() and mam.antiAfk == true and antiAfkToken == myTok then
+                        setGameIdleRejoinEnabled(false)
+                        pulseVirtualInputActivity()
+                    end
+                end
+            end)
         else
+            antiAfkToken = antiAfkToken + 1
             for conn in pairs(PR.disabledIdledConns) do
                 if conn and type(conn.Enable) == "function" then
                     pcall(function() conn:Enable() end)
@@ -5077,6 +5145,7 @@ function M.init(ctx)
 
     PR.ownIdledConn = STATE.connect(LocalPlayer.Idled, function()
         if not STATE.alive() or mam.antiAfk ~= true then return end
+        pulseVirtualInputActivity()
         pcall(function()
             local vu = game:GetService("VirtualUser")
             vu:CaptureController()
@@ -5954,33 +6023,43 @@ function M.init(ctx)
         startAutoReadyLoop()
     end
 
-    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (reduced wakeup frequency for cloud phones)
+    -- Loop 1 (Pure Executor Thread): Lightweight telemetry + UI flush (skips heavy scans when HUD minimized)
     STATE.spawn(function()
         local lastFastAt = 0
         while STATE.alive() do
             local now = os.clock()
-            if now - lastFastAt >= 2.0 then
-                lastFastAt = now
-                updateFastTelemetry()
+            local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
+            local hudExpanded = hudView and type(hudView.isExpanded) == "function" and hudView.isExpanded()
+            if hudExpanded or isTrading then
+                if now - lastFastAt >= 2.5 then
+                    lastFastAt = now
+                    updateFastTelemetry()
+                end
+                flushPendingUI()
+                task.wait(0.75)
+            else
+                flushPendingUI()
+                task.wait(2.5)
             end
-            flushPendingUI()
-            task.wait(0.5)
         end
     end)
 
-    -- Loop 2 (Game Data Thread): Adaptive 3s while trading / 8s while farming or idle (saves CPU & RAM)
+    -- Loop 2 (Game Data Thread): 3s trading / 10s HUD expanded / 25s HUD minimized (saves CPU & RAM on cloud phones)
     STATE.spawn(function()
         syncSentFromRecentTrades()
         pcall(function()
             queueDropdown("itemDropdown", buildItemDropdownValues())
         end)
         while STATE.alive() do
-            updateInventoryAndHistory()
+            local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
+            local hudExpanded = hudView and type(hudView.isExpanded) == "function" and hudView.isExpanded()
+            if hudExpanded or isTrading then
+                updateInventoryAndHistory()
+            end
             if mam.autoAcceptTrade and pendingRequest then
                 pcall(tryAutoAcceptPendingRequest)
             end
-            local isTrading = mam.autoTradeIndex == true or mam.autoTradeItem == true or currentSession ~= nil
-            task.wait(isTrading and 3.0 or 8.0)
+            task.wait(isTrading and 3.0 or (hudExpanded and 10.0 or 25.0))
         end
     end)
 

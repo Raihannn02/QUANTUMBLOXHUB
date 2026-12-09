@@ -1268,6 +1268,14 @@ function HUD.create(STATE, UI, opts)
         setMinimized(flag)
     end
 
+    function api.isMinimized()
+        return minimized
+    end
+
+    function api.isExpanded()
+        return (not minimized) or peekOpen
+    end
+
     return api
 end
 

@@ -17,8 +17,8 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 30
-local DEFAULT_IDLE_INTERVAL = 48
+local DEFAULT_ACTIVE_INTERVAL = 35
+local DEFAULT_IDLE_INTERVAL = 55
 local MIN_INTERVAL = 15
 
 local function createTelemetry(STATE, defaultGameId)
@@ -166,7 +166,7 @@ local function createTelemetry(STATE, defaultGameId)
             end)
             local deadline = os.clock() + 3
             while not done and os.clock() < deadline do
-                task.wait(0.05)
+                task.wait(0.15)
             end
             if okProvider and type(provided) == "table" then
                 for k, v in pairs(provided) do
