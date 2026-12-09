@@ -40,7 +40,7 @@ Registry.GAMES = {
     {
         id = "anime-pixel-legends",
         name = "Anime Pixel Legends",
-        version = "v1.2.6",
+        version = "v1.3.0",
         placeIds = { 127888232241302 },
         gameIds = { 10774764208 },
         path = "games/anime-pixel-legends.lua",

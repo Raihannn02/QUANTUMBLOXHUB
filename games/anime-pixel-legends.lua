@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.2.6 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.0 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -52,7 +52,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.2.6"
+    local HUB_VERSION = ctx.version or "v1.3.0"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -464,6 +464,33 @@ function M.init(ctx)
                         setCooldown("gear_ability", 8)
                         safeFire("GearAbility")
                     end
+                    -- Auto Revive / Retry Defeat (official Revive:InvokeServer("token" | "again"))
+                    if (c.useOwnedReviveTokens or c.retryDefeat) and not isCoolingDown("revive_check") then
+                        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                        local rb = pg and pg:FindFirstChild("RollBrawl")
+                        local revPrompt = rb and (rb:FindFirstChild("Revive", true) or rb:FindFirstChild("Defeat", true))
+                        local revVisible = revPrompt and revPrompt:IsA("GuiObject") and revPrompt.Visible
+                        if revVisible then
+                            local revTokens = tonumber(d.reviveTokens) or 0
+                            local keepRev = math.max(0, math.floor(tonumber(c.keepReviveTokens) or 0))
+                            if c.useOwnedReviveTokens and revTokens > keepRev then
+                                setCooldown("revive_check", 6)
+                                safeInvoke("Revive", "token")
+                            elseif c.retryDefeat then
+                                apl.lossStreak = apl.lossStreak + 1
+                                local maxLosses = math.max(1, math.floor(tonumber(c.lossesBeforeRest) or 3))
+                                if c.restAfterRepeatedLosses and apl.lossStreak >= maxLosses then
+                                    apl.restUntil = os.clock() + math.max(10, tonumber(c.restDurationSec) or 45)
+                                    apl.lossStreak = 0
+                                    setCooldown("revive_check", 10)
+                                    safeInvoke("Revive", "giveup")
+                                else
+                                    setCooldown("revive_check", 6)
+                                    safeInvoke("Revive", "again")
+                                end
+                            end
+                        end
+                    end
                     -- Wave Reset Farm (respect wave threshold)
                     if c.waveResetFarm and tonumber(d.wave) and tonumber(d.wave) >= math.max(10, tonumber(c.resetAfterWave) or 50)
                         and apl.activeBattleOwner ~= "EVENT" and not isCoolingDown("wave_reset")
@@ -699,12 +726,14 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Claim Quests, Achievements, Daily & Offline Rewards (throttled)
+                    -- Auto Claim Quests, Achievements, Daily, Bonus & Offline Rewards (throttled)
                     if c.autoClaimRewards and not isCoolingDown("claim_all") then
-                        setCooldown("claim_all", 20)
+                        setCooldown("claim_all", 30)
                         safeInvoke("Claim", "all")
                         task.wait(0.25)
                         safeInvoke("Claim", "daily")
+                        task.wait(0.25)
+                        safeInvoke("Claim", "bonus")
                         task.wait(0.25)
                         safeInvoke("Claim", "offline")
                     end
@@ -719,14 +748,39 @@ function M.init(ctx)
                             end
                         end
                     end
-                    -- Auto Craft Selected Gear (check map fragments reserve, copy limit & bag capacity first)
+                    -- Auto Craft Selected Gear (check map fragments reserve, owned copies limit & bag capacity first)
                     if c.autoCraftSelectedGear and type(c.gearTypesToCraft) == "table" and #c.gearTypesToCraft > 0 and not isCoolingDown("craft_gear") then
                         local frags = sumTableValues(d.frags)
                         local keepFrags = math.max(0, math.floor(tonumber(c.keepMapFragmentsInReserve) or 0))
                         local bagCount = countTable(d.gear)
+                        local maxCopies = math.max(1, math.floor(tonumber(c.ownedCopiesToKeepPerGearType) or 2))
                         if frags > keepFrags and bagCount < 95 then
-                            setCooldown("craft_gear", 12)
-                            safeInvoke("Gear", "craft", c.gearTypesToCraft[1])
+                            local ownedByType = {}
+                            if type(d.gear) == "table" then
+                                for _, g in pairs(d.gear) do
+                                    if type(g) == "table" and g.t then
+                                        local tk = tostring(g.t)
+                                        ownedByType[tk] = (ownedByType[tk] or 0) + 1
+                                    end
+                                end
+                            end
+                            local craftTarget = nil
+                            for _, gt in ipairs(c.gearTypesToCraft) do
+                                local key = tostring(gt or "")
+                                if key ~= "" and (ownedByType[key] or 0) < maxCopies then
+                                    craftTarget = key
+                                    break
+                                end
+                            end
+                            if craftTarget then
+                                setCooldown("craft_gear", 12)
+                                local okCr, resCr = safeInvoke("Gear", "craft", craftTarget)
+                                if not (okCr and type(resCr) == "table" and resCr.ok) then
+                                    setCooldown("craft_gear", 30)
+                                end
+                            else
+                                setCooldown("craft_gear", 25)
+                            end
                         end
                     end
                 end
@@ -1262,27 +1316,84 @@ function M.init(ctx)
                         end
                     end
 
+                    -- 4J-B. Auto Fuse Low Rarity Pets (official Pet:InvokeServer("fuse", targetPetId, fodderPetId))
+                    if c.autoFuseLowRarityPets and petsMod and type(d.petBag) == "table" and not isCoolingDown("fuse_pets") then
+                        local rMap = { [1] = "Common", [2] = "Rare", [3] = "Epic", [4] = "Legendary", [5] = "Mythic", [6] = "Secret" }
+                        local maxStars = tonumber(petsMod.MaxStars) or 5
+                        local fused = false
+                        local targetIds = {}
+                        if type(d.petId) == "string" and d.petBag[d.petId] then
+                            table.insert(targetIds, d.petId)
+                        end
+                        for pid, p in pairs(d.petBag) do
+                            if pid ~= d.petId and type(p) == "table" and (tonumber(p.st) or 0) < maxStars then
+                                table.insert(targetIds, pid)
+                            end
+                        end
+                        for _, tid in ipairs(targetIds) do
+                            local tp = d.petBag[tid]
+                            if type(tp) == "table" and (tonumber(tp.st) or 0) < maxStars then
+                                local okF, fodder = pcall(petsMod.Fodder, d, tid)
+                                if okF and type(fodder) == "table" then
+                                    for _, fidPet in ipairs(fodder) do
+                                        local fId = type(fidPet) == "table" and fidPet.id or fidPet
+                                        local fp = type(fId) == "string" and d.petBag[fId] or nil
+                                        if fp and fId ~= tid and fId ~= d.petId and not fp.lk and not fp.sh then
+                                            local rName = rMap[tonumber(fp.r) or 1] or "Common"
+                                            local hasFilter = type(c.petFuseFodderRarities) == "table" and #c.petFuseFodderRarities > 0
+                                            if (not hasFilter) or listContainsIgnoreCase(c.petFuseFodderRarities, rName) then
+                                                setCooldown("fuse_pets", 4)
+                                                safeInvoke("Pet", "fuse", tid, fId)
+                                                fused = true
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                            if fused then break end
+                        end
+                        if not fused then
+                            setCooldown("fuse_pets", 20)
+                        end
+                    end
+
                     -- 4K. Auto Roll Crests (official Crest:InvokeServer("roll", fighterId) + "replace" / "keep")
+                    -- Verified via CrestsUI: d.crests[fid] & resRoll.crest are string crest IDs resolved via Crests.Defs[id].r
                     if c.autoRollCrests and not isCoolingDown("roll_crest") then
                         local tokens = tonumber(d.crestTokens) or 0
                         local keep = math.max(0, math.floor(tonumber(c.keepCrestTokensInReserve) or 0))
-                        local targetR = math.max(1, math.min(5, math.floor(tonumber(c.crestKeepRarity) or 4)))
+                        local targetR = math.max(1, math.min(6, math.floor(tonumber(c.crestKeepRarity) or 4)))
                         local crestsMap = type(d.crests) == "table" and d.crests or {}
                         local crestsMod = getShared("Crests")
-                        if tokens > keep and #teamArr > 0 then
-                            local targetFighter = nil
-                            for _, fid in ipairs(teamArr) do
-                                local cur = crestsMap[fid]
-                                local curR = 0
-                                if type(cur) == "table" then
-                                    curR = tonumber(cur.rarity or cur.r) or 0
-                                    if curR == 0 and cur.id and crestsMod and type(crestsMod.Def) == "function" then
-                                        local okD, def = pcall(crestsMod.Def, cur.id)
-                                        if okD and type(def) == "table" then curR = tonumber(def.rarity or def.r) or 0 end
+                        local function resolveCrestRarity(entry)
+                            if type(entry) == "string" and entry ~= "" then
+                                if crestsMod and type(crestsMod.Defs) == "table" and type(crestsMod.Defs[entry]) == "table" then
+                                    return tonumber(crestsMod.Defs[entry].r or crestsMod.Defs[entry].rarity) or 0
+                                end
+                                if crestsMod and type(crestsMod.Def) == "function" then
+                                    local okD, def = pcall(crestsMod.Def, entry)
+                                    if okD and type(def) == "table" then
+                                        return tonumber(def.r or def.rarity) or 0
                                     end
                                 end
+                                return 0
+                            elseif type(entry) == "table" then
+                                local r = tonumber(entry.r or entry.rarity) or 0
+                                if r == 0 and type(entry.id) == "string" then
+                                    return resolveCrestRarity(entry.id)
+                                end
+                                return r
+                            end
+                            return 0
+                        end
+                        if tokens > keep and #teamArr > 0 then
+                            local targetFighter, targetCurR = nil, 0
+                            for _, fid in ipairs(teamArr) do
+                                local curR = resolveCrestRarity(crestsMap[fid])
                                 if curR < targetR then
                                     targetFighter = fid
+                                    targetCurR = curR
                                     break
                                 end
                             end
@@ -1290,28 +1401,32 @@ function M.init(ctx)
                                 setCooldown("roll_crest", 2.5)
                                 local okRoll, resRoll = safeInvoke("Crest", "roll", targetFighter)
                                 if okRoll and type(resRoll) == "table" and resRoll.ok then
-                                    local newR = tonumber(resRoll.rarity or (type(resRoll.crest) == "table" and (resRoll.crest.rarity or resRoll.crest.r))) or 0
-                                    task.wait(0.25)
-                                    if newR >= targetR then
-                                        safeInvoke("Crest", "replace")
-                                    else
-                                        safeInvoke("Crest", "keep")
+                                    if resRoll.pending then
+                                        local newR = tonumber(resRoll.rarity) or resolveCrestRarity(resRoll.crest)
+                                        task.wait(0.25)
+                                        if newR > targetCurR or newR >= targetR then
+                                            safeInvoke("Crest", "replace")
+                                        else
+                                            safeInvoke("Crest", "keep")
+                                        end
                                     end
                                 else
                                     setCooldown("roll_crest", 10)
                                 end
+                            else
+                                setCooldown("roll_crest", 15)
                             end
                         end
                     end
 
-                    -- 4L. Auto Reforge Equipped Gear (official Gear:InvokeServer("reforge", gearId))
+                    -- 4L. Auto Reforge Equipped Gear (official Gear:InvokeServer("reforge", gearId) + compare Quality -> "take" vs "keep")
                     if c.autoReforgeEquippedGear and equipMod and type(d.equip) == "table" and type(d.gear) == "table" and not isCoolingDown("reforge_gear") then
                         local ore = tonumber(d.ore) or 0
                         local keepOre = math.max(0, math.floor(tonumber(c.keepOreInReserve) or 0))
                         if ore > keepOre then
                             local gradeOrder = { D = 1, C = 2, B = 3, A = 4, S = 5, X = 6 }
                             local wantRank = gradeOrder[string.upper(tostring(c.reforgeTargetTier or "A"))] or 4
-                            local targetGid = nil
+                            local targetGid, targetGear = nil, nil
                             for _, fid in ipairs(teamArr) do
                                 local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
                                 for _, gid in pairs(slots) do
@@ -1321,21 +1436,39 @@ function M.init(ctx)
                                         local grRank = gradeOrder[(okGr and type(gr) == "table" and gr.id) or "D"] or 1
                                         if grRank < wantRank then
                                             targetGid = gid
+                                            targetGear = g
                                             break
                                         end
                                     end
                                 end
                                 if targetGid then break end
                             end
-                            if targetGid then
+                            if targetGid and targetGear then
                                 setCooldown("reforge_gear", 6)
+                                local oldQ = (type(equipMod.Quality) == "function" and select(2, pcall(equipMod.Quality, targetGear))) or 0
                                 local okRf, resRf = safeInvoke("Gear", "reforge", targetGid)
                                 if okRf and type(resRf) == "table" and resRf.ok then
                                     task.wait(0.25)
-                                    safeInvoke("Gear", "take")
+                                    local dNow = getPlayerData()
+                                    local pending = (dNow and type(dNow.smithPending) == "table" and dNow.smithPending) or (type(resRf.pending) == "table" and resRf.pending) or nil
+                                    local shouldTake = false
+                                    if pending and pending.s and type(equipMod.Quality) == "function" then
+                                        local cand = { t = targetGear.t, r = targetGear.r, l = targetGear.l, s = pending.s }
+                                        local okNQ, newQ = pcall(equipMod.Quality, cand)
+                                        if okNQ and type(newQ) == "number" and newQ > (tonumber(oldQ) or 0) + 1e-6 then
+                                            shouldTake = true
+                                        end
+                                    end
+                                    if shouldTake then
+                                        safeInvoke("Gear", "take")
+                                    else
+                                        safeInvoke("Gear", "keep")
+                                    end
                                 else
-                                    setCooldown("reforge_gear", 12)
+                                    setCooldown("reforge_gear", 15)
                                 end
+                            else
+                                setCooldown("reforge_gear", 15)
                             end
                         end
                     end
@@ -1363,18 +1496,35 @@ function M.init(ctx)
                     if c.autoJoinGuild and (type(d.guild) ~= "string" or d.guild == "") and type(c.guildIdToJoin) == "string" and c.guildIdToJoin ~= "" then
                         safeInvoke("Guild", "join", c.guildIdToJoin)
                     end
-                    if c.autoGuildClaimsCheckIn and type(d.guild) == "string" and d.guild ~= "" then
-                        safeInvoke("Guild", "checkin")
+                    if c.autoGuildClaimsCheckIn and type(d.guild) == "string" and d.guild ~= "" and not isCoolingDown("guild_checkin") then
+                        local okC, resC = safeInvoke("Guild", "checkin")
+                        setCooldown("guild_checkin", (okC and type(resC) == "table" and resC.ok) and 600 or 180)
                     end
-                    if c.dailyGuildDonation and type(d.guild) == "string" and d.guild ~= "" then
-                        safeInvoke("Guild", "donate", tonumber(c.dailyDonationAmount) or 1000)
+                    if c.dailyGuildDonation and type(d.guild) == "string" and d.guild ~= "" and not isCoolingDown("guild_donate") then
+                        local okD, resD = safeInvoke("Guild", "donate", tonumber(c.dailyDonationAmount) or 1000)
+                        setCooldown("guild_donate", (okD and type(resD) == "table" and resD.ok) and 600 or 180)
+                    end
+                    if c.autoGuildShop and type(d.guild) == "string" and d.guild ~= "" and type(c.guildShopItems) == "table" and #c.guildShopItems > 0 and not isCoolingDown("guild_shop") then
+                        local keepTok = math.max(0, math.floor(tonumber(c.keepGuildTokens) or 0))
+                        local curTok = tonumber(d.guildTokens) or 0
+                        if curTok > keepTok then
+                            setCooldown("guild_shop", 30)
+                            for _, itemId in ipairs(c.guildShopItems) do
+                                local idStr = tostring(itemId or "")
+                                if idStr ~= "" then
+                                    safeInvoke("TokenShop", "buy", "guild", idStr)
+                                    task.wait(0.35)
+                                end
+                            end
+                        end
                     end
                     if c.autoOpenGuildAndWbBags then
+                        -- Verified via Client.UI: official action is lowercase "openbag" on both WorldBoss and Guild
                         if (tonumber(d.wbBags) or 0) > 0 then
-                            safeInvoke("WorldBoss", "openBag")
+                            safeInvoke("WorldBoss", "openbag")
                         end
                         if (tonumber(d.lootBags) or 0) > 0 then
-                            safeInvoke("Guild", "openBag")
+                            safeInvoke("Guild", "openbag")
                         end
                     end
                     if c.autoTavernQuests and type(d.guild) == "string" and d.guild ~= "" then
@@ -1458,9 +1608,10 @@ function M.init(ctx)
         STATE.spawn(function()
             while STATE.alive() and auctionToken == token do
                 local c = apl.cfg
+                -- Verified via AuctionUI: official action is Auction:InvokeServer("claim", "all")
                 if c.auctionAutoClaimMail and not isCoolingDown("auction_mail") then
-                    setCooldown("auction_mail", 20)
-                    safeInvoke("Auction", "claimMail")
+                    setCooldown("auction_mail", 25)
+                    safeInvoke("Auction", "claim", "all")
                 end
                 local pollSec = math.max(5, math.min(120, tonumber(c.auctionPollIntervalSec) or 15))
                 task.wait(pollSec)
@@ -1469,19 +1620,69 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- 7. TRADE Engine (Auto Request / Accept / Ready)
+    -- 7. TRADE Engine (Auto Request / Accept / Decline / Ready)
     -- =========================================================================
+    local function isWhitelistedTrader(c, name)
+        if type(name) ~= "string" or name == "" then return false end
+        local raw = tostring(c.tradeWhitelistUsernames or "")
+        if raw == "" then return false end
+        local lowName = string.lower(name)
+        for tokenName in raw:gmatch("[^,%s;]+") do
+            if string.lower(tokenName) == lowName then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Event-driven TradeEv listener (zero metamethod hooks, cleaned up via STATE.connect)
+    local tradeEvRemote = getRemote("TradeEv", "Event")
+    if tradeEvRemote and tradeEvRemote:IsA("RemoteEvent") then
+        STATE.connect(tradeEvRemote.OnClientEvent, function(evType, payload)
+            if not STATE.alive() then return end
+            local c = apl.cfg or {}
+            if evType == "request" and type(payload) == "table" and payload.fromId then
+                local fromName = tostring(payload.from or "")
+                local acceptMode = string.lower(tostring(c.tradeAcceptFrom or "Whitelist"))
+                local allowed = (acceptMode == "anyone" or acceptMode == "all") or isWhitelistedTrader(c, fromName)
+                if c.tradeAutoAccept and allowed then
+                    STATE.spawn(function()
+                        task.wait(0.35)
+                        safeInvoke("Trade", "yes", payload.fromId)
+                    end)
+                elseif c.tradeAutoDeclineOutsideWhitelist and not allowed then
+                    STATE.spawn(function()
+                        task.wait(0.35)
+                        safeInvoke("Trade", "no", payload.fromId)
+                    end)
+                end
+            elseif (evType == "open" or evType == "update") and type(payload) == "table" then
+                local maxTrades = math.max(0, math.floor(tonumber(c.tradeTradesBeforeReset) or 0))
+                local underCap = (maxTrades == 0) or (apl.sessionTrades < maxTrades)
+                if c.tradeAutoReady and underCap and payload.youReady == false then
+                    STATE.spawn(function()
+                        task.wait(0.45)
+                        safeInvoke("Trade", "ready", true)
+                    end)
+                end
+            elseif evType == "done" then
+                apl.sessionTrades = apl.sessionTrades + 1
+            end
+        end)
+    end
+
     local function startTradeLoop()
         tradeToken = tradeToken + 1
         local token = tradeToken
         STATE.spawn(function()
             while STATE.alive() and tradeToken == token do
                 local c = apl.cfg
+                -- Verified via TradeUI: official action is Trade:InvokeServer("ask", userId)
                 if c.tradeAutoRequest and type(c.tradeRequestUsername) == "string" and c.tradeRequestUsername ~= "" then
                     local q = string.lower(c.tradeRequestUsername)
                     for _, p in ipairs(Players:GetPlayers()) do
                         if p ~= LocalPlayer and (string.lower(p.Name) == q or string.lower(p.DisplayName) == q) then
-                            safeInvoke("Trade", "request", p.UserId)
+                            safeInvoke("Trade", "ask", p.UserId)
                             break
                         end
                     end
@@ -1489,6 +1690,24 @@ function M.init(ctx)
                 local waitSec = math.max(10, math.min(300, tonumber(c.tradeRequestIntervalSec) or 60))
                 task.wait(waitSec)
             end
+        end)
+    end
+
+    -- =========================================================================
+    -- Global Anti-AFK (Wired cleanly to controls.antiAfk via STATE.connect)
+    -- =========================================================================
+    apl.antiAfkEnabled = false
+    local VirtualUser = nil
+    pcall(function() VirtualUser = game:GetService("VirtualUser") end)
+    if LocalPlayer then
+        STATE.connect(LocalPlayer.Idled, function()
+            if not STATE.alive() or not apl.antiAfkEnabled then return end
+            pcall(function()
+                if VirtualUser then
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new())
+                end
+            end)
         end)
     end
 
@@ -1524,8 +1743,9 @@ function M.init(ctx)
         end
         local nextApl = type(controls.apl) == "table" and controls.apl or {}
         apl.cfg = nextApl
+        apl.antiAfkEnabled = (controls.antiAfk == true)
 
-        local wantFarm = nextApl.adaptiveProgression or nextApl.autoStory or nextApl.keepAutoBattleOn or nextApl.autoGearAbilities or nextApl.waveResetFarm
+        local wantFarm = nextApl.adaptiveProgression or nextApl.autoStory or nextApl.keepAutoBattleOn or nextApl.autoGearAbilities or nextApl.waveResetFarm or nextApl.retryDefeat or nextApl.useOwnedReviveTokens
         if wantFarm then startFarmLoop() else farmToken = farmToken + 1 end
 
         local wantEco = nextApl.autoFreeSummon or nextApl.autoSummonWithGems or nextApl.autoClaimRewards or nextApl.autoClaimCodes or nextApl.autoCraftSelectedGear
@@ -1534,7 +1754,7 @@ function M.init(ctx)
         local wantEvent = nextApl.autoBossRush or nextApl.autoRaid or nextApl.autoElementalRush or nextApl.autoWorldBoss or nextApl.autoGuildBoss or nextApl.autoSecretBossOffers
         if wantEvent then startEventLoop() else eventToken = eventToken + 1 end
 
-        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.autoAwakenTeam or nextApl.autoCraftAwakeningMedals or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoSellGear or nextApl.autoSalvageExtraGear or nextApl.autoSellLowRarityPets
+        local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.trainFutureUpgradeWithScrolls or nextApl.autoAwakenTeam or nextApl.autoCraftAwakeningMedals or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoFuseLowRarityPets or nextApl.autoSellGear or nextApl.autoSalvageExtraGear or nextApl.autoSellLowRarityPets
         if wantHeroes then startHeroesLoop() else heroesToken = heroesToken + 1 end
 
         local wantGuild = nextApl.autoJoinGuild or nextApl.autoGuildClaimsCheckIn or nextApl.dailyGuildDonation or nextApl.autoGuildShop or nextApl.autoTavernQuests or nextApl.autoOpenGuildAndWbBags or nextApl.finishTutorial or nextApl.autoCookSelectedMeals or nextApl.autoEatWhenMealExpires
@@ -1579,6 +1799,7 @@ function M.init(ctx)
                 equipSmartTeamIfBetter(d, nextApl, true)
             end
         end)
+        handleOneShotNonce(nextApl, "refreshAuctionMarketNonce", function() safeInvoke("Auction", "mine") end)
         handleOneShotNonce(nextApl, "resetAuctionSpendCounterNonce", function() apl.sessionAuctionSpend = 0 end)
         handleOneShotNonce(nextApl, "resetTradeReadyCounterNonce", function() apl.sessionTrades = 0 end)
 
