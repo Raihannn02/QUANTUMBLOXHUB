@@ -59,7 +59,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.6.2"
+    local HUB_VERSION = ctx.version or "v2.6.3"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -3678,8 +3678,9 @@ function M.init(ctx)
                     local chosen = nil
                     if mam.smartGrowthTrainOne and #holders > 0 then
                         for _, h in ipairs(holders) do
-                            chosen = findCheapestForList({ h })
-                            if chosen then
+                            local cand = findCheapestForList({ h })
+                            if cand and cand.cost <= spendable then
+                                chosen = cand
                                 break
                             end
                         end
@@ -4510,7 +4511,28 @@ function M.init(ctx)
                         if mg.PlotExpanded ~= true then
                             local cost = tonumber(cfg.AnnexCost) or 0
                             if cost > 0 and spendable >= cost then
-                                sendGameEvent("MineExpandPlot")
+                                local triggeredPrompt = false
+                                if type(fireproximityprompt) == "function" then
+                                    local mw = workspace:FindFirstChild("MineWorld")
+                                    local plots = mw and mw:FindFirstChild("Plots")
+                                    if plots then
+                                        for _, plot in ipairs(plots:GetChildren()) do
+                                            if plot:GetAttribute("OwnerUserId") == LocalPlayer.UserId then
+                                                for _, d in ipairs(plot:GetDescendants()) do
+                                                    if d:IsA("ProximityPrompt") and (string.lower(d.ActionText):find("expand", 1, true) or string.lower(d.ObjectText):find("annex", 1, true) or string.lower(d.Name):find("annex", 1, true)) then
+                                                        pcall(fireproximityprompt, d)
+                                                        triggeredPrompt = true
+                                                        break
+                                                    end
+                                                end
+                                                break
+                                            end
+                                        end
+                                    end
+                                end
+                                if not triggeredPrompt then
+                                    sendGameEvent("MineExpandPlot")
+                                end
                                 spendable = spendable - cost
                                 task.wait(0.5)
                                 local mgAfter = getMineData()
