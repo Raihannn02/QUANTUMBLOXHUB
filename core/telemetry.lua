@@ -17,9 +17,9 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 15
-local DEFAULT_IDLE_INTERVAL = 25
-local MIN_INTERVAL = 8
+local DEFAULT_ACTIVE_INTERVAL = 18
+local DEFAULT_IDLE_INTERVAL = 32
+local MIN_INTERVAL = 10
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G

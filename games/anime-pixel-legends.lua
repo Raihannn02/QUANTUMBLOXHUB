@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.2 — Owner-Only Internal Testing)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.3 — Owner-Only Internal Testing)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -33,9 +33,7 @@ function M.init(ctx)
     if not UI then
         UI = loadstring(game:HttpGet(BASE_URL .. "/core/ui.lua?t=" .. tostring(os.time())))()
     end
-    if not WindUI then
-        WindUI = UI.loadWindUI()
-    end
+    -- Minimalist HUD module: never download WindUI (saves 30-60MB RAM per cloud-phone instance)
     UI.attachNotify(STATE, WindUI)
 
     local Telemetry = ctx.Telemetry or STATE.telemetry
@@ -53,7 +51,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.2"
+    local HUB_VERSION = ctx.version or "v1.3.3"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -1907,6 +1905,7 @@ function M.init(ctx)
     apl.pendingWebStatus = nil
 
     STATE.connect(RunService.RenderStepped, function()
+        if not (apl.hudSnapshotDirty or apl.pendingHudVersion or apl.pendingWebStatus) then return end
         if not STATE.alive() or not hudView then return end
         if apl.pendingHudVersion then
             local v = apl.pendingHudVersion

@@ -58,10 +58,10 @@ genv.__QBX_EXPECTED_NAME__ = nil
 local initLifecycle = fetchModule("core/lifecycle.lua")
 local STATE = initLifecycle(STATE)
 
--- 2. Shared UI & Map Registry
+-- 2. Shared UI & Map Registry (Lazy-load WindUI ONLY for maps that actually need it — saves 30-60MB RAM per cloud-phone instance!)
 local UI = fetchModule("core/ui.lua")
-local WindUI = UI.loadWindUI()
-UI.attachNotify(STATE, WindUI)
+local WindUI = nil
+UI.attachNotify(STATE, nil)
 
 local Registry = fetchModule("core/registry.lua")
 local License = fetchModule("core/license.lua")
@@ -93,7 +93,9 @@ if type(expectedGameId) == "string" and expectedGameId ~= "" then
 end
 
 if not entry then
-    -- Fallback aman untuk map yang belum didukung
+    -- Fallback aman untuk map yang belum didukung (lazy-load WindUI hanya saat dibutuhkan)
+    WindUI = WindUI or UI.loadWindUI()
+    UI.attachNotify(STATE, WindUI)
     local Window = UI.createWindow(STATE, WindUI, {
         title = "QUANTUMBLOXHUB",
         author = "Unsupported Game",
@@ -142,7 +144,13 @@ local function launchVerifiedGame()
         STATE.telemetry.start()
     end
 
-    -- Minimalist 4-Metric In-Game HUD
+    -- Lazy-load WindUI only if the resolved game module is not a Minimalist HUD module
+    if entry.minimalistHud ~= true and not WindUI then
+        WindUI = UI.loadWindUI()
+        UI.attachNotify(STATE, WindUI)
+    end
+
+    -- Minimalist In-Game HUD
     local okHud, HUD = pcall(fetchModule, "core/hud.lua")
     if not okHud then
         HUD = nil

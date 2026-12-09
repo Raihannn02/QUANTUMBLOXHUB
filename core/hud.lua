@@ -1097,59 +1097,55 @@ function HUD.create(STATE, UI, opts)
             statsFallbackVal.Text = appliedStatsText
         end
 
-        -- Update Runtime & Player Count every 1s
+        -- Update Runtime every 1s (skip hidden labels when minimized for ultra-low CPU/GC on cloud phones)
         if now - lastRuntimeCheck >= 1 then
             lastRuntimeCheck = now
             local rt = formatRuntime(now - startClock)
-            sessionVal.Text = rt
             miniRuntime.Text = rt
-            bannerMeta.Text = string.format(
-                "%d / %d players  |  PlaceId %s",
-                #Players:GetPlayers(),
-                Players.MaxPlayers or 12,
-                tostring(game.PlaceId)
-            )
+            if not minimized then
+                sessionVal.Text = rt
+                bannerMeta.Text = string.format(
+                    "%d / %d players  |  PlaceId %s",
+                    #Players:GetPlayers(),
+                    Players.MaxPlayers or 12,
+                    tostring(game.PlaceId)
+                )
+            end
         end
 
-        -- Update FPS & Ping every 0.75s
-        if now - lastPerfCheck >= 0.75 then
+        -- Update FPS & Ping every 1.5s (skip hidden TextLabel updates when minimized & peek closed)
+        if now - lastPerfCheck >= 1.5 then
             local liveFps = math.clamp(math.floor(frames / (now - lastPerfCheck) + 0.5), 1, 240)
             frames = 0
             lastPerfCheck = now
 
-            local fpsStr = tostring(liveFps) .. " FPS"
-            fpsVal.Text = fpsStr
-            topFpsLbl.Text = fpsStr
-            peekFpsVal.Text = tostring(liveFps)
-            if liveFps >= 45 then
-                fpsVal.TextColor3 = COLORS.Success
-                peekFpsVal.TextColor3 = COLORS.Success
-                fpsSub.Text = "Smooth"
-            elseif liveFps >= 25 then
-                fpsVal.TextColor3 = COLORS.Warn
-                peekFpsVal.TextColor3 = COLORS.Warn
-                fpsSub.Text = "Stable"
-            else
-                fpsVal.TextColor3 = COLORS.Danger
-                peekFpsVal.TextColor3 = COLORS.Danger
-                fpsSub.Text = "Low"
-            end
+            if (not minimized) or peekOpen then
+                local fpsStr = tostring(liveFps) .. " FPS"
+                local fpsCol = (liveFps >= 45 and COLORS.Success) or (liveFps >= 25 and COLORS.Warn) or COLORS.Danger
+                local fpsTxt = (liveFps >= 45 and "Smooth") or (liveFps >= 25 and "Stable") or "Low"
+                if not minimized then
+                    fpsVal.Text = fpsStr
+                    topFpsLbl.Text = fpsStr
+                    fpsVal.TextColor3 = fpsCol
+                    fpsSub.Text = fpsTxt
+                end
+                if peekOpen then
+                    peekFpsVal.Text = tostring(liveFps)
+                    peekFpsVal.TextColor3 = fpsCol
+                end
 
-            local ping = readPingMs(LocalPlayer)
-            pingVal.Text = tostring(ping) .. " ms"
-            peekPingVal.Text = tostring(ping) .. "ms"
-            if ping <= 120 then
-                pingVal.TextColor3 = COLORS.AccentCyan
-                peekPingVal.TextColor3 = COLORS.AccentCyan
-                pingSub.Text = "Optimal"
-            elseif ping <= 250 then
-                pingVal.TextColor3 = COLORS.Warn
-                peekPingVal.TextColor3 = COLORS.Warn
-                pingSub.Text = "Moderate"
-            else
-                pingVal.TextColor3 = COLORS.Danger
-                peekPingVal.TextColor3 = COLORS.Danger
-                pingSub.Text = "High"
+                local ping = readPingMs(LocalPlayer)
+                local pingCol = (ping <= 120 and COLORS.AccentCyan) or (ping <= 250 and COLORS.Warn) or COLORS.Danger
+                local pingTxt = (ping <= 120 and "Optimal") or (ping <= 250 and "Moderate") or "High"
+                if not minimized then
+                    pingVal.Text = tostring(ping) .. " ms"
+                    pingVal.TextColor3 = pingCol
+                    pingSub.Text = pingTxt
+                end
+                if peekOpen then
+                    peekPingVal.Text = tostring(ping) .. "ms"
+                    peekPingVal.TextColor3 = pingCol
+                end
             end
         end
     end)

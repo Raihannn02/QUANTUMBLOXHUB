@@ -32,7 +32,8 @@ Registry.GAMES = {
     {
         id = "my-anime-mine",
         name = "My Anime Mine",
-        version = "v2.6.3",
+        version = "v2.6.4",
+        minimalistHud = true,
         placeIds = { 79389059854988 },
         gameIds = { 10740316645 },
         path = "games/my-anime-mine.lua",
@@ -40,7 +41,8 @@ Registry.GAMES = {
     {
         id = "anime-pixel-legends",
         name = "Anime Pixel Legends",
-        version = "v1.3.2",
+        version = "v1.3.3",
+        minimalistHud = true,
         placeIds = { 127888232241302 },
         gameIds = { 10774764208 },
         path = "games/anime-pixel-legends.lua",

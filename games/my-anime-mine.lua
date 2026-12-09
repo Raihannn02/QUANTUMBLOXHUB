@@ -39,9 +39,7 @@ function M.init(ctx)
     if not UI then
         UI = loadstring(game:HttpGet(BASE_URL .. "/core/ui.lua?t=" .. tostring(os.time())))()
     end
-    if not WindUI then
-        WindUI = UI.loadWindUI()
-    end
+    -- Minimalist HUD module: never download WindUI (saves 30-60MB RAM per cloud-phone instance)
     UI.attachNotify(STATE, WindUI)
 
     local Telemetry = ctx.Telemetry or STATE.telemetry
@@ -59,7 +57,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.6.3"
+    local HUB_VERSION = ctx.version or "v2.6.4"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -4834,6 +4832,10 @@ function M.init(ctx)
     function PR.setFpsBoost(enabled)
         local Lighting = game:GetService("Lighting")
         if enabled then
+            if PR.fpsBoostApplied then
+                return
+            end
+            PR.fpsBoostApplied = true
             if not PR.savedFpsState then
                 PR.savedFpsState = {
                     globalShadows = Lighting.GlobalShadows,
@@ -4850,16 +4852,25 @@ function M.init(ctx)
                     pcall(function() inst.Enabled = false end)
                 end
             end
-            for i, d in ipairs(workspace:GetDescendants()) do
-                if i % 400 == 0 then
-                    task.wait()
-                    if not STATE.alive() or not mam.fpsBoost then return end
-                end
-                if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
-                    if PR.savedFpsState.fx[d] == nil then
-                        PR.savedFpsState.fx[d] = d.Enabled
+            -- Per-child chunked scan avoids allocating one massive workspace:GetDescendants() array on low-RAM cloud phones
+            local scanned = 0
+            for _, topChild in ipairs(workspace:GetChildren()) do
+                if not STATE.alive() or not mam.fpsBoost then return end
+                local okDesc, list = pcall(topChild.GetDescendants, topChild)
+                if okDesc and type(list) == "table" then
+                    for _, d in ipairs(list) do
+                        scanned = scanned + 1
+                        if scanned % 180 == 0 then
+                            task.wait()
+                            if not STATE.alive() or not mam.fpsBoost then return end
+                        end
+                        if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") or d:IsA("Fire") or d:IsA("Smoke") or d:IsA("Sparkles") then
+                            if PR.savedFpsState.fx[d] == nil then
+                                PR.savedFpsState.fx[d] = d.Enabled
+                            end
+                            pcall(function() d.Enabled = false end)
+                        end
                     end
-                    pcall(function() d.Enabled = false end)
                 end
             end
             local lagMod = getModule("MineLagToggles")
@@ -4867,6 +4878,7 @@ function M.init(ctx)
                 pcall(lagMod.SetAll, true)
             end
         elseif PR.savedFpsState then
+            PR.fpsBoostApplied = false
             local st = PR.savedFpsState
             PR.savedFpsState = nil
             pcall(function() Lighting.GlobalShadows = st.globalShadows end)
@@ -4887,6 +4899,10 @@ function M.init(ctx)
         local Lighting = game:GetService("Lighting")
         local terrain = workspace:FindFirstChildOfClass("Terrain")
         if enabled then
+            if PR.lowGfxApplied then
+                return
+            end
+            PR.lowGfxApplied = true
             if not PR.savedLowGfxState then
                 local curQ = nil
                 pcall(function() curQ = settings().Rendering.QualityLevel end)
@@ -4940,6 +4956,7 @@ function M.init(ctx)
                 pcall(lagMod.SetAll, true)
             end
         elseif PR.savedLowGfxState then
+            PR.lowGfxApplied = false
             local st = PR.savedLowGfxState
             PR.savedLowGfxState = nil
             if st.quality ~= nil then
