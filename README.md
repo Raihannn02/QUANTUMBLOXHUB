@@ -1,14 +1,25 @@
 # QUANTUMBLOXHUB
 
-Web-controlled modular multi-map Roblox automation suite featuring a **Minimalist Workspace In-Game HUD** (`Midnight Navy + Sky Cyan`, official `assets/logo.png`) and a full **Control Dashboard** at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
+Modular multi-map Roblox automation suite with **two strictly separated runtime tracks** — **Track A: Executor Scripts (Windows & Mobile)** with Web Remote Control & Minimalist HUD, and **Track B: W Service Native SDK (`wsrb-sdk/*`)** for ultra-light headless cloud farming — powered by the Control Dashboard at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
 
 ---
 
-## Quick Loader (License & Redeem Required)
+## Dual-Track Architecture (Why Executor & W Service SDK Are Separated)
+
+QUANTUMBLOXHUB intentionally keeps **Executor (Windows / Mobile)** and **W Service Native SDK (`wsrb.org`)** in completely separate codebases and execution flows so updates on one platform never break the other:
+
+| Track | Target Platform | Codebase | Control & Monitoring |
+| :--- | :--- | :--- | :--- |
+| **Track A — Executor** | Windows (`Real`, Wave, AWP), Mobile (`Arceus X`, Redfinger), WSRB Universal | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** |
+| **Track B — W Service SDK** | `wsrb.org` Native SDK (`1 script running`, ~1.0–1.7 tabs) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **W Service Settings** + **W Service Track Stats** (5-KPI layout & `$...Qitg` game suffixes; license verify only, zero double website telemetry) |
+
+---
+
+## Track A — Executor Quick Loader (Windows & Mobile)
 
 1. Obtain a license key (`QBH-XXXX-XXXX-XXXX`) from the **QUANTUMBLOXHUB Owner / Developer**.
 2. Sign in at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys** → **Redeem License** to bind the key to your account.
-3. Execute one of the two loader modes in Roblox (both validate `PlaceId` automatically and show a `Wrong Loader` modal if run in the wrong map):
+3. Run one of the loader modes in Roblox (automatically validates `PlaceId` and displays a `Wrong Loader` modal if executed in the wrong map):
 
 - **Option 1 — 1-Line Loader (Opens In-Game License Gate UI):**
 ```lua
@@ -21,57 +32,57 @@ _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
 loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
 
-### Dedicated Per-Map Endpoints
-- **My Anime Mine:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
-- **Anime Pixel Legends:** `https://quantumbloxhub-dashboard.vercel.app/api/loader/anime-pixel-legends`
+- **Option 3 — Headless Universal Mode (`wsrb.org` Universal / Points):**
+```lua
+_G.QBH_HEADLESS = true
+_G.qbh_key = "QBH-YOUR-LICENSE-KEY"
+loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
+```
 
-### WSRB.ORG (Cloud / Headless) Setup
-1. **Universal Mode (Full 8-Module Hub, Points-based):**
-   - Create a `Universal` folder on `wsrb.org` with the game's `PlaceId`, keep `BeforeLoad` OFF, attach a proxy, and run:
-   ```lua
-   _G.QBH_HEADLESS = true
-   _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
-   loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
-   ```
-   - Setting `_G.QBH_HEADLESS = true` disables in-game GUI/HUD allocations (`0` ScreenGui overhead). Note that `~188 scripts running` shown on `wsrb.org` Universal are Roblox's built-in game client LocalScripts running alongside 1 QUANTUMBLOXHUB script.
-2. **SDK Mode (Ultra-Light 1-Script Bundle, ~1.2 Tabs):**
-   - `wsrb.org` SDK folders do **not** support `loadstring`, `getgenv`, or `game`. Copy/download `sdk.json` + `main.lua` from **Loader Scripts → WSRB.ORG → SDK** (or `GET /api/loader/<game>?platform=wsrb-sdk`), paste into your `wsrb.org` SDK folder, enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside the generated `LicenseKey` secret field in **Settings**, ensure a proxy is attached, and start the folder.
+### Dedicated Per-Map Executor Endpoints
+- **My Anime Mine (`v2.8.11`):** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
+- **Anime Pixel Legends (`v1.3.10`):** `https://quantumbloxhub-dashboard.vercel.app/api/loader/anime-pixel-legends`
+
+---
+
+## Track B — W Service Native SDK (`wsrb.org`)
+
+`wsrb.org` SDK folders do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. Instead, QUANTUMBLOXHUB provides dedicated native `api.*` multi-file bundles:
+
+1. Redeem your license key at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys**.
+2. Open **Loader Scripts → WSRB.ORG → SDK** on the dashboard (or inspect `wsrb-sdk/<game>/`).
+3. Upload/paste the bundle files (`sdk.json`, `main.lua`, `state.lua`, `data.lua`, `features.lua`) into your `wsrb.org` SDK folder.
+4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your desired farm/sell/crew/summon/progress/reward toggles directly in **W Service Settings**, attach a proxy, and start the folder.
+5. Monitor live economy & progress directly in **W Service → Track stats** (`Total Cash` with full `$...` game suffixes, `Active Zone`, `Gems`, `Enchanted Dice`, `Summon Scrolls`).
 
 ---
 
 ## Key Capabilities
 
-### 1. Minimalist In-Game Workspace HUD (`core/hud.lua`)
-- **Wide Responsive Layout:** Auto-scales smoothly for both **Fullscreen** and **Windowed** Roblox clients via `UIScale` + `ViewportSize`.
-- **Clean Focus:** Single `Dashboard` sidebar item, unified `GothamSSm` typography, pure geometric icons, real Roblox player avatar, official game icon, and a clean **`CONNECTED`** badge.
-- **Core Metrics:** Displays live **Username**, **FPS**, **Latency (`ms`)**, **Session Runtime**, and a **6-Tile Player Statistics Grid** updated via a Pure-Executor HUD Bridge (Adonis-safe).
-- **Top-Center Minimize Pill:** Minimizes cleanly to a centered top bar displaying `assets/logo.png` + real-time **Total Runtime** with a **Quick-Peek Telemetry Dropdown** and 1-click **Back to Dashboard** restore.
+### 1. Minimalist In-Game Workspace HUD (`core/hud.lua` — Track A)
+- **Responsive Multi-Tab & Mobile Ready:** Starts cleanly in compact/minimized mode on narrow viewports so multi-tab Android/Redfinger instances are never obstructed, and scales smoothly on desktop via `UIScale` + `ViewportSize`.
+- **Pure-Executor HUD Bridge (Adonis-Safe):** Updates FPS, Ping, Session Runtime, and 6-Tile Player Stats without `hookmetamethod` / `__namecall`.
 
 ### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
-- **Home Hub Landing:** Default overview with role badge (`OWNER / DEV` vs `USER`), license status, live account totals, and supported games showcase.
-- **Per-Map Navigation (`Active Accounts`):** Clean 4-tab structure per map: **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`**, and **`CHANGELOGS`**.
-- **Named Configuration Profiles, `Set Default Profile` & `Auto Assign Profile to New Bots`:**
-  - **`TARGET ROBLOX ACCOUNT SCOPE`:** Clean multi-bot grid displaying each account's assigned profile badge, **`Auto Assign Profile to New Bots`** toggle (automatically assigns the Default Profile on a new bot's first heartbeat), and a dedicated **`Push to Roblox`** selector to push any saved profile to a specific account or all accounts.
-  - **`CONFIGURATION SETTINGS`:** Dedicated subheading below `TARGET ROBLOX ACCOUNT SCOPE` with separated **`Save`** / **`Save as New`** controls for custom named profiles (e.g., `CONFIG AUTO TRADE`, `CONFIG TRADE BACK`), **`Set Default`**, and profile deletion.
-- **Collapsible `AUTO TRADE` Panel (My Anime Mine):**
-  - Compact accordion/dropdown sections with live active summary pills and **`Expand All` / `Collapse All`**:
-    - **Target Player & Trade Modes:** Auto-populated `Target Player` dropdown from live `serverPlayers` (with manual fallback), `Auto Accept Trade`, `Auto Ready & Confirm`, `Auto Trade Index`, `Auto Trade Back Index`, and `Anti-AFK Protection`.
-    - **Filter Rarity Units:** Multi-select rarity filter (`Common` → `Secret`).
-    - **Auto Trade Index Zones:** Multi-select across all 16 official named zones (`Zone 1 — The Underground` through `Zone 16 — Glasslake`).
-    - **`AUTO TRADE ITEM`:** Real-time owned inventory stocks, live search filter, stock clamping, `MAX` shortcut, and official item/potion/elixir/charm icons.
-- **Complete Official Item & Unit Icon Registry:** 835 official *My Anime Mine* item and unit assets resolved automatically via centralized registry + edge-cached Roblox thumbnails (`/api/roblox/asset-icon`) with automatic mutation/tier normalization and thematic SVG fallbacks.
-- **Card Line `HISTORY` & Synchronized `CHANGELOGS`:** Chronological trade & activity cards with `SHOW ALL` / `OFF ALL`, plus per-map **`CHANGELOGS`** whose latest release version (`v2.0.0`, etc.) syncs automatically to the Roblox in-game HUD topbar.
+- **Profile-Centric `REMOTE CONTROL`:**
+  - **`ROBLOX ACCOUNTS`:** Compact avatar-free Grid view (default) or Card view; selecting accounts never overwrites the profile editor. Supports **`Assign`**, **`Unassign`**, **`Set Default Profile`**, and **`Auto-Assign Default Profile to New Accounts`**.
+  - **`LIVE BATCH MONITOR`:** Real-time active trade batch progress for online accounts (`<= 90s` freshness, anti-stale cleanup).
+  - **`CONFIG SETTINGS`:** All toggles default to **`OFF` (`0 / X ON`)**, saved profiles support click-to-unselect and auto-unselect after saving.
+  - **`AUTO TRADE` (My Anime Mine):** Exclusive 3-mode trade target (**`Select a player in server`** with live search, **`Manual Input`**, **`Auto Detect Player (PS)`**), `Unit Send Quantity`, and `Trade Priority` (all default unselected & unselectable), `Filter Rarity Units`, `Auto Trade Index Zones` (Z1–Z16), and `Auto Trade Item` (clean 3-item default: `Gems`, `Enchanted Dice`, `Summon Scroll` + full search).
+  - **Complete 8-Module Control:** `AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, and `PERFORMANCE & SETTINGS`.
+- **Owner-Only `Performance` Monitor:** Privacy-safe global fleet analytics combining **Global Executor Bots**, **Global SDK Users** (`wsrb-sdk`), **Global Health Tiers** (FPS/Ping), **Storage & Failover Diagnostics**, and **Serverless Runtime**.
+- **Official Asset Registry:** 835 official *My Anime Mine* item & unit icons via `/api/roblox/asset-icon` with automatic variant normalization.
 
 ---
 
 ## Supported Games
 
-| Game | Version | PlaceId | GameId | Architecture |
-| :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.5` | `79389059854988` | `10740316645` | Web-Controlled 8-Module Automation (`AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, `PERFORMANCE & SETTINGS`) & Mobile Multi-Tab HUD (Adonis-safe) |
-| **Anime Pixel Legends** | `v1.3.9` | `127888232241302` | `10774764208` | Web-Controlled 8-Module Automation (`STARTER & CODES`, `FARM`, `ECONOMY`, `EVENT`, `HEROES`, `GUILD`, `AUCTION`, `TRADE`), Live Tracker & Mobile Multi-Tab HUD |
-| **Toilet Tower Defense** | `v2.5.0` | `13775256536` | `4778845442` | Currently disabled on public dashboard (`enabled: false`) |
-| **Own A World** | `v1.6.8` | `118025312533758` | `10769657998` | Currently disabled on public dashboard (`enabled: false`) |
+| Game | Executor Version | WSRB SDK | PlaceId | GameId | Status |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **My Anime Mine** | `v2.8.11` | `v32` (Native) | `79389059854988` | `10740316645` | Active Public |
+| **Anime Pixel Legends** | `v1.3.10` | Native | `127888232241302` | `10774764208` | Active Public |
+| **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
+| **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
 
 ---
 
@@ -79,21 +90,24 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 ```text
 QUANTUMBLOXHUB/
-├── main.lua                        # Central router, PlaceId check, License Gate, BOM-safe safeLoad
-├── core/
+├── main.lua                        # [Track A] Central router, PlaceId check, License Gate, BOM-safe safeLoad
+├── core/                           # [Track A] Executor runtime core (Windows & Mobile ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager
 │   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme & logo loader
-│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.1.0) + Top-Center Runtime Pill
+│   ├── hud.lua                     # Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill
 │   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
 │   ├── license.lua                 # Mandatory License Gate & Wrong Loader modal UI
 │   └── telemetry.lua               # Adaptive heartbeat + piggybacked Remote Config + serverPlayers
-├── games/
-│   ├── own-a-world.lua             # Isolated module: Own A World
-│   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense
-│   ├── my-anime-mine.lua           # Isolated module: My Anime Mine
-│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends
+├── games/                          # [Track A] Isolated Executor game modules
+│   ├── own-a-world.lua             # Own A World (disabled)
+│   ├── toilet-tower-defense.lua    # Toilet Tower Defense (disabled)
+│   ├── my-anime-mine.lua           # My Anime Mine (v2.8.11)
+│   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
+├── wsrb-sdk/                       # [Track B] Isolated W Service Native SDK bundles
+│   ├── my-anime-mine/              # Native SDK v32 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   └── anime-pixel-legends/        # Native SDK (sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB logo
-├── AGENTS.md                       # Architecture, isolation & verification rules
+├── AGENTS.md                       # Dual-track architecture, isolation & verification rules
 └── README.md                       # Documentation & loader guide
 ```

@@ -69,7 +69,10 @@ end
 S.setStatus("Verifying license...")
 local username = S.lp and S.lp:name() or "Player"
 local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
-local verifyHeaders = { ["x-license-key"] = licenseKey }
+local verifyHeaders = {
+    ["x-license-key"] = licenseKey,
+    ["x-qbh-client"] = "wsrb-sdk",
+}
 if savedProof ~= "" then
     verifyHeaders["x-qbh-proof"] = savedProof
 end
@@ -106,6 +109,22 @@ end
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
+
+-- Lightweight SDK Presence Ping (1x every 20m — keeps Global SDK Users active count accurate without telemetry bloat)
+api.spawn(function()
+    local jitter = (math.abs(tonumber(S.lp and S.lp:user_id()) or 0) % 60)
+    while true do
+        api.wait(1200 + jitter)
+        jitter = 0
+        pcall(httpJson, VERIFY_URL, {
+            key = licenseKey,
+            username = username,
+            proof = savedProof ~= "" and savedProof or nil,
+            clientType = "wsrb-sdk",
+            gameId = "my-anime-mine",
+        }, verifyHeaders, 1)
+    end
+end)
 
 -- 3. Wait for Server Readiness (Workspace.CanLoad + RequestData.JoinHandlerReady) Before Handshake
 api.spawn(function()
