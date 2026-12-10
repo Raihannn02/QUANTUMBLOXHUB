@@ -284,12 +284,16 @@ function M.bindRemotes()
     end
 
     api.spawn(function()
-        api.wait(0.5)
-        if not M.dataReady then
+        api.wait(0.8)
+        for _ = 1, 2 do
+            if M.dataReady then
+                break
+            end
             local resyncRem = remotes:child("Resync")
             if resyncRem then
                 pcall(api.fire_server, resyncRem)
             end
+            api.wait(2.5)
         end
     end)
 

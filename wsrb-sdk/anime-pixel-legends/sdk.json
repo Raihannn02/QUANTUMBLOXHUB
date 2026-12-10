@@ -2,7 +2,7 @@
   "sdk": 1,
   "name": "QUANTUMBLOXHUB Anime Pixel Legends",
   "places": [127888232241302],
-  "start": "player",
+  "start": "loaded",
   "sections": [
     {
       "title": "Starter & Codes",

@@ -105,21 +105,55 @@ S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
 
--- 3. Send Initial Client Handshake so Server Delivers Full PlayerDataReloaded + Active Events
+-- 3. Wait for Server Readiness (Workspace.CanLoad + RequestData.JoinHandlerReady) Before Handshake
 api.spawn(function()
     local sess = tostring(api.session())
+    local canLoad = S.workspace and (S.workspace:child("CanLoad") or S.workspace:wait_for_child("CanLoad", 15))
+    local reqData = remotes:child("RequestData") or remotes:wait_for_child("RequestData", 15)
+    local deadline = api.now() + 20.0
+    while api.now() < deadline do
+        if not canLoad and S.workspace then
+            canLoad = S.workspace:child("CanLoad")
+        end
+        if not reqData then
+            reqData = remotes:child("RequestData")
+        end
+        local loadOk = (canLoad ~= nil) and (canLoad:get("Value") == true)
+        local joinReady = (reqData ~= nil) and (reqData:get_attribute("JoinHandlerReady") == true)
+        if loadOk and joinReady then
+            break
+        end
+        api.wait(0.25)
+    end
+
+    if reqData then
+        pcall(api.fire_server, reqData)
+    end
+
+    local syncDeadline = api.now() + 10.0
+    local retriedReq = false
+    while api.now() < syncDeadline do
+        if S.serverLoaded or S.dataReady then
+            break
+        end
+        if not retriedReq and (syncDeadline - api.now()) < 5.0 and reqData then
+            retriedReq = true
+            pcall(api.fire_server, reqData)
+        end
+        api.wait(0.25)
+    end
+
     if api.recall("qbx_mam_loaded") ~= sess then
-        api.wait(0.4)
         local confirmLoad = remotes:child("ConfirmLoad")
-        local clientLoaded = remotes:child("PlayerClientLoaded")
         if confirmLoad then pcall(api.fire_server, confirmLoad) end
-        if clientLoaded then pcall(api.fire_server, clientLoaded) end
         api.remember("qbx_mam_loaded", sess)
     end
-    local reqData = remotes:child("RequestData")
-    if reqData then pcall(api.fire_server, reqData) end
-    api.wait(2.0)
-    S.sendGameEvent("MineEventsOpen")
+
+    S.handshakeDone = true
+    if config.AutoEventClaim == true then
+        api.wait(1.0)
+        S.sendGameEvent("MineEventsOpen")
+    end
 end)
 
 -- 4. W Service Track Stats & Prioritized Inventory Reporter (Zero QBH Website Telemetry Push)
@@ -308,7 +342,14 @@ api.spawn(function()
     end
 end)
 
--- 5. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
+-- 5. Wait cleanly for initial PlayerData / Handshake before starting automation loops
+local waitReadyStart = api.now()
+while not (S.dataReady or S.handshakeDone) and (api.now() - waitReadyStart) < 25.0 do
+    api.wait(0.25)
+end
+pcall(updateWsrbTrackStats)
+
+-- 6. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
 api.spawn(function()
     while true do
         pcall(F.stepSlow)

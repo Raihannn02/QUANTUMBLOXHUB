@@ -2,6 +2,7 @@
 
 local S = require("./state")
 local DATA = S.DATA
+local SKILL_TREES = require("./skill_trees")
 
 local F = {}
 
@@ -85,10 +86,15 @@ local function travelToSellStand()
         api.wait(0.8)
         info = S.getSellStandInfo() or info
     end
+    local streamedOnce = false
     for _ = 1, 2 do
-        pcall(api.stream_around, info.standPos, 4)
+        if not info.prompt and not streamedOnce then
+            streamedOnce = true
+            pcall(api.stream_around, info.standPos, 4)
+        end
         pcall(api.place, info.standPos)
         api.wait(0.65)
+        info = S.getSellStandInfo() or info
         if S.isNearSellStand(info) then
             return true
         end
@@ -282,13 +288,37 @@ local function runPickaxeBuyPass()
         return a.idx > b.idx
     end)
 
+    local function getPickaxeRemainingStock(pickName)
+        local globalPick = S.stocks and S.stocks.Pickaxes
+        local curStock = type(globalPick) == "table" and globalPick.CurrentStock
+        local entry = type(curStock) == "table" and curStock[pickName]
+        if type(entry) ~= "table" then
+            return nil
+        end
+        local d2 = S.d2
+        local overrides = d2 and d2.MineAdminStockOverrides
+        local ov = type(overrides) == "table" and overrides[pickName]
+        if type(ov) == "table" and ov.Window == globalPick.BeginningTimestamp then
+            return math.max(0, tonumber(ov.Remaining) or 0)
+        end
+        local stock = tonumber(entry.Stock) or 0
+        local purchased = 0
+        local sp = d2 and d2.StockPurchases and d2.StockPurchases.Pickaxes
+        if type(sp) == "table" and sp.Timestamp == globalPick.BeginningTimestamp and type(sp.Purchases) == "table" then
+            purchased = tonumber(sp.Purchases[pickName]) or 0
+        end
+        return math.max(0, stock - purchased)
+    end
+
     for _, p in ipairs(sorted) do
         if not S.isControlEnabled("autoBuyPickaxes", config.AutoBuyPickaxes) then
             break
         end
         local zoneOk = (p.zone == "Z1") or (unlocked[p.zone] == true)
         local owned = tonumber(ownedMap[p.name]) or 0
-        if zoneOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
+        local remStock = getPickaxeRemainingStock(p.name)
+        local stockOk = (remStock == nil) or (remStock > 0)
+        if zoneOk and stockOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
             S.setCooldown("buy:" .. p.name, 15)
             S.sendGameEvent("MineBuyPickaxe", p.idx)
             break
@@ -671,28 +701,6 @@ local function runRewardsAndTradePass()
     end
 end
 
-function F.handleOneShotNonces()
-    local c = S.controls
-    local function once(key, fn)
-        local n = math.floor(tonumber(c[key]) or 0)
-        if n > 0 and n ~= S.nonces[key] then
-            S.nonces[key] = n
-            api.spawn(fn)
-        end
-    end
-    once("equipBestNowNonce", function() S.sendGameEvent("MineEquipBest") end)
-    once("teleportToPlotNonce", function() S.sendGameEvent("MineTeleport", "Plot") end)
-    once("teleportToHubNonce", function() S.sendGameEvent("MineTeleport", "Hub") end)
-    once("travelZoneNowNonce", function()
-        local tz = tostring(c.travelZone or "Z1"):match("^(Z%d+)")
-        if tz then S.sendGameEvent("MineSelectZone", tz) end
-    end)
-    once("redeemCustomCodeNonce", function()
-        local code = S.trim(c.customCodeInput)
-        if code ~= "" then S.sendGameEvent("UseCode", code) end
-    end)
-end
-
 function F.stepFast()
     if S.isControlEnabled("autoTapRock", config.AutoTapRocks) and not S.sellTravelActive then
         local okHub, attrHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
@@ -930,34 +938,162 @@ function F.stepSlow()
         end
     end
 
+    local function getSkillNodePips(zSkills, node)
+        local famLv = tonumber(zSkills and zSkills[node.fam]) or 0
+        return math.clamp(famLv - (tonumber(node.off) or 0), 0, tonumber(node.pips) or 1)
+    end
+
+    local function isSkillNodeMaxed(zSkills, node)
+        return getSkillNodePips(zSkills, node) >= (tonumber(node.pips) or 1)
+    end
+
+    local function isSkillNodeOpen(nodeById, zSkills, node)
+        if type(node.par) ~= "table" or #node.par == 0 then
+            return true
+        end
+        for _, pId in ipairs(node.par) do
+            local pNode = nodeById[pId]
+            if not pNode or not isSkillNodeMaxed(zSkills, pNode) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function getSkillMax(zKey, fam)
+        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[zKey]
+        return (zm and zm[fam]) or 999
+    end
+
+    local function getSkillCost(zKey, curFamLv, fam)
+        local zc = SKILL_TREES.COSTS and SKILL_TREES.COSTS[zKey]
+        local arr = zc and zc[fam]
+        if type(arr) ~= "table" or #arr == 0 then
+            return math.huge
+        end
+        local idx = math.min(math.max(1, math.floor(tonumber(curFamLv) or 0) + 1), #arr)
+        return tonumber(arr[idx]) or math.huge
+    end
+
+    local function powerGateOpen(zKey, fam, nextLv)
+        local okP, rawP = pcall(api.get_attribute, S.lp, "MinePower")
+        local myPow = (okP and tonumber(rawP)) or 0
+        if fam == "NodeLevel" then
+            local reqTbl = SKILL_TREES.NL_REQ and SKILL_TREES.NL_REQ[zKey]
+            local req = reqTbl and reqTbl[nextLv]
+            if req and myPow < req then
+                return false
+            end
+        elseif fam == "BigNode" then
+            local reqTbl = SKILL_TREES.BN_REQ and SKILL_TREES.BN_REQ[zKey]
+            local req = reqTbl and reqTbl[nextLv]
+            if req and myPow < req then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function isZoneResearchComplete(skillsMap, zKey)
+        local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zKey]
+        if type(nodes) ~= "table" or #nodes == 0 then
+            return false
+        end
+        local zSkills = type(skillsMap and skillsMap[zKey]) == "table" and skillsMap[zKey] or {}
+        local famTotals = {}
+        local famComp = {}
+        for _, node in ipairs(nodes) do
+            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
+            if node.comp ~= nil then
+                local prevC = famComp[node.fam]
+                local nc = tonumber(node.comp) or 0
+                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
+            end
+        end
+        local done = 0
+        local total = 0
+        for fam, pipSum in pairs(famTotals) do
+            local target = math.min(pipSum, getSkillMax(zKey, fam))
+            if famComp[fam] ~= nil then
+                target = math.min(target, famComp[fam])
+            end
+            if target > 0 then
+                total = total + target
+                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
+            end
+        end
+        return total > 0 and done >= total
+    end
+
     if S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
-        S.setCooldown("research", 15)
-        if S.computeSpendableMoney(S.getMoney()) > 0 then
+        local spendable = S.computeSpendableMoney(S.getMoney())
+        if spendable > 0 then
             local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
             local skillsMap = type(mg.Skills) == "table" and mg.Skills or {}
-            local targetZone = nil
-            for i = #DATA.ZONE_KEYS, 1, -1 do
+            local bestPick = nil
+            for i = 1, #DATA.ZONE_KEYS do
                 local zk = DATA.ZONE_KEYS[i]
-                if unlockedMap[zk] == true or i == 1 then
-                    local zs = type(skillsMap[zk]) == "table" and skillsMap[zk] or {}
-                    if (tonumber(zs.NodeCount) or 0) == 0 and not S.isCooling("res_root:" .. zk) then
-                        targetZone = zk
-                        break
+                if i == 1 or unlockedMap[zk] == true or unlockedMap[i] == true then
+                    local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zk]
+                    if type(nodes) == "table" then
+                        local zSkills = type(skillsMap[zk]) == "table" and skillsMap[zk] or {}
+                        local nodeById = {}
+                        for _, n in ipairs(nodes) do
+                            nodeById[n.id] = n
+                        end
+                        for _, n in ipairs(nodes) do
+                            local coolKey = "res_node:" .. zk .. ":" .. n.id
+                            if not S.isCooling(coolKey)
+                                and not isSkillNodeMaxed(zSkills, n)
+                                and isSkillNodeOpen(nodeById, zSkills, n)
+                            then
+                                local curFamLv = math.floor(tonumber(zSkills[n.fam]) or 0)
+                                local famMax = getSkillMax(zk, n.fam)
+                                if curFamLv < famMax and powerGateOpen(zk, n.fam, curFamLv + 1) then
+                                    local cost = getSkillCost(zk, curFamLv, n.fam)
+                                    if cost <= spendable then
+                                        if not bestPick or cost < bestPick.cost then
+                                            bestPick = { zk = zk, node = n, curFamLv = curFamLv, cost = cost, coolKey = coolKey }
+                                        end
+                                    end
+                                end
+                            end
+                        end
                     end
                 end
             end
-            if targetZone then
-                S.setCooldown("res_root:" .. targetZone, 30)
-                S.sendGameEvent("MineBuySkill", targetZone, "NodeCount", "Deposits1")
+            if bestPick then
+                S.setCooldown("research", 2.0)
+                local okBuy = S.sendGameEvent("MineBuySkill", bestPick.zk, bestPick.node.fam, bestPick.node.id)
+                if okBuy then
+                    api.wait(0.35)
+                    local newMg = S.getMineGame()
+                    local newZs = type(newMg.Skills) == "table" and type(newMg.Skills[bestPick.zk]) == "table" and newMg.Skills[bestPick.zk] or {}
+                    local afterLv = math.floor(tonumber(newZs[bestPick.node.fam]) or 0)
+                    if afterLv > bestPick.curFamLv then
+                        S.setCooldown("research", 0.35)
+                    else
+                        S.setCooldown(bestPick.coolKey, 15)
+                        S.setCooldown("research", 1.5)
+                    end
+                else
+                    S.setCooldown(bestPick.coolKey, 15)
+                end
+            else
+                S.setCooldown("research", 6)
             end
+        else
+            S.setCooldown("research", 6)
         end
     end
 
     if S.isControlEnabled("autoUnlockBestZone", config.AutoUnlockBestZone) and not S.isCooling("unlock_zone") then
-        S.setCooldown("unlock_zone", 10)
+        S.setCooldown("unlock_zone", 8)
         local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
+        local skillsMap = type(mg.Skills) == "table" and mg.Skills or {}
         local highestIdx = 1
         local nextLocked = nil
+        local nextIdx = nil
         local nextCost = nil
         for i = 1, #DATA.ZONE_KEYS do
             local zk = DATA.ZONE_KEYS[i]
@@ -965,11 +1101,14 @@ function F.stepSlow()
                 highestIdx = i
             elseif not nextLocked then
                 nextLocked = zk
+                nextIdx = i
                 nextCost = DATA.ZONE_COSTS[zk]
             end
         end
-        if nextLocked and nextCost and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
-            S.setCooldown("zone_buy:" .. nextLocked, 20)
+        local prevZk = nextIdx and ("Z" .. tostring(nextIdx - 1)) or nil
+        local researchGateOk = (not prevZk) or isZoneResearchComplete(skillsMap, prevZk)
+        if nextLocked and nextCost and researchGateOk and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
+            S.setCooldown("zone_buy:" .. nextLocked, 15)
             S.sendGameEvent("MineSelectZone", nextLocked)
         else
             local curZ = S.getZoneNum(mg)

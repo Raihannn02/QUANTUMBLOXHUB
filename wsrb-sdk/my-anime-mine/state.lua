@@ -52,6 +52,8 @@ M.d2 = {
 }
 
 M.dataReady = false
+M.serverLoaded = false
+M.handshakeDone = false
 M.actionsCount = 0
 M.oresSoldCount = 0
 M.eventsClaimedCount = 0
@@ -237,6 +239,8 @@ local function resolveFromRoot(pathArr)
         end
     elseif pathArr[1] == "Data" then
         startIdx = 2
+    else
+        return nil, true
     end
     for i = startIdx, #pathArr do
         local k = pathArr[i]
@@ -317,12 +321,65 @@ function M.bindRemotes()
     local function onSyncPayload(a1, a2, a3, a4)
         -- 1. Official GameState StateSync pattern: ({ ServerLocalReference = {"Players", uid, "Data", ...} }, key, wireVal, opts)
         if type(a1) == "table" and type(a1.ServerLocalReference) == "table" then
-            local targetTbl, otherPlayer = resolveFromRoot(a1.ServerLocalReference)
+            local ref = a1.ServerLocalReference
+            if ref[1] == "Players" and #ref == 1 then
+                local okUid, myUid = pcall(api.get, lp, "UserId")
+                if a2 == nil or (okUid and myUid ~= nil and tostring(a2) ~= tostring(myUid)) then
+                    return
+                end
+                local cleanVal = unwrapWireRefs(a3, 0)
+                if type(cleanVal) == "table" then
+                    local payload = (type(cleanVal.Data) == "table") and cleanVal.Data or cleanVal
+                    if payload.ServerLoaded == true then
+                        M.serverLoaded = true
+                        M.dataReady = true
+                    end
+                    if type(payload.MineGame) == "table" or payload.UnlockedZones ~= nil or payload.Gems ~= nil then
+                        M.dataReady = true
+                    end
+                    deepMerge(M.d2, payload)
+                end
+                return
+            elseif ref[1] == "Stocks" then
+                local sub = tostring(ref[2] or "Pickaxes")
+                M.stocks = M.stocks or {}
+                M.stocks[sub] = M.stocks[sub] or {}
+                local cleanVal = unwrapWireRefs(a3, 0)
+                if a2 ~= nil then
+                    if type(cleanVal) == "table" and type(M.stocks[sub][a2]) == "table" then
+                        deepMerge(M.stocks[sub][a2], cleanVal)
+                    else
+                        M.stocks[sub][a2] = cleanVal
+                    end
+                elseif type(cleanVal) == "table" then
+                    deepMerge(M.stocks[sub], cleanVal)
+                end
+                return
+            end
+
+            local targetTbl, otherPlayer = resolveFromRoot(ref)
             if otherPlayer or type(targetTbl) ~= "table" then
                 return
             end
             local cleanVal = unwrapWireRefs(a3, 0)
+            if #ref == 2 and ref[1] == "Players" and a2 == "Data" and type(cleanVal) == "table" then
+                if cleanVal.ServerLoaded == true then
+                    M.serverLoaded = true
+                    M.dataReady = true
+                end
+                if type(cleanVal.MineGame) == "table" or cleanVal.UnlockedZones ~= nil or cleanVal.Gems ~= nil then
+                    M.dataReady = true
+                end
+                deepMerge(M.d2, cleanVal)
+                return
+            end
             if a2 ~= nil then
+                if a2 == "ServerLoaded" and cleanVal == true then
+                    M.serverLoaded = true
+                    M.dataReady = true
+                elseif a2 == "MineGame" or a2 == "UnlockedZones" or a2 == "Gems" then
+                    M.dataReady = true
+                end
                 if type(cleanVal) == "table" and type(targetTbl[a2]) == "table" then
                     deepMerge(targetTbl[a2], cleanVal)
                 else
@@ -358,13 +415,13 @@ function M.bindRemotes()
         end
     end
 
-    local sync1 = remotes:child("ClientStateSync")
-    local sync2 = remotes:child("ClientStateSyncV2")
+    local sync1 = remotes:wait_for_child("ClientStateSync", 20)
     if sync1 then
         sync1:on(function(...)
             pcall(onSyncPayload, ...)
         end)
     end
+    local sync2 = remotes:child("ClientStateSyncV2")
     if sync2 then
         sync2:on(function(...)
             pcall(onSyncPayload, ...)
@@ -523,6 +580,17 @@ function M.getMyPlotNodes()
     local okUid, myUid = pcall(api.get, lp, "UserId")
     if not okUid or not myUid then
         return {}
+    end
+    local okPlotIdx, plotIdx = pcall(api.get_attribute, lp, "MinePlotIndex")
+    if okPlotIdx and plotIdx ~= nil then
+        local fastPlot = plots:child("MinePlot" .. tostring(plotIdx))
+        if fastPlot then
+            local okOwner, ownerId = pcall(api.get_attribute, fastPlot, "OwnerUserId")
+            if okOwner and ownerId == myUid then
+                local nf = fastPlot:child("Nodes")
+                return nf and nf:children() or {}
+            end
+        end
     end
     for _, plot in plots:children() do
         local okOwner, ownerId = pcall(api.get_attribute, plot, "OwnerUserId")
