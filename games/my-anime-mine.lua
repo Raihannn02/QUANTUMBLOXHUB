@@ -112,7 +112,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.8"
+    local HUB_VERSION = ctx.version or "v2.8.9"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -123,6 +123,8 @@ function M.init(ctx)
 
     -- Auto Trade Index, Auto Trade Item, Trade Priority & Auto Claimed Rewards Index configuration
     mam.autoDetectPrivateServerPlayer = false
+    mam.wantAutoTradeIndex = false
+    mam.wantAutoTradeItem = false
     mam.autoTradeIndex = false
     mam.autoTradeItem = false
     mam.autoClaimIndexRewards = false
@@ -2019,6 +2021,7 @@ function M.init(ctx)
             local completedBatches = 0
             local totalUnitsTradedInRun = 0
             local announcedComplete = false
+            local lastTargetUid = nil
 
             while STATE.alive() and mam.autoTradeIndex and autoTradeRunToken == token do
                 local ready, readyErr = isTradingReady()
@@ -2063,6 +2066,12 @@ function M.init(ctx)
                         break
                     end
 
+                    if lastTargetUid ~= targetPlayer.UserId then
+                        lastTargetUid = targetPlayer.UserId
+                        announcedComplete = false
+                        consecutiveFails = 0
+                    end
+
                     -- Coordinate with Trade Priority & Shared Trade Mutex before starting a batch
                     if type(canRunTradeMode) == "function" then
                         local allowed, waitReason = canRunTradeMode("INDEX", targetPlayer.UserId)
@@ -2097,6 +2106,28 @@ function M.init(ctx)
                     updateStatusQueueCard()
 
                     if not activeZone or #eligible == 0 then
+                        -- In Private Server Auto-Detect mode, rotate to any other player in server who still has pending Index units
+                        if mam.autoDetectPrivateServerPlayer then
+                            local rotated = false
+                            for _, otherP in ipairs(Players:GetPlayers()) do
+                                if otherP ~= LocalPlayer and otherP.UserId ~= targetPlayer.UserId then
+                                    for _, zInfo in ipairs(orderedZones) do
+                                        if #collectTradeableUnits(otherP.UserId, zInfo.key) > 0 then
+                                            mam.targetUserId = otherP.UserId
+                                            mam.targetLabel = formatPlayerOption(otherP) .. " (Auto-Detected)"
+                                            announcedComplete = false
+                                            rotated = true
+                                            break
+                                        end
+                                    end
+                                end
+                                if rotated then break end
+                            end
+                            if rotated then
+                                task.wait(0.5)
+                                continue
+                            end
+                        end
                         clearLiveBatch("AUTO_TRADE_INDEX")
                         local summaryMsg = completedBatches > 0
                             and string.format("All Complete! Sent %d units across %d batch%s (%s). Standing by (toggle ON).",
@@ -2746,6 +2777,12 @@ function M.init(ctx)
                         break
                     end
 
+                    if lastTargetUid ~= targetPlayer.UserId then
+                        lastTargetUid = targetPlayer.UserId
+                        announcedComplete = false
+                        consecutiveFails = 0
+                    end
+
                     -- Coordinate with Trade Priority & Shared Trade Mutex before starting a batch
                     if type(canRunTradeMode) == "function" then
                         local allowed, waitReason = canRunTradeMode("ITEM", targetPlayer.UserId)
@@ -2866,7 +2903,7 @@ function M.init(ctx)
         return {}
     end
 
-    local function refreshPlayerList()
+    local function refreshPlayerList(joinedPlayer)
         if mam.remoteTargetName and mam.remoteTargetName ~= "" and not mam.targetUserId then
             local q = string.lower(mam.remoteTargetName)
             for _, p in ipairs(Players:GetPlayers()) do
@@ -2877,9 +2914,17 @@ function M.init(ctx)
                 end
             end
         end
-        -- FIX 2: Auto Detect Player in Private Server (pick first available player deterministically)
+        -- FIX 7: Auto Detect Player (Private Server) — integrate fully with Auto Trade Index & Auto Trade Item
         if mam.autoDetectPrivateServerPlayer then
             local currentTarget = mam.targetUserId and findPlayerByUserId(mam.targetUserId) or nil
+            -- If a new player just joined and we either have no target or current target has no pending Index work, switch to them
+            if joinedPlayer and joinedPlayer ~= LocalPlayer and joinedPlayer.Parent then
+                if not currentTarget or (mam.wantAutoTradeIndex and not hasPendingIndexWork(currentTarget.UserId)) then
+                    currentTarget = joinedPlayer
+                    mam.targetUserId = joinedPlayer.UserId
+                    mam.targetLabel = formatPlayerOption(joinedPlayer) .. " (Auto-Detected)"
+                end
+            end
             if not currentTarget then
                 local candidates = {}
                 for _, p in ipairs(Players:GetPlayers()) do
@@ -2890,13 +2935,33 @@ function M.init(ctx)
                 table.sort(candidates, function(a, b)
                     return a.UserId < b.UserId
                 end)
-                if #candidates > 0 then
-                    local picked = candidates[1]
+                local picked = nil
+                if mam.wantAutoTradeIndex then
+                    for _, cand in ipairs(candidates) do
+                        if hasPendingIndexWork(cand.UserId) then
+                            picked = cand
+                            break
+                        end
+                    end
+                end
+                picked = picked or candidates[1]
+                if picked then
                     mam.targetUserId = picked.UserId
                     mam.targetLabel = formatPlayerOption(picked) .. " (Auto-Detected)"
                 else
                     mam.targetUserId = nil
                     mam.targetLabel = "Waiting for player in Private Server..."
+                end
+            end
+            -- Automatically resume Auto Trade Index / Item loops whenever a valid target is detected
+            if mam.targetUserId then
+                if mam.wantAutoTradeIndex and not mam.autoTradeIndex then
+                    mam.autoTradeIndex = true
+                    startAutoTradeLoop()
+                end
+                if mam.wantAutoTradeItem and not mam.autoTradeItem then
+                    mam.autoTradeItem = true
+                    startAutoTradeItemLoop()
                 end
             end
         end
@@ -5669,7 +5734,7 @@ function M.init(ctx)
                         cooldownUntil.trialClaim = now + (claimedTrial and 8 or 25)
                     end
 
-                    -- 8. Smart Trial (official MineTrialConfig.Unlocked + IsMax + MineTrialStart — zero spam if locked/active/maxed)
+                    -- 8. Smart Infinity Trial (FIX 8: strictly 1x per official game daily reset cycle via MineTrialConfig.DayIndex + SecondsToNextDay)
                     if mam.smartTrial and (cooldownUntil.smartTrial or 0) <= now then
                         local busyTrading = currentSession ~= nil or tradeSessionOwner ~= nil
                         if not busyTrading and not sellTravelActive then
@@ -5682,17 +5747,40 @@ function M.init(ctx)
                                 else
                                     local sc = getModule("ServerClock")
                                     local nowUnix = (type(sc) == "table" and type(sc.Now) == "function" and select(2, pcall(sc.Now))) or os.time()
+                                    local dayIdx = (type(trialCfg.DayIndex) == "function" and select(2, pcall(trialCfg.DayIndex, nowUnix))) or math.floor(nowUnix / 86400)
+                                    local secsToReset = (type(trialCfg.SecondsToNextDay) == "function" and select(2, pcall(trialCfg.SecondsToNextDay, nowUnix))) or (86400 - (nowUnix % 86400))
+
+                                    local genv = (type(getgenv) == "function" and getgenv()) or _G
+                                    local persistedDay = tonumber(genv.__QBX_TRIAL_DONE_DAY)
                                     local attempt = type(trialData.Attempt) == "table" and trialData.Attempt or nil
                                     local endsAt = attempt and (tonumber(attempt.EndsAt) or 0) or 0
-                                    local isMaxed = type(trialCfg.IsMax) == "function" and select(2, pcall(trialCfg.IsMax, trialData)) == true
+                                    local attemptDay = attempt and tonumber(attempt.Day or attempt.DayIndex) or nil
+                                    local trialDay = tonumber(trialData.Day or trialData.DayIndex or trialData.LastDay)
+                                    local dayBest = tonumber(trialData.DayBest) or 0
+
+                                    local alreadyRanToday = (PR.smartTrialDoneDay == dayIdx)
+                                        or (persistedDay == dayIdx)
+                                        or (attemptDay == dayIdx)
+                                        or (dayBest > 0 and (trialDay == nil or trialDay == dayIdx))
+                                        or (trialDay == dayIdx and (tonumber(trialData.BestPoints) or 0) > 0)
+
                                     if endsAt > nowUnix then
-                                        cooldownUntil.smartTrial = now + math.min(60, math.max(10, endsAt - nowUnix))
-                                    elseif isMaxed then
-                                        cooldownUntil.smartTrial = now + 120
+                                        -- Currently inside active trial: mark today done and wait for attempt to end
+                                        PR.smartTrialDoneDay = dayIdx
+                                        genv.__QBX_TRIAL_DONE_DAY = dayIdx
+                                        cooldownUntil.smartTrial = now + math.min(60, math.max(10, endsAt - nowUnix + 3))
+                                    elseif alreadyRanToday then
+                                        -- Daily 1x quota already used for this cycle: wait until game daily reset timer reaches 0
+                                        PR.smartTrialDoneDay = dayIdx
+                                        genv.__QBX_TRIAL_DONE_DAY = dayIdx
+                                        cooldownUntil.smartTrial = now + math.min(300, math.max(15, secsToReset + 2))
                                     else
+                                        -- Reset cycle is fresh (0 runs today): start Smart Infinity Trial exactly once
                                         local startEv = (type(trialCfg.Events) == "table" and trialCfg.Events.Start) or "MineTrialStart"
                                         sendGameEvent(startEv)
-                                        cooldownUntil.smartTrial = now + 45
+                                        PR.smartTrialDoneDay = dayIdx
+                                        genv.__QBX_TRIAL_DONE_DAY = dayIdx
+                                        cooldownUntil.smartTrial = now + 120
                                     end
                                 end
                             else
@@ -6124,6 +6212,7 @@ function M.init(ctx)
         end
 
         local nextIndex = controls.autoTradeIndex == true
+        mam.wantAutoTradeIndex = nextIndex
         if nextIndex and not mam.autoTradeIndex then
             mam.autoTradeIndex = true
             startAutoTradeLoop()
@@ -6148,6 +6237,7 @@ function M.init(ctx)
         end
 
         local nextItemTrade = controls.autoTradeItems == true
+        mam.wantAutoTradeItem = nextItemTrade
         if nextItemTrade and not mam.autoTradeItem then
             mam.autoTradeItem = true
             startAutoTradeItemLoop()
@@ -6503,10 +6593,10 @@ function M.init(ctx)
         end
     end)
 
-    STATE.connect(Players.PlayerAdded, function()
+    STATE.connect(Players.PlayerAdded, function(joined)
         task.delay(0.5, function()
             if STATE.alive() then
-                refreshPlayerList()
+                refreshPlayerList(joined)
             end
         end)
     end)

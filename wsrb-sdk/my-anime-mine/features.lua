@@ -616,16 +616,35 @@ local function runRewardsAndTradePass()
         if not isTrialOpen then
             S.setCooldown("trial_start", 60)
         else
-            local attempt = type(mg.Trial) == "table" and type(mg.Trial.Attempt) == "table" and mg.Trial.Attempt or nil
+            local nowUnix = api.time()
+            local dayIdx = math.floor(nowUnix / 86400)
+            local secsToReset = 86400 - (nowUnix % 86400)
+            local trial = type(mg.Trial) == "table" and mg.Trial or {}
+            local attempt = type(trial.Attempt) == "table" and trial.Attempt or nil
             local endsAt = attempt and tonumber(attempt.EndsAt) or 0
-            local bestTier = type(mg.Trial) == "table" and (tonumber(mg.Trial.Best) or 0) or 0
-            if endsAt > api.time() then
-                S.setCooldown("trial_start", math.min(60, math.max(12, endsAt - api.time())))
-            elseif bestTier >= 12 then
-                S.setCooldown("trial_start", 120)
+            local attemptDay = attempt and tonumber(attempt.Day or attempt.DayIndex) or nil
+            local trialDay = tonumber(trial.Day or trial.DayIndex or trial.LastDay)
+            local dayBest = tonumber(trial.DayBest) or 0
+            local rememberedDay = tonumber(api.recall("qbx_trial_done_day"))
+            local alreadyRanToday = (S.smartTrialDoneDay == dayIdx)
+                or (rememberedDay == dayIdx)
+                or (attemptDay == dayIdx)
+                or (dayBest > 0 and (trialDay == nil or trialDay == dayIdx))
+                or (trialDay == dayIdx and (tonumber(trial.BestPoints) or 0) > 0)
+
+            if endsAt > nowUnix then
+                S.smartTrialDoneDay = dayIdx
+                api.remember("qbx_trial_done_day", tostring(dayIdx))
+                S.setCooldown("trial_start", math.min(60, math.max(12, endsAt - nowUnix + 3)))
+            elseif alreadyRanToday then
+                S.smartTrialDoneDay = dayIdx
+                api.remember("qbx_trial_done_day", tostring(dayIdx))
+                S.setCooldown("trial_start", math.min(300, math.max(15, secsToReset + 2)))
             else
                 S.sendGameEvent("MineTrialStart")
-                S.setCooldown("trial_start", 45)
+                S.smartTrialDoneDay = dayIdx
+                api.remember("qbx_trial_done_day", tostring(dayIdx))
+                S.setCooldown("trial_start", 120)
             end
         end
     end
