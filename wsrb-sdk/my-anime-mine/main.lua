@@ -184,7 +184,7 @@ local function updateWsrbTrackStats()
     local mg = S.getMineGame()
     local cash = S.getMoney()
     local cashDisp = "$" .. S.formatNumber(cash)
-    local cashQid = (cash > 0) and (cash / 1e48) or 0
+    local cashSpd = (cash > 0) and (cash / 1e54) or 0
     local gems = tonumber(mg.Gems) or 0
     local zoneNum = S.getZoneNum(mg)
     local zoneStr = "Zone " .. tostring(zoneNum)
@@ -193,7 +193,7 @@ local function updateWsrbTrackStats()
 
     S.setStat("Zone", zoneStr)
     S.setStat("ZoneNum", zoneNum)
-    S.setStat("CashQid", cashQid)
+    S.setStat("CashSpd", cashSpd)
     S.setStat("CashDisplay", cashDisp)
     S.setStat("Gems", gems)
     S.setStat("Scrolls", scrolls)
