@@ -4,7 +4,7 @@
 
 QUANTUMBLOXHUB memisahkan secara ketat **2 jalur runtime independen** agar pembaruan pada salah satu platform **tidak pernah merusak atau mengganggu** platform lainnya:
 
-- **Track A — Executor Scripts (Windows `Real` / `Wave` / `AWP` & Android `Arceus X` / `Delta` / Redfinger):**
+- **Track A — Executor Scripts (Windows `Real` / `Wave` / `AWP` & Android `Arceus X` / `Delta` / `Codex`):**
   - Menggunakan `main.lua` + `core/*` + `games/<slug>.lua` (Lua executor penuh dengan `game`, `task`, `getgenv`, `loadstring`).
   - **Satu-satunya format loader resmi (2 baris):**
     ```lua

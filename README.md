@@ -10,7 +10,7 @@ QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud H
 
 | Track | Target Platform | Codebase | Control & Monitoring |
 | :--- | :--- | :--- | :--- |
-| **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, Redfinger, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
+| **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, `Codex`, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
 | **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `~1.0–1.7 tabs`) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes; license verify only, zero double telemetry, counted exclusively in `Global SDK Users`) |
 
 ---
@@ -47,7 +47,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 ## Key Capabilities
 
 ### 1. Minimalist In-Game Workspace HUD (`core/hud.lua` — Track A)
-- **Responsive Multi-Tab & Mobile Ready:** Starts cleanly in compact/minimized mode on narrow viewports so multi-tab Android/Redfinger instances are never obstructed, and scales smoothly on desktop via `UIScale` + `ViewportSize`.
+- **Responsive Multi-Tab & Mobile Ready:** Starts cleanly in compact/minimized mode on narrow viewports so multi-tab Android instances are never obstructed, and scales smoothly on desktop via `UIScale` + `ViewportSize`.
 - **Pure-Executor HUD Bridge (Adonis-Safe):** Updates FPS, Ping, Session Runtime, and 6-Tile Player Stats without `hookmetamethod` / `__namecall`.
 
 ### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
