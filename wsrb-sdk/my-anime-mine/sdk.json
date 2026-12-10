@@ -28,7 +28,7 @@
     },
     {
       "title": "Summon & Enchant",
-      "help": "Spend Summon Scrolls and Enchant Dice up to your target tier."
+      "help": "Roll Enchant Dice up to your target tier and equip best enchants."
     },
     {
       "title": "Progress & Trial",
@@ -36,7 +36,7 @@
     },
     {
       "title": "Rewards & Trade",
-      "help": "Index/Daily/Mailbox/Event/Group rewards, codes, gift auto-decline, and player trading."
+      "help": "Index/Daily/Mailbox/Event rewards, codes, Auto Trade Index, Auto Trade Items (0 = All), and Auto Accept Trade."
     }
   ],
   "settings": [
@@ -94,13 +94,6 @@
       "section": "Mining Farm"
     },
     {
-      "key": "AutoFocusCrew",
-      "label": "Auto Focus Crew on Special Rocks",
-      "kind": "toggle",
-      "default": false,
-      "section": "Mining Farm"
-    },
-    {
       "key": "AutoCompleteTutorial",
       "label": "Auto Tutorial (New Accounts)",
       "kind": "toggle",
@@ -122,13 +115,6 @@
       "max": 120,
       "step": 5,
       "default": 30,
-      "section": "Auto Sell"
-    },
-    {
-      "key": "StayAtSellStand",
-      "label": "Stay at Sell Stand",
-      "kind": "toggle",
-      "default": false,
       "section": "Auto Sell"
     },
     {
@@ -324,13 +310,6 @@
       "section": "Upgrades & Mutation"
     },
     {
-      "key": "AutoSummon",
-      "label": "Auto Summon (Uses Scrolls)",
-      "kind": "toggle",
-      "default": false,
-      "section": "Summon & Enchant"
-    },
-    {
       "key": "AutoRollEnchant",
       "label": "Auto Roll Enchant Until Target",
       "kind": "toggle",
@@ -365,13 +344,6 @@
     {
       "key": "AutoEquipBestEnchants",
       "label": "Auto Equip Best Enchants",
-      "kind": "toggle",
-      "default": false,
-      "section": "Summon & Enchant"
-    },
-    {
-      "key": "RollSummonX10",
-      "label": "Roll / Summon x10",
       "kind": "toggle",
       "default": false,
       "section": "Summon & Enchant"
@@ -413,21 +385,7 @@
     },
     {
       "key": "SmartTrial",
-      "label": "Smart Trial",
-      "kind": "toggle",
-      "default": false,
-      "section": "Progress & Trial"
-    },
-    {
-      "key": "AutoClaimTrial",
-      "label": "Auto Claim Trial",
-      "kind": "toggle",
-      "default": false,
-      "section": "Progress & Trial"
-    },
-    {
-      "key": "AutoExpandPlotAnnex",
-      "label": "Auto Expand Plot (Annex)",
+      "label": "Smart Infinity Trial (Daily 1x + Claim)",
       "kind": "toggle",
       "default": false,
       "section": "Progress & Trial"
@@ -441,7 +399,14 @@
     },
     {
       "key": "AutoClaimRewards",
-      "label": "Auto Claim All Rewards (Index/Mail/Daily/Spin)",
+      "label": "Auto Claim Rewards (Mail/Daily/Spin)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "AutoClaimIndexRewards",
+      "label": "Auto Claim Index Rewards",
       "kind": "toggle",
       "default": true,
       "section": "Rewards & Trade"
@@ -461,17 +426,11 @@
       "section": "Rewards & Trade"
     },
     {
-      "key": "AutoDeclineGifts",
-      "label": "Auto Decline Gift Requests",
-      "kind": "toggle",
-      "default": false,
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "AutoDetectPrivateServerPlayer",
-      "label": "Auto Detect Player (Private Server)",
-      "kind": "toggle",
-      "default": false,
+      "key": "TargetTradePlayer",
+      "label": "Target Trade Username",
+      "kind": "text",
+      "format": "username",
+      "default": "",
       "section": "Rewards & Trade"
     },
     {
@@ -482,12 +441,117 @@
       "section": "Rewards & Trade"
     },
     {
-      "key": "TargetTradePlayer",
-      "label": "Target Trade Username",
-      "kind": "text",
-      "format": "username",
-      "default": "",
+      "key": "AutoTradeIndex",
+      "label": "Auto Trade Index",
+      "kind": "toggle",
+      "default": false,
       "section": "Rewards & Trade"
+    },
+    {
+      "key": "TradeIndexZones",
+      "label": "Trade Index Zones",
+      "kind": "set",
+      "options": [
+        "Z1",
+        "Z2",
+        "Z3",
+        "Z4",
+        "Z5",
+        "Z6",
+        "Z7",
+        "Z8",
+        "Z9",
+        "Z10",
+        "Z11",
+        "Z12",
+        "Z13",
+        "Z14",
+        "Z15",
+        "Z16"
+      ],
+      "default": [],
+      "section": "Rewards & Trade",
+      "help": "Leave empty to include all zones, or pick specific zones (Z1-Z16)."
+    },
+    {
+      "key": "TradeIndexRarities",
+      "label": "Trade Index Rarities",
+      "kind": "set",
+      "options": [
+        "Common",
+        "Uncommon",
+        "Rare",
+        "Epic",
+        "Legendary",
+        "Mythical",
+        "Exotic",
+        "Secret",
+        "Divine",
+        "Limited",
+        "Scaled"
+      ],
+      "default": [
+        "Mythical",
+        "Exotic",
+        "Limited"
+      ],
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "TradeIndexAmount",
+      "label": "Trade Index Quantity (Per Unit)",
+      "kind": "number",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "default": 1,
+      "section": "Rewards & Trade",
+      "help": "Set 1 for safe index transfer, or 0 to send all eligible copies."
+    },
+    {
+      "key": "AutoTradeItems",
+      "label": "Auto Trade Items",
+      "kind": "toggle",
+      "default": false,
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "TradeItemsToSend",
+      "label": "Items To Trade",
+      "kind": "set",
+      "options": [
+        "Gems",
+        "Enchanted Dice",
+        "Summon Scroll",
+        "Character Luck Potion",
+        "Character Luck Potion II",
+        "Enchant Luck Potion",
+        "Mythic Luck Potion",
+        "Ore Elixir",
+        "Ore Elixir II",
+        "Unearth Elixir",
+        "Ace Key",
+        "Food Key",
+        "Gear Key",
+        "Godly Dice"
+      ],
+      "default": [
+        "Gems",
+        "Enchanted Dice",
+        "Summon Scroll"
+      ],
+      "section": "Rewards & Trade"
+    },
+    {
+      "key": "TradeItemAmount",
+      "label": "Trade Item Amount (0 = All)",
+      "kind": "number",
+      "min": 0,
+      "max": 10000000,
+      "step": 1,
+      "default": 0,
+      "section": "Rewards & Trade",
+      "help": "Default 0 sends ALL available stock of each selected item; enter a number > 0 to send an exact amount."
     }
   ],
   "stats": [
@@ -1004,10 +1068,7 @@
       "class": "Player",
       "props": [
         "UserId"
-      ],
-      "when": {
-        "AutoAcceptTrade": true
-      }
+      ]
     },
     {
       "keep": [

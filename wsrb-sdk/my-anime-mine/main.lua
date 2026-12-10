@@ -195,14 +195,16 @@ local function hasAnyActiveSetting()
         or config.UpgradeWalkSpeed == true
         or config.UpgradeMiningSpeed == true
         or config.AutoRollMutation == true
-        or config.AutoSummon == true
         or config.AutoRollEnchant == true
         or config.AutoResearch == true
         or config.AutoUnlockBestZone == true
         or config.AutoClaimRewards == true
+        or config.AutoClaimIndexRewards == true
         or config.AutoEventClaim == true
-        or config.AutoClaimTrial == true
         or config.SmartTrial == true
+        or config.AutoTradeIndex == true
+        or config.AutoTradeItems == true
+        or config.AutoAcceptTrade == true
 end
 
 local function updateWsrbTrackStats()
