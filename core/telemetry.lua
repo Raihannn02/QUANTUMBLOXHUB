@@ -17,8 +17,10 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 35
-local DEFAULT_IDLE_INTERVAL = 55
+local DEFAULT_ACTIVE_INTERVAL = 25
+local DEFAULT_IDLE_INTERVAL = 45
+local HEADLESS_ACTIVE_INTERVAL = 35
+local HEADLESS_IDLE_INTERVAL = 55
 local MIN_INTERVAL = 15
 
 local function createTelemetry(STATE, defaultGameId)
@@ -74,8 +76,11 @@ local function createTelemetry(STATE, defaultGameId)
             return nil
         end
         local endpoint = (type(cfg.Endpoint) == "string" and cfg.Endpoint ~= "") and cfg.Endpoint or DEFAULT_ENDPOINT
-        local activeInterval = math.max(MIN_INTERVAL, tonumber(cfg.HeartbeatInterval) or DEFAULT_ACTIVE_INTERVAL)
-        local idleInterval = math.max(activeInterval, tonumber(cfg.IdleInterval) or DEFAULT_IDLE_INTERVAL)
+        local isHeadless = (genv.QBH_HEADLESS == true) or (_G and _G.QBH_HEADLESS == true)
+        local defaultActive = isHeadless and HEADLESS_ACTIVE_INTERVAL or DEFAULT_ACTIVE_INTERVAL
+        local defaultIdle = isHeadless and HEADLESS_IDLE_INTERVAL or DEFAULT_IDLE_INTERVAL
+        local activeInterval = math.max(MIN_INTERVAL, tonumber(cfg.HeartbeatInterval) or defaultActive)
+        local idleInterval = math.max(activeInterval, tonumber(cfg.IdleInterval) or defaultIdle)
         return {
             apiKey = apiKey,
             endpoint = endpoint,
@@ -330,13 +335,13 @@ local function createTelemetry(STATE, defaultGameId)
             return true
         end
 
-        -- Bounded exponential backoff on 429 / 5xx / transient network errors (10s -> 20s -> 40s -> 60s max)
+        -- Bounded exponential backoff on 429 / 5xx / transient network errors (15s -> 30s -> 60s -> 90s max)
         consecutiveErrors = math.min(consecutiveErrors + 1, 5)
         local retryAfter = 0
         if okReq and type(res) == "table" and type(res.Headers) == "table" then
             retryAfter = tonumber(res.Headers["Retry-After"] or res.Headers["retry-after"]) or 0
         end
-        local backoff = math.max(retryAfter, math.min(60, 10 * (2 ^ (consecutiveErrors - 1))))
+        local backoff = math.max(retryAfter, math.min(90, 15 * (2 ^ (consecutiveErrors - 1))))
         nextAllowedPushAt = os.clock() + backoff
         telemetry.lastError = statusCode > 0 and ("HTTP " .. tostring(statusCode)) or tostring(res)
         return false
@@ -468,7 +473,7 @@ local function createTelemetry(STATE, defaultGameId)
         -- Adaptive heartbeat loop (only collects metrics when a push window is actually due —
         -- eliminates 2-second inventory scan + GC/thread storms on multi-instance Android cloud phones)
         STATE.spawn(function()
-            task.wait(1.2)
+            task.wait(1.2 + (math.random() * 2.5))
             local lastCheckedAt = 0
             while STATE.alive() and genv.__QBH_TELEMETRY_TOKEN__ == runToken do
                 local cfg = readConfig()

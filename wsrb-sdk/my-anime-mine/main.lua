@@ -10,7 +10,7 @@ local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
 local TELEMETRY_URL = DASHBOARD_URL .. "/api/telemetry/push"
 local GAME_ID = "my-anime-mine"
 
-local function httpJson(url, payload, extraHeaders)
+local function httpJson(url, payload, extraHeaders, maxAttempts)
     local headers = {
         ["Content-Type"] = "application/json",
         ["Accept"] = "application/json",
@@ -21,7 +21,8 @@ local function httpJson(url, payload, extraHeaders)
         end
     end
     local body = api.json_encode(payload)
-    for attempt = 1, 3 do
+    local attempts = math.max(1, tonumber(maxAttempts) or 3)
+    for attempt = 1, attempts do
         local ok, reply = pcall(api.http, {
             url = url,
             method = "POST",
@@ -35,14 +36,20 @@ local function httpJson(url, payload, extraHeaders)
                 return true, status, (okDec and type(data) == "table") and data or {}
             end
             if status == 429 or status >= 500 then
-                local waitSec = tonumber(reply.headers and reply.headers["retry-after"]) or (attempt * 2)
-                api.wait(math.min(10, math.max(1, waitSec)))
+                if attempt < attempts then
+                    local waitSec = tonumber(reply.headers and reply.headers["retry-after"]) or (attempt * 2)
+                    api.wait(math.min(10, math.max(1, waitSec)))
+                else
+                    return false, status, {}
+                end
             else
                 local okDec, data = pcall(api.json_decode, tostring(reply.body or "{}"))
                 return false, status, (okDec and type(data) == "table") and data or {}
             end
         else
-            api.wait(attempt * 1.5)
+            if attempt < attempts then
+                api.wait(attempt * 1.5)
+            end
         end
     end
     return false, 0, {}
@@ -247,7 +254,7 @@ local function pushTelemetry()
     S.setStatus(active and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
     S.setInfo(string.format("Cash $%s | Gems %s | Units %d", S.formatNumber(cash), S.formatNumber(gems), unitsOwned))
 
-    local ok, _, parsed = httpJson(TELEMETRY_URL, {
+    local ok, httpStatus, parsed = httpJson(TELEMETRY_URL, {
         gameId = GAME_ID,
         placeId = api.place_id(),
         username = username,
@@ -269,26 +276,48 @@ local function pushTelemetry()
         serverPlayers = playerList,
     }, {
         ["x-api-key"] = licenseKey,
-    })
+    }, 1)
 
-    if ok and type(parsed) == "table" and type(parsed.remoteConfig) == "table" then
-        local rev = tonumber(parsed.remoteConfig.revision) or 0
-        if rev ~= S.remoteRev then
-            S.remoteRev = rev
-            S.controls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
-            S.setStat("RemoteRev", rev)
-            F.handleOneShotNonces()
-            S.setStatus(hasAnyActiveControl() and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
+    if ok and type(parsed) == "table" then
+        if type(parsed.remoteConfig) == "table" then
+            local rev = tonumber(parsed.remoteConfig.revision) or 0
+            if rev ~= S.remoteRev then
+                S.remoteRev = rev
+                S.controls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
+                S.setStat("RemoteRev", rev)
+                F.handleOneShotNonces()
+                S.setStatus(hasAnyActiveControl() and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
+            end
         end
+        return true, httpStatus
     end
+    return false, httpStatus
 end
 
-pushTelemetry()
+local telemetryErrStreak = 0
+local nextTelemetryPushAt = 0
+api.wait(0.2 + (math.random(0, 200) / 100))
+pcall(pushTelemetry)
 api.spawn(function()
     while true do
-        local interval = hasAnyActiveControl() and 15 or 25
-        api.wait(interval)
-        pcall(pushTelemetry)
+        local baseInterval = hasAnyActiveControl() and 25 or 45
+        local jitter = math.random(0, 200) / 100
+        api.wait(baseInterval + jitter)
+        local nowTs = api.now()
+        if nowTs >= nextTelemetryPushAt then
+            local okCall, okPush, status = pcall(pushTelemetry)
+            if okCall and okPush then
+                telemetryErrStreak = 0
+                nextTelemetryPushAt = 0
+            else
+                telemetryErrStreak = math.min(telemetryErrStreak + 1, 5)
+                local backoff = math.min(90, 15 * (2 ^ (telemetryErrStreak - 1)))
+                nextTelemetryPushAt = api.now() + backoff
+                if tonumber(status) == 429 or (tonumber(status) or 0) >= 500 then
+                    S.setStatus("Sync backoff (" .. tostring(backoff) .. "s)")
+                end
+            end
+        end
     end
 end)
 
