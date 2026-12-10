@@ -477,21 +477,24 @@
             "label": "Soul King Total",
             "value": "sum(SoulKingTotal)",
             "format": "int",
-            "sub": "Owned Divine fighters · {accounts} accounts"
+            "sub": "Owned Divine fighters · {accounts} accounts",
+            "image": 111612314676531
           },
           {
             "type": "stat",
             "label": "Secret Fighters Total",
             "value": "sum(SecretFighters)",
             "format": "int",
-            "sub": "Owned Secret fighters · +{gained(SecretFighters)|int} gained"
+            "sub": "Owned Secret fighters · +{gained(SecretFighters)|int} gained",
+            "image": 125703801858456
           },
           {
             "type": "stat",
             "label": "Unopened Secret Items Total",
             "value": "sum(UnopenedSecretItems)",
             "format": "int",
-            "sub": "Eligible item stacks · +{gained(UnopenedSecretItems)|int} gained"
+            "sub": "Eligible item stacks · +{gained(UnopenedSecretItems)|int} gained",
+            "image": 114897583276697
           }
         ]
       },
