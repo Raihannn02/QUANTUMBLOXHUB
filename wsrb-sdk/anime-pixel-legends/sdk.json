@@ -2,11 +2,11 @@
   "sdk": 1,
   "name": "QUANTUMBLOXHUB Anime Pixel Legends",
   "places": [127888232241302],
-  "start": "loaded",
+  "start": "player",
   "sections": [
     {
       "title": "Starter & Codes",
-      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running. Auto-completes tutorial (+500 Gems) and redeems active codes."
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running (1x license check only). Configure all automation settings directly in W Service."
     },
     {
       "title": "Farm & Battle",
@@ -44,14 +44,6 @@
       "kind": "secret",
       "section": "Starter & Codes",
       "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
-    },
-    {
-      "key": "FollowWebRemote",
-      "label": "Follow Web Remote Config",
-      "kind": "toggle",
-      "default": true,
-      "section": "Starter & Codes",
-      "help": "Automatically follow any profile assigned to this account on QUANTUMBLOXHUB Dashboard."
     },
     {
       "key": "FinishTutorial",
@@ -395,7 +387,7 @@
   ],
   "stats": [
     { "name": "License", "numeric": false },
-    { "name": "RemoteRev", "numeric": true },
+    { "name": "PowerDisplay", "numeric": false },
     { "name": "Mode", "numeric": false },
     { "name": "World", "numeric": false },
     { "name": "Wave", "numeric": true },
@@ -418,7 +410,7 @@
     { "title": "Power Growth / Hour", "kind": "line", "stats": ["Power"], "agg": "gain" }
   ],
   "track": {
-    "columns": ["License", "Mode", "Power", "Gems", "Wave", "Net kbps"],
+    "columns": ["License", "Mode", "PowerDisplay", "Gems", "Wave", "Net kbps"],
     "theme": {
       "colors": {
         "bg": "#070b14",
@@ -462,6 +454,7 @@
             "type": "stat",
             "label": "Total Team Power",
             "value": "sum(Power)",
+            "format": "compact",
             "sub": "Max {max(Power)|compact} · Avg wave {avg(Wave)|int}",
             "image": 83085690604602
           },
@@ -544,7 +537,7 @@
             "type": "table",
             "span": 7,
             "title": "Top Accounts",
-            "stats": ["Mode", "Wave", "Power", "Gems", "HighRarity", "Actions"],
+            "stats": ["Mode", "Wave", "PowerDisplay", "Gems", "HighRarity", "Actions"],
             "sort": "Power",
             "order": "desc",
             "limit": 25

@@ -125,6 +125,20 @@ return {
         "RELEASE", "MINING", "ANIME", "1000LIKES", "10KLIKES", "50KLIKES",
         "100KLIKES", "UPDATE1", "UPDATE2", "UPDATE3", "UPDATE4",
     },
+    CORE_MAX = {
+        Tap = 48,
+        Slots = 8,
+    },
+    TRIAL_THRESHOLDS = { 400, 800, 2000, 4000, 8000, 20000, 48000, 120000, 320000, 800000, 2000000, 4000000 },
+    TRIAL_LADDERS = {
+        Z10 = { zone = 10, prefix = "T" },
+        Z11 = { zone = 11, prefix = "Z11T" },
+        Z12 = { zone = 12, prefix = "Z12T" },
+        Z13 = { zone = 13, prefix = "Z13T" },
+        Z14 = { zone = 14, prefix = "Z14T" },
+        Z15 = { zone = 15, prefix = "Z15T" },
+        Z16 = { zone = 16, prefix = "Z16T" },
+    },
     -- Starter + notable character tiers/rarities from MineCharacterCatalog
     CHARS = {
         ["Adult Hunter"] = { r = "Epic", t = 29 },

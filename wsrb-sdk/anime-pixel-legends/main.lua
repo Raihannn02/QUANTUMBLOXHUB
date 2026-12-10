@@ -1,14 +1,15 @@
 -- QUANTUMBLOXHUB — W Service (wsrb.org) Native SDK Bundle: Anime Pixel Legends
--- Full-parity modular SDK runner (~1.0-1.2 tabs, 0 game LocalScripts, Track Stats enabled).
+-- Full-parity modular SDK runner (~1.0-1.2 tabs, 0 game LocalScripts, W Service Track Stats only).
+-- Connects 1x at startup solely to verify LicenseKey (no dashboard telemetry polling).
 
 local S = require("./state")
 local F = require("./features")
 local DATA = S.DATA
 
-local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
-local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
-local TELEMETRY_URL = DASHBOARD_URL .. "/api/telemetry/push"
-local GAME_ID = "anime-pixel-legends"
+-- Bind remotes FIRST before HTTP verify so initial Data replication is never missed.
+S.bindRemotes()
+
+local VERIFY_URL = "https://quantumbloxhub-dashboard.vercel.app/api/licenses/verify"
 
 local function httpJson(url, payload, extraHeaders, maxAttempts)
     local headers = {
@@ -55,15 +56,6 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
     return false, 0, {}
 end
 
-local function fastHash(str)
-    local h = 5381
-    local s = tostring(str or "")
-    for i = 1, #s do
-        h = (h * 33 + string.byte(s, i)) % 4294967296
-    end
-    return string.format("%08x_%d", h, #s)
-end
-
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     S.setStatus("Missing LicenseKey")
@@ -108,86 +100,162 @@ elseif type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
     api.remember("qbx_proof_" .. licenseKey, savedProof)
 end
 
-if config.FollowWebRemote then
-    local rawCachedRc = api.recall("qbx_rc_apl_" .. username)
-    if type(rawCachedRc) == "string" and #rawCachedRc > 2 then
-        local okRc, rc = pcall(api.json_decode, rawCachedRc)
-        if okRc and type(rc) == "table" and tonumber(rc.revision) and tonumber(rc.revision) > 0 then
-            S.remoteRev = tonumber(rc.revision)
-            S.cfg = type(rc.cfg) == "table" and rc.cfg or {}
-            S.setStat("RemoteRev", S.remoteRev)
-        end
-    end
-end
-
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
-S.setStatus("Binding remotes...")
-S.bindRemotes()
 
-local startedAt = api.now()
 local lastInvSig = ""
 
 local function hasAnyActiveApl()
-    if S.remoteRev <= 0 or not config.FollowWebRemote then
-        return config.FinishTutorial or config.AutoClaimCodes or config.AutoStory or config.AutoBattle or config.AutoFreeSummon or config.AutoEquipSmartTeam or config.AutoClaimRewards or config.AutoGuildCheckIn
-    end
-    for _, v in pairs(S.cfg) do
-        if v == true then
-            return true
-        end
-    end
-    return false
+    return config.FinishTutorial
+        or config.AutoClaimCodes
+        or config.AutoStory
+        or config.AutoBattle
+        or config.AutoFreeSummon
+        or config.AutoGemSummon
+        or config.AutoClaimRewards
+        or config.AutoEquipSmartTeam
+        or config.AutoGuildCheckIn
 end
 
-local function updateInventoryAndCounts(d)
+local function updateTrackInventory(d)
     local fighters = 0
     local highRarity = 0
     local wsrbInv = {}
     local sigParts = {}
 
+    local function pushItem(entry, sig)
+        if #wsrbInv < 200 then
+            table.insert(wsrbInv, entry)
+            table.insert(sigParts, sig)
+        end
+    end
+
+    if (tonumber(d.ore) or 0) > 0 then
+        local oreAmt = math.floor(tonumber(d.ore) or 0)
+        pushItem({
+            id = "Ore",
+            name = "Ore",
+            rarity = "Material",
+            kind = "Currency",
+            rank = 3,
+            count = oreAmt,
+            value = oreAmt,
+        }, "ore:" .. tostring(oreAmt))
+    end
+    if (tonumber(d.crestTokens) or 0) > 0 then
+        local ct = math.floor(tonumber(d.crestTokens) or 0)
+        pushItem({
+            id = "CrestTokens",
+            name = "Crest Tokens",
+            rarity = "Epic",
+            kind = "Token",
+            rank = 4,
+            count = ct,
+            value = ct,
+        }, "ct:" .. tostring(ct))
+    end
+    if (tonumber(d.petEggs) or 0) > 0 or (tonumber(d.beastEggs) or 0) > 0 then
+        local eggs = math.floor((tonumber(d.petEggs) or 0) + (tonumber(d.beastEggs) or 0))
+        pushItem({
+            id = "Eggs",
+            name = "Pet & Beast Eggs",
+            rarity = "Rare",
+            kind = "Egg",
+            rank = 3,
+            count = eggs,
+            value = eggs,
+        }, "eggs:" .. tostring(eggs))
+    end
+
+    if type(d.scrolls) == "table" then
+        for sKey, sAmt in pairs(d.scrolls) do
+            local n = math.floor(tonumber(sAmt) or 0)
+            if n > 0 then
+                pushItem({
+                    id = "scroll_" .. tostring(sKey),
+                    name = "XP Scroll " .. tostring(sKey),
+                    rarity = "Material",
+                    kind = "Scroll",
+                    rank = 2,
+                    count = n,
+                    value = n,
+                }, "sc:" .. tostring(sKey) .. ":" .. tostring(n))
+            end
+        end
+    end
+
+    local sortedFighters = {}
     if type(d.owned) == "table" then
         for fid, grade in pairs(d.owned) do
             fighters = fighters + 1
             local dupes = type(d.dupes) == "table" and (tonumber(d.dupes[fid]) or 0) or 0
             local evo = type(d.evo) == "table" and d.evo[fid] == true
-            if evo or (tonumber(grade) or 1) >= 3 or dupes >= 3 then
+            local gNum = tonumber(grade) or 1
+            if evo or gNum >= 3 or dupes >= 3 then
                 highRarity = highRarity + 1
             end
-            if #wsrbInv < 60 then
-                table.insert(wsrbInv, {
-                    id = tostring(fid),
-                    name = tostring(fid),
-                    rarity = evo and "Awakened" or ("Grade " .. tostring(tonumber(grade) or 1)),
-                    kind = "Fighter",
-                    rank = tonumber(grade) or 1,
-                    count = 1 + math.max(0, dupes),
-                    value = tonumber(grade) or 1,
-                })
-                table.insert(sigParts, tostring(fid) .. ":" .. tostring(grade) .. ":" .. tostring(dupes))
-            end
+            table.insert(sortedFighters, {
+                fid = tostring(fid),
+                grade = gNum,
+                dupes = dupes,
+                evo = evo,
+                score = (evo and 1000 or 0) + gNum * 100 + dupes * 5,
+            })
         end
     end
-    if type(d.gear) == "table" then
-        for gid, g in pairs(d.gear) do
-            if type(g) == "table" and #wsrbInv < 80 then
-                local rNum = tonumber(g.r) or 1
-                local rName = DATA.RARITY_NAMES[rNum] or "Common"
-                table.insert(wsrbInv, {
-                    id = tostring(gid),
-                    name = tostring(g.t or "Gear"),
-                    rarity = rName,
-                    kind = "Gear",
-                    rank = rNum,
-                    count = 1,
-                    value = tonumber(g.l) or 0,
-                })
-                table.insert(sigParts, "g:" .. tostring(gid) .. ":" .. tostring(g.l or 0))
-            end
+    table.sort(sortedFighters, function(a, b)
+        if a.score ~= b.score then
+            return a.score > b.score
         end
+        return a.fid < b.fid
+    end)
+    for _, f in ipairs(sortedFighters) do
+        pushItem({
+            id = f.fid,
+            name = f.fid,
+            rarity = f.evo and "Awakened" or ("Grade " .. tostring(f.grade)),
+            kind = "Fighter",
+            rank = f.evo and 6 or f.grade,
+            count = 1 + math.max(0, f.dupes),
+            value = f.score,
+        }, "f:" .. f.fid .. ":" .. tostring(f.grade) .. ":" .. tostring(f.dupes) .. ":" .. (f.evo and "1" or "0"))
     end
 
-    table.sort(sigParts)
+    local sortedGear = {}
+    if type(d.gear) == "table" then
+        for gid, g in pairs(d.gear) do
+            if type(g) == "table" then
+                local rNum = tonumber(g.r) or 1
+                local lv = tonumber(g.l) or 0
+                table.insert(sortedGear, {
+                    gid = tostring(gid),
+                    t = tostring(g.t or "Gear"),
+                    rNum = rNum,
+                    lv = lv,
+                    score = rNum * 1000 + lv * 40,
+                })
+            end
+        end
+    end
+    table.sort(sortedGear, function(a, b)
+        if a.score ~= b.score then
+            return a.score > b.score
+        end
+        return a.gid < b.gid
+    end)
+    for _, g in ipairs(sortedGear) do
+        local rName = DATA.RARITY_NAMES[g.rNum] or "Common"
+        pushItem({
+            id = g.gid,
+            name = g.t,
+            rarity = rName,
+            kind = "Gear",
+            rank = g.rNum,
+            count = 1,
+            value = g.lv,
+        }, "g:" .. g.gid .. ":" .. tostring(g.rNum) .. ":" .. tostring(g.lv))
+    end
+
     local sig = table.concat(sigParts, ";")
     if sig ~= lastInvSig and #wsrbInv > 0 then
         lastInvSig = sig
@@ -196,35 +264,24 @@ local function updateInventoryAndCounts(d)
     return fighters, highRarity
 end
 
-local telemetryPushCount = 0
-local lastFullPushAt = 0
-local lastFullStateHash = ""
-local telemetryErrStreak = 0
-local nextTelemetryPushAt = 0
-
-local function pushTelemetry()
-    local nowTs = api.now()
-    if nowTs < nextTelemetryPushAt then
-        return true, 0
-    end
-    local okUid, rawUid = pcall(api.get, S.lp, "UserId")
-    local okDisp, rawDisp = pcall(api.get, S.lp, "DisplayName")
+local function updateTrackStats()
     local okPow, rawPow = pcall(api.get_attribute, S.lp, "Power")
-
     local d = S.d
     local gems = tonumber(d.gems) or 0
     local wave = tonumber(d.wave) or 0
     local ore = tonumber(d.ore) or 0
     local power = (okPow and tonumber(rawPow)) or 0
-    local fighters, highRarity = updateInventoryAndCounts(d)
+    local fighters, highRarity = updateTrackInventory(d)
     local crestTokens = tonumber(d.crestTokens) or 0
     local worldLabel = "World " .. tostring(tonumber(d.world) or 1)
     local modeLabel = tostring(S.activeModeLabel or "Story")
+    local powerDisplay = S.formatNumber(power)
 
     S.setStat("Mode", modeLabel)
     S.setStat("World", worldLabel)
     S.setStat("Wave", wave)
     S.setStat("Power", power)
+    S.setStat("PowerDisplay", powerDisplay)
     S.setStat("Gems", gems)
     S.setStat("Ore", ore)
     S.setStat("Fighters", fighters)
@@ -237,124 +294,18 @@ local function pushTelemetry()
 
     local active = hasAnyActiveApl()
     S.setStatus(active and modeLabel or "Standby")
-    S.setInfo(string.format("Power %s | Gems %s | Wave %d", S.formatNumber(power), S.formatNumber(gems), wave))
-
-    local stateSig = string.format("%d|%d|%d|%d|%d|%d|%s|%s", math.floor(gems), math.floor(power), wave, fighters, crestTokens, ore, modeLabel, tostring(lastInvSig))
-    local sHash = fastHash(stateSig)
-    local sendHeartbeatOnly = telemetryPushCount > 0 and lastFullStateHash ~= "" and sHash == lastFullStateHash and (nowTs - lastFullPushAt) < 180
-
-    local playerList = nil
-    if not sendHeartbeatOnly then
-        playerList = {}
-        if S.playersSvc then
-            for _, p in S.playersSvc:children() do
-                if p ~= S.lp and #playerList < 25 then
-                    local _, pUid = pcall(api.get, p, "UserId")
-                    local _, pDisp = pcall(api.get, p, "DisplayName")
-                    table.insert(playerList, {
-                        username = p:name(),
-                        displayName = type(pDisp) == "string" and pDisp or p:name(),
-                        userId = tonumber(pUid) or 0,
-                    })
-                end
-            end
-        end
-    end
-
-    local pushHeaders = { ["x-api-key"] = licenseKey }
-    if savedProof ~= "" then
-        pushHeaders["x-qbh-proof"] = savedProof
-    end
-
-    local ok, httpStatus, parsed = httpJson(TELEMETRY_URL, {
-        gameId = GAME_ID,
-        placeId = api.place_id(),
-        username = username,
-        displayName = (okDisp and type(rawDisp) == "string") and rawDisp or username,
-        robloxUserId = (okUid and tonumber(rawUid)) or 0,
-        jobId = api.job_id(),
-        heartbeatOnly = sendHeartbeatOnly and true or nil,
-        stateHash = sHash,
-        currency = gems,
-        currencyFormatted = S.formatNumber(gems),
-        specialCurrencies = (not sendHeartbeatOnly) and {
-            gems = gems,
-            power = power,
-            wave = wave,
-            fighters = fighters,
-            crestTokens = crestTokens,
-            ore = ore,
-        } or nil,
-        unitsOwned = fighters,
-        fps = 60,
-        ping = math.floor((api.ping() or 0) * 1000),
-        progress = string.format("Wave %d | Power %s | Gems %s", wave, S.formatNumber(power), S.formatNumber(gems)),
-        activity = active and "WSRB SDK Active" or "WSRB SDK Standby",
-        uptimeSeconds = math.floor(api.now() - startedAt),
-        appliedRemoteRevision = S.remoteRev,
-        serverPlayers = playerList,
-    }, pushHeaders, 1)
-
-    if ok and type(parsed) == "table" then
-        telemetryPushCount = telemetryPushCount + 1
-        if not sendHeartbeatOnly then
-            lastFullPushAt = nowTs
-            lastFullStateHash = sHash
-        end
-        if parsed.degraded == true then
-            nextTelemetryPushAt = api.now() + 120
-        end
-        if type(parsed.remoteConfig) == "table" then
-            local rev = tonumber(parsed.remoteConfig.revision) or 0
-            if rev ~= S.remoteRev then
-                S.remoteRev = rev
-                local ctrls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
-                S.cfg = type(ctrls.apl) == "table" and ctrls.apl or {}
-                S.setStat("RemoteRev", rev)
-                local okEnc, rcJson = pcall(api.json_encode, {
-                    revision = rev,
-                    cfg = S.cfg,
-                })
-                if okEnc and type(rcJson) == "string" then
-                    api.remember("qbx_rc_apl_" .. username, rcJson)
-                end
-                F.handleOneShotNonces()
-                S.setStatus(hasAnyActiveApl() and modeLabel or ("Standby (Rev " .. rev .. ")"))
-            end
-        end
-        return true, httpStatus
-    end
-    return false, httpStatus
+    S.setInfo(string.format("Power %s | Gems %s | Wave %d", powerDisplay, S.formatNumber(gems), wave))
 end
 
-api.wait(0.8 + (math.random(0, 500) / 100))
-pcall(pushTelemetry)
-api.spawn(function()
-    while true do
-        local baseInterval = hasAnyActiveApl() and 45 or 90
-        local jitter = math.random(0, 400) / 100
-        api.wait(baseInterval + jitter)
-        local nowTs = api.now()
-        if nowTs >= nextTelemetryPushAt then
-            local okCall, okPush, status = pcall(pushTelemetry)
-            if okCall and okPush then
-                telemetryErrStreak = 0
-                if nextTelemetryPushAt <= nowTs then
-                    nextTelemetryPushAt = 0
-                end
-            else
-                telemetryErrStreak = math.min(telemetryErrStreak + 1, 5)
-                local backoff = math.min(240, 30 * (2 ^ (telemetryErrStreak - 1)))
-                nextTelemetryPushAt = api.now() + backoff
-                if tonumber(status) == 429 or (tonumber(status) or 0) >= 500 then
-                    S.setStatus("Sync backoff (" .. tostring(backoff) .. "s)")
-                end
-            end
-        end
-    end
-end)
+local lastStatsAt = 0
+updateTrackStats()
 
 while true do
     pcall(F.step)
+    local nowTs = api.now()
+    if (nowTs - lastStatsAt) >= 4.0 then
+        lastStatsAt = nowTs
+        pcall(updateTrackStats)
+    end
     api.wait(2.0)
 end

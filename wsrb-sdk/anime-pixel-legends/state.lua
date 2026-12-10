@@ -33,13 +33,30 @@ M.d = {
     evo = {},
     frags = {},
     foods = {},
+    story = {},
+    storyAuto = false,
+    inStory = false,
+    defeated = false,
+    smithPending = nil,
+    crestPending = nil,
+    guild = "",
+    wb = nil,
+    wbBags = 0,
+    lootBags = 0,
+    reviveTokens = 0,
+    freeAt = 0,
+    now = 0,
+    crestTokens = 0,
+    petEggs = 0,
+    beastEggs = 0,
+    petId = nil,
+    world = 1,
 }
 
-M.cfg = {}
-M.remoteRev = 0
+M.dataReady = false
 M.actionsCount = 0
 M.cooldowns = {}
-M.nonces = {}
+M.crestRarityById = {}
 M.redeemedCodes = {}
 M.codeReqLevel = {}
 M.sessionSummons = 0
@@ -112,17 +129,11 @@ function M.setCooldown(key, sec)
     M.cooldowns[key] = api.now() + (tonumber(sec) or 5)
 end
 
-function M.isAplEnabled(key, fallbackVal)
-    if config.FollowWebRemote and M.remoteRev > 0 and type(M.cfg) == "table" and M.cfg[key] ~= nil then
-        return M.cfg[key] == true
-    end
+function M.isAplEnabled(_key, fallbackVal)
     return fallbackVal == true
 end
 
-function M.getAplVal(key, defaultVal)
-    if config.FollowWebRemote and M.remoteRev > 0 and type(M.cfg) == "table" and M.cfg[key] ~= nil then
-        return M.cfg[key]
-    end
+function M.getAplVal(_key, defaultVal)
     return defaultVal
 end
 
@@ -215,6 +226,7 @@ function M.bindRemotes()
         dataRem:on(function(payload)
             if type(payload) == "table" then
                 mergeData(M.d, payload)
+                M.dataReady = true
                 if M.d.defeated == false or M.d.inStory == true then
                     M.pendingDefeat = false
                 end
@@ -272,10 +284,12 @@ function M.bindRemotes()
     end
 
     api.spawn(function()
-        api.wait(1.0)
-        local resyncRem = remotes:child("Resync")
-        if resyncRem then
-            pcall(api.fire_server, resyncRem)
+        api.wait(0.5)
+        if not M.dataReady then
+            local resyncRem = remotes:child("Resync")
+            if resyncRem then
+                pcall(api.fire_server, resyncRem)
+            end
         end
     end)
 

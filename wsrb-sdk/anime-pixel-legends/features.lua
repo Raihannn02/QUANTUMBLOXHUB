@@ -221,6 +221,17 @@ local function stepStarterAndFarm(d)
             if okS and type(resS) == "table" and resS.ok then
                 S.activeBattleOwner = "STORY"
                 S.activeModeLabel = "Story S" .. tostring(targetStage)
+            elseif not replay and targetStage > 1 then
+                local fallbackStage = targetStage - 1
+                local okFb, resFb = S.safeInvoke("Story", "start", fallbackStage, diffId)
+                if okFb and type(resFb) == "table" and resFb.ok then
+                    S.activeBattleOwner = "STORY"
+                    S.activeModeLabel = "Story S" .. tostring(fallbackStage)
+                else
+                    S.setCooldown("auto_story", 25)
+                end
+            else
+                S.setCooldown("auto_story", 25)
             end
         else
             S.activeBattleOwner = "STORY"
@@ -462,13 +473,19 @@ local function stepHeroes(d)
         end
     end
 
-    -- Auto Reforge Equipped Gear (Resolves d.smithPending first)
+    -- Auto Reforge Equipped Gear (Resolves d.smithPending first with sub-stat check)
     if S.isAplEnabled("autoReforgeEquippedGear", config.AutoReforgeGear) and type(d.equip) == "table" and type(d.gear) == "table" and not S.isCooling("reforge_gear") then
         if type(d.smithPending) == "table" and d.smithPending.id then
             S.setCooldown("reforge_gear", 4)
-            local okRf, resRf = S.safeInvoke("Gear", "take")
+            local pGear = d.gear[d.smithPending.id]
+            local oldSum = type(pGear) == "table" and sumValues(pGear.s) or 0
+            local newSum = sumValues(d.smithPending.s)
+            local act = (newSum > oldSum) and "take" or "keep"
+            local okRf, resRf = S.safeInvoke("Gear", act)
             if okRf and type(resRf) == "table" and resRf.ok then
                 d.smithPending = nil
+            else
+                S.setCooldown("reforge_gear", 10)
             end
         else
             local ore = tonumber(d.ore) or 0
@@ -478,13 +495,19 @@ local function stepHeroes(d)
                     local slots = type(d.equip[fid]) == "table" and d.equip[fid] or {}
                     for _, gid in pairs(slots) do
                         local g = d.gear[gid]
-                        if type(g) == "table" and (tonumber(g.r) or 1) >= 3 then
+                        if type(g) == "table" and (tonumber(g.r) or 1) >= 3 and not S.isCooling("reforge_gid_" .. tostring(gid)) then
                             S.setCooldown("reforge_gear", 8)
+                            S.setCooldown("reforge_gid_" .. tostring(gid), 20)
                             local okR, resR = S.safeInvoke("Gear", "reforge", gid)
                             if okR and type(resR) == "table" and resR.ok then
+                                local pending = type(d.smithPending) == "table" and d.smithPending or (type(resR.res) == "table" and resR.res or nil)
+                                local oldSum = sumValues(g.s)
+                                local newSum = pending and sumValues(pending.s) or 0
                                 api.wait(0.2)
-                                S.safeInvoke("Gear", "take")
+                                S.safeInvoke("Gear", (newSum > oldSum) and "take" or "keep")
                                 d.smithPending = nil
+                            else
+                                S.setCooldown("reforge_gid_" .. tostring(gid), 45)
                             end
                             return
                         end
@@ -525,35 +548,72 @@ local function stepHeroes(d)
         end
     end
 
-    -- Resolve Crest Pending safely + Roll Crests
+    -- Resolve Crest Pending safely + Roll Crests up to target rarity
     if S.isAplEnabled("autoRollCrests", config.AutoRollCrests) and not S.isCooling("roll_crest") then
+        local function resolveCrestR(entry)
+            if type(entry) == "number" then
+                return entry
+            elseif type(entry) == "string" and entry ~= "" then
+                return tonumber(S.crestRarityById[entry]) or 0
+            elseif type(entry) == "table" then
+                local r = tonumber(entry.r or entry.rarity) or 0
+                if r == 0 and type(entry.id) == "string" then
+                    r = tonumber(S.crestRarityById[entry.id]) or 0
+                end
+                return r
+            end
+            return 0
+        end
         local targetR = math.max(1, math.min(5, math.floor(tonumber(S.getAplVal("crestKeepRarity", config.CrestKeepRarity)) or 4)))
+        local crestsMap = type(d.crests) == "table" and d.crests or {}
         if type(d.crestPending) == "table" and d.crestPending.k and d.crestPending.c then
             S.setCooldown("roll_crest", 2.5)
-            local act = (not d.crests or not d.crests[d.crestPending.k]) and "replace" or "keep"
+            local pFid = d.crestPending.k
+            local oldR = resolveCrestR(crestsMap[pFid])
+            local newR = resolveCrestR(d.crestPending.c)
+            local act = (not crestsMap[pFid] or (newR > oldR and newR >= 1) or newR >= targetR) and "replace" or "keep"
             local okRes, resRes = S.safeInvoke("Crest", act)
             if okRes and type(resRes) == "table" and resRes.ok then
                 if act == "replace" and d.crests then
-                    d.crests[d.crestPending.k] = d.crestPending.c
+                    d.crests[pFid] = d.crestPending.c
                 end
                 d.crestPending = nil
+            else
+                S.setCooldown("roll_crest", 8)
             end
         else
             local tokens = tonumber(d.crestTokens) or 0
             local keep = math.max(0, math.floor(tonumber(S.getAplVal("keepCrestTokensInReserve", 0)) or 0))
-            local crestsMap = type(d.crests) == "table" and d.crests or {}
             if tokens > keep and #priorityRoster > 0 then
                 for _, fid in ipairs(priorityRoster) do
-                    if not crestsMap[fid] then
+                    local curR = resolveCrestR(crestsMap[fid])
+                    if curR < targetR and not S.isCooling("crest_fid_" .. tostring(fid)) then
                         S.setCooldown("roll_crest", 3)
                         local okRoll, resRoll = S.safeInvoke("Crest", "roll", fid)
                         if okRoll and type(resRoll) == "table" and resRoll.ok then
                             local r = type(resRoll.res) == "table" and resRoll.res or resRoll
-                            if r.pending then
-                                local pickR = tonumber(r.rarity) or 1
-                                local pickAct = (pickR >= targetR or not crestsMap[fid]) and "replace" or "keep"
-                                S.safeInvoke("Crest", pickAct)
+                            local rolledCrest = r.crest
+                            local pickR = tonumber(r.rarity) or 0
+                            if type(rolledCrest) == "string" and rolledCrest ~= "" and pickR > 0 then
+                                S.crestRarityById[rolledCrest] = pickR
                             end
+                            if r.pending or type(d.crestPending) == "table" then
+                                local pickAct = (not crestsMap[fid] or pickR > curR or pickR >= targetR) and "replace" or "keep"
+                                local okPick, resPick = S.safeInvoke("Crest", pickAct)
+                                if okPick and type(resPick) == "table" and resPick.ok then
+                                    d.crestPending = nil
+                                    if pickAct == "replace" and d.crests and rolledCrest then
+                                        d.crests[fid] = rolledCrest
+                                    end
+                                end
+                            elseif type(rolledCrest) == "string" and not r.skipped and not r.same then
+                                if d.crests then
+                                    d.crests[fid] = rolledCrest
+                                end
+                            end
+                        else
+                            S.setCooldown("roll_crest", 10)
+                            S.setCooldown("crest_fid_" .. tostring(fid), 15)
                         end
                         break
                     end
@@ -689,7 +749,9 @@ local function stepGuildAuctionTrade(d)
 
     if inGuild and S.isAplEnabled("autoTavernQuests", config.AutoTavernQuests) and not S.isCooling("tavern") then
         S.setCooldown("tavern", 45)
-        S.safeInvoke("Tavern", "collect", 1)
+        for slot = 1, 4 do
+            S.safeInvoke("Tavern", "collect", slot)
+        end
     end
 
     if S.isAplEnabled("autoOpenGuildAndWbBags", config.AutoOpenBags) and not S.isCooling("open_bags") then
@@ -732,23 +794,6 @@ local function stepGuildAuctionTrade(d)
             end
         end
     end
-end
-
-function F.handleOneShotNonces()
-    local c = S.cfg
-    local function once(key, fn)
-        local n = math.floor(tonumber(c[key]) or 0)
-        if n > 0 and n ~= S.nonces[key] then
-            S.nonces[key] = n
-            api.spawn(fn)
-        end
-    end
-    once("claimEverythingNowNonce", function() S.safeInvoke("Claim", "all") end)
-    once("claimAvailableCodesNonce", function() F.redeemCodes(true) end)
-    once("leaveToInfiniteWavesNonce", function() S.safeInvoke("Story", "leave") end)
-    once("leaveBossRushNonce", function() S.safeInvoke("Rush", "leave") end)
-    once("summonNowNonce", function() S.safeInvoke("Roll", math.max(1, math.floor(tonumber(c.summonAmount) or 10)), nil, nil, nil, nil) end)
-    once("refreshAuctionMarketNonce", function() S.safeInvoke("Auction", "mine") end)
 end
 
 function F.step()

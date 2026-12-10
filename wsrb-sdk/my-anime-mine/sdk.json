@@ -2,11 +2,11 @@
   "sdk": 1,
   "name": "QUANTUMBLOXHUB My Anime Mine",
   "places": [79389059854988],
-  "start": "loaded",
+  "start": "player",
   "sections": [
     {
       "title": "License & Sync",
-      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running. Assign a profile once on the website to control all options remotely."
+      "help": "Redeem your key at https://quantumbloxhub-dashboard.vercel.app before running. Control all automation directly from W Service Settings and monitor live telemetry on Track Stats."
     },
     {
       "title": "Mining Farm",
@@ -44,14 +44,6 @@
       "kind": "secret",
       "section": "License & Sync",
       "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
-    {
-      "key": "FollowWebRemote",
-      "label": "Follow Web Remote Config",
-      "kind": "toggle",
-      "default": true,
-      "section": "License & Sync",
-      "help": "Automatically follow any profile assigned to this account on QUANTUMBLOXHUB Dashboard."
     },
     {
       "key": "KeepMoneyReserve",
@@ -406,7 +398,7 @@
   ],
   "stats": [
     { "name": "License", "numeric": false },
-    { "name": "RemoteRev", "numeric": true },
+    { "name": "CashDisplay", "numeric": false },
     { "name": "Zone", "numeric": false },
     { "name": "ZoneNum", "numeric": true },
     { "name": "Money", "numeric": true },
@@ -429,7 +421,7 @@
     { "title": "Actions & Claims / Hour", "kind": "line", "stats": ["Actions", "EventsClaimed"], "agg": "gain" }
   ],
   "track": {
-    "columns": ["License", "Zone", "Money", "Gems", "Units", "Net kbps"],
+    "columns": ["License", "Zone", "CashDisplay", "Gems", "Units", "Net kbps"],
     "theme": {
       "colors": {
         "bg": "#070b14",
@@ -466,7 +458,8 @@
             "type": "stat",
             "label": "Total Cash",
             "value": "sum(Money)",
-            "sub": "{rate(Money)|compact} an hour"
+            "format": "compact",
+            "sub": "{rate(Money)|compact} an hour · Best {max(Money)|compact}"
           },
           {
             "type": "stat",
@@ -555,7 +548,7 @@
             "type": "table",
             "span": 7,
             "title": "Top Accounts",
-            "stats": ["Zone", "Money", "Gems", "Units", "IndexFound", "Actions"],
+            "stats": ["Zone", "CashDisplay", "Gems", "Units", "IndexFound", "Actions"],
             "sort": "ZoneNum",
             "order": "desc",
             "limit": 25
@@ -566,8 +559,6 @@
   },
   "retain": [
     { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
-    { "keep": ["LocalPlayer", "Backpack", "*"], "class": "Tool" },
-    { "keep": ["Character", "*"], "class": "Tool" },
     { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
     { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },

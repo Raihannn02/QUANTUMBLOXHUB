@@ -86,6 +86,7 @@ local function travelToSellStand()
         info = S.getSellStandInfo() or info
     end
     for _ = 1, 2 do
+        pcall(api.stream_around, info.standPos, 4)
         pcall(api.place, info.standPos)
         api.wait(0.65)
         if S.isNearSellStand(info) then
@@ -109,7 +110,6 @@ local function runSellPass()
     local function pushItems(tbl)
         if type(tbl) ~= "table" then return end
         for key, cnt in pairs(tbl) do
-            if #batch >= 60 then break end
             local qty = math.floor(tonumber(cnt) or 0)
             if type(key) == "string" and qty > 0 then
                 table.insert(batch, { Key = key, Count = qty })
@@ -119,18 +119,16 @@ local function runSellPass()
 
     if wantOres then
         pushItems(mg.Ores)
-        pushItems(mg.Items)
     end
-    if wantJunk and #batch < 60 then
+    if wantJunk then
         pushItems(mg.CrateJunk)
     end
 
-    if #batch < 60 and wantUnits and type(mg.Characters) == "table" then
+    if wantUnits and type(mg.Characters) == "table" then
         local protect = S.getControlVal("protectUpgradedUnits", true) ~= false
         local allowedRarities = S.getControlVal("sellCharacterRarities", config.SellUnitRarities)
         local hasFilter = type(allowedRarities) == "table" and #allowedRarities > 0
         for rawKey, cnt in pairs(mg.Characters) do
-            if #batch >= 60 then break end
             local qty = math.floor(tonumber(cnt) or 0)
             if type(rawKey) == "string" and qty > 0 then
                 local cname, lv, var, spd, mspd = S.parseCharStack(rawKey)
@@ -152,10 +150,16 @@ local function runSellPass()
     S.setStatus("Selling Ores & Bag")
     local okReach = travelToSellStand()
     if okReach then
-        S.sendGameEvent("MineSellItems", batch)
-        S.oresSoldCount = S.oresSoldCount + #batch
-        S.setStat("OresSold", S.oresSoldCount)
-        api.wait(0.4)
+        for i = 1, #batch, 60 do
+            local chunk = {}
+            for j = i, math.min(#batch, i + 59) do
+                table.insert(chunk, batch[j])
+            end
+            S.sendGameEvent("MineSellItems", chunk)
+            S.oresSoldCount = S.oresSoldCount + #chunk
+            S.setStat("OresSold", S.oresSoldCount)
+            api.wait(0.35)
+        end
         if not S.isControlEnabled("stayAtSellStand", config.StayAtSellStand) then
             S.sendGameEvent("MineTeleport", "Plot")
         end
@@ -285,8 +289,8 @@ local function runPickaxeBuyPass()
         local zoneOk = (p.zone == "Z1") or (unlocked[p.zone] == true)
         local owned = tonumber(ownedMap[p.name]) or 0
         if zoneOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
+            S.setCooldown("buy:" .. p.name, 15)
             S.sendGameEvent("MineBuyPickaxe", p.idx)
-            S.setCooldown("buy:" .. p.name, 6)
             break
         end
     end
@@ -319,13 +323,24 @@ local function runEquipPickaxesPass()
         if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
             local cur = type(hv.Pickaxe) == "string" and hv.Pickaxe or "Wooden Pickaxe"
             worn[cur] = (worn[cur] or 0) + 1
-            table.insert(holders, { key = hk, cur = cur, mult = multByName[cur] or 1 })
+            table.insert(holders, {
+                key = hk,
+                cur = cur,
+                mult = multByName[cur] or 1,
+                power = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, hv.CharVariant, hv.CharMineSpeedLevel),
+            })
         end
     end
+    table.sort(holders, function(a, b)
+        if a.power ~= b.power then return a.power > b.power end
+        return tostring(a.key) < tostring(b.key)
+    end)
+
     local rem = {}
     for _, op in ipairs(ownedPool) do
         rem[op.name] = op.count
     end
+    local equippedAny = 0
     for _, h in ipairs(holders) do
         local best = nil
         for _, op in ipairs(ownedPool) do
@@ -336,10 +351,14 @@ local function runEquipPickaxesPass()
             end
         end
         if best and h.cur ~= best.name and best.mult > h.mult and ((mg.Pickaxes[best.name] or 0) - (worn[best.name] or 0)) > 0 then
-            if not S.isCooling("epick:" .. best.name) then
-                S.setCooldown("epick:" .. best.name, 10)
+            if not S.isCooling("epick:" .. h.key) then
+                S.setCooldown("epick:" .. h.key, 10)
+                worn[h.cur] = math.max(0, (worn[h.cur] or 1) - 1)
+                worn[best.name] = (worn[best.name] or 0) + 1
                 S.sendGameEvent("MineEquipPickaxe", h.key, best.name)
-                break
+                equippedAny = equippedAny + 1
+                if equippedAny >= 3 then break end
+                api.wait(0.22)
             end
         end
     end
@@ -408,45 +427,46 @@ local function runEquipGearPass(mg)
 end
 
 local function runEventsClaimPass(mg)
-    local evRecs = type(mg.Events) == "table" and type(mg.Events.Recs) == "table" and mg.Events.Recs or nil
+    if not S.isCooling("event_open") then
+        S.setCooldown("event_open", 90)
+        S.sendGameEvent("MineEventsOpen")
+        api.wait(0.6)
+    end
+    local evRecs = type(mg.Events) == "table" and type(mg.Events.Recs) == "table" and mg.Events.Recs or {}
     local claimedAny = false
-    if evRecs then
-        for evId, rec in pairs(evRecs) do
-            if type(rec) == "table" and rec.Done ~= true then
-                local srvEv = S.eventStateCache[evId]
-                local pts = (type(srvEv) == "table" and tonumber(srvEv.Points)) or tonumber(rec.P) or 0
-                local thresholds = type(srvEv) == "table" and type(srvEv.Thresholds) == "table" and srvEv.Thresholds or nil
-                if pts > 0 and thresholds then
-                    local srvClaimed = type(srvEv.Claimed) == "table" and srvEv.Claimed or {}
-                    local srvGot = type(srvEv.Got) == "table" and srvEv.Got or {}
-                    local recC = type(rec.C) == "table" and rec.C or {}
-                    for tierIdx, reqPts in ipairs(thresholds) do
-                        local need = tonumber(reqPts) or 0
-                        local fullClaimed = srvClaimed[tierIdx] == true or recC[tierIdx] == true or recC[tostring(tierIdx)] == true
-                        if need > 0 and pts >= need and not fullClaimed then
-                            local mask = tonumber(srvGot[tierIdx]) or 0
-                            for rIdx = 1, 2 do
-                                local bitSet = mask > 0 and bit32.btest(mask, bit32.lshift(1, rIdx - 1))
-                                local cdKey = "ev:" .. tostring(evId) .. ":" .. tostring(tierIdx) .. ":" .. tostring(rIdx)
-                                if not bitSet and not S.sessionClaimedEvents[cdKey] then
-                                    S.sessionClaimedEvents[cdKey] = true
-                                    S.sendGameEvent("MineEventsClaim", evId, tierIdx, rIdx)
-                                    S.eventsClaimedCount = S.eventsClaimedCount + 1
-                                    S.setStat("EventsClaimed", S.eventsClaimedCount)
-                                    pcall(api.report_item, "Event Tier " .. tostring(tierIdx), "Event", 0, 1)
-                                    claimedAny = true
-                                    api.wait(0.3)
-                                end
+    -- Only claim live events returned in MineEventsState (zero ended-event or wrong-threshold toast spam)
+    for evId, srvEv in pairs(S.eventStateCache) do
+        local rec = evRecs[evId]
+        if type(srvEv) == "table" and (not rec or rec.Done ~= true) then
+            local pts = tonumber(srvEv.Points) or (type(rec) == "table" and tonumber(rec.P)) or 0
+            local thresholds = type(srvEv.Thresholds) == "table" and srvEv.Thresholds or nil
+            if pts > 0 and thresholds then
+                local srvClaimed = type(srvEv.Claimed) == "table" and srvEv.Claimed or {}
+                local srvGot = type(srvEv.Got) == "table" and srvEv.Got or {}
+                local recC = (type(rec) == "table" and type(rec.C) == "table") and rec.C or {}
+                local recCM = (type(rec) == "table" and type(rec.CM) == "table") and rec.CM or {}
+                for tierIdx, reqPts in ipairs(thresholds) do
+                    local need = tonumber(reqPts) or 0
+                    local fullClaimed = srvClaimed[tierIdx] == true or recC[tierIdx] == true or recC[tostring(tierIdx)] == true
+                    if need > 0 and pts >= need and not fullClaimed then
+                        local mask = tonumber(srvGot[tierIdx]) or tonumber(recCM[tierIdx] or recCM[tostring(tierIdx)]) or 0
+                        for rIdx = 1, 2 do
+                            local bitSet = mask > 0 and bit32.btest(mask, bit32.lshift(1, rIdx - 1))
+                            local cdKey = "ev:" .. tostring(evId) .. ":" .. tostring(tierIdx) .. ":" .. tostring(rIdx)
+                            if not bitSet and not S.sessionClaimedEvents[cdKey] then
+                                S.sessionClaimedEvents[cdKey] = true
+                                S.sendGameEvent("MineEventsClaim", evId, tierIdx, rIdx)
+                                S.eventsClaimedCount = S.eventsClaimedCount + 1
+                                S.setStat("EventsClaimed", S.eventsClaimedCount)
+                                pcall(api.report_item, "Event Tier " .. tostring(tierIdx), "Event", 0, 1)
+                                claimedAny = true
+                                api.wait(0.3)
                             end
                         end
                     end
                 end
             end
         end
-    end
-    if not S.isCooling("event_open") then
-        S.setCooldown("event_open", 90)
-        S.sendGameEvent("MineEventsOpen")
     end
     return claimedAny
 end
@@ -498,20 +518,46 @@ local function runRewardsAndTradePass()
         S.setCooldown("event_claim", did and 12 or 35)
     end
     if S.isControlEnabled("autoClaimTrial", config.AutoClaimTrial) and not S.isCooling("trial_claim") then
-        S.setCooldown("trial_claim", 40)
         local trial = type(mg.Trial) == "table" and mg.Trial or nil
-        if trial then
-            S.sendGameEvent("MineTrialClaim")
+        local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
+        local isTrialOpen = unlockedMap.Z10 == true or S.getZoneNum(mg) >= 10
+        local claimedAny = false
+        if isTrialOpen and trial then
+            local ladderKey = tostring(trial.Ladder or ("Z" .. tostring(math.max(10, math.min(16, S.getZoneNum(mg))))))
+            local ladder = (DATA.TRIAL_LADDERS and DATA.TRIAL_LADDERS[ladderKey]) or { prefix = "T" }
+            local bestPts = tonumber(trial.BestPoints or trial.Points or trial.DayBest) or 0
+            local claimedMap = type(trial.Claimed) == "table" and trial.Claimed or {}
+            local thresholds = DATA.TRIAL_THRESHOLDS or {}
+            for tIdx, need in ipairs(thresholds) do
+                local cKey = ladder.prefix .. tostring(tIdx)
+                local already = claimedMap[cKey] == true or claimedMap[tIdx] == true or claimedMap[tostring(tIdx)] == true
+                if bestPts >= need and not already and not S.isCooling("trial_c:" .. cKey) then
+                    S.setCooldown("trial_c:" .. cKey, 35)
+                    S.sendGameEvent("MineTrialClaim", cKey)
+                    claimedAny = true
+                    api.wait(0.3)
+                end
+            end
         end
+        S.setCooldown("trial_claim", claimedAny and 8 or 25)
     end
     if S.isControlEnabled("smartTrial", config.SmartTrial) and not S.isCooling("trial_start") then
-        local attempt = type(mg.Trial) == "table" and type(mg.Trial.Attempt) == "table" and mg.Trial.Attempt or nil
-        local endsAt = attempt and tonumber(attempt.EndsAt) or 0
-        if endsAt <= api.time() then
-            S.sendGameEvent("MineTrialStart")
+        local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
+        local isTrialOpen = unlockedMap.Z10 == true or S.getZoneNum(mg) >= 10
+        if not isTrialOpen then
             S.setCooldown("trial_start", 60)
         else
-            S.setCooldown("trial_start", math.min(60, math.max(15, endsAt - api.time())))
+            local attempt = type(mg.Trial) == "table" and type(mg.Trial.Attempt) == "table" and mg.Trial.Attempt or nil
+            local endsAt = attempt and tonumber(attempt.EndsAt) or 0
+            local bestTier = type(mg.Trial) == "table" and (tonumber(mg.Trial.Best) or 0) or 0
+            if endsAt > api.time() then
+                S.setCooldown("trial_start", math.min(60, math.max(12, endsAt - api.time())))
+            elseif bestTier >= 12 then
+                S.setCooldown("trial_start", 120)
+            else
+                S.sendGameEvent("MineTrialStart")
+                S.setCooldown("trial_start", 45)
+            end
         end
     end
     if S.isControlEnabled("autoRedeemCodes", config.AutoRedeemCodes) and not S.isCooling("codes") then
@@ -755,29 +801,66 @@ function F.stepSlow()
             if S.isControlEnabled("smartGrowthTrainOne", config.SmartGrowthTrainOne) and #holders > 1 then
                 table.sort(holders, function(a, b) return a.sc > b.sc end)
             end
-            local statName = S.isControlEnabled("upgradeDamage", config.UpgradeDamage) and "Damage"
-                or (S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed) and "Mining" or "Speed")
-            local capMax = statName == "Damage" and (tonumber(S.getControlVal("maxDamageLevel", 0)) or 0)
-                or (statName == "Speed" and (tonumber(S.getControlVal("maxWalkSpeedLevel", 0)) or 0) or (tonumber(S.getControlVal("maxMiningSpeedLevel", 0)) or 0))
+            local candidates = {}
+            local wantDmg = S.isControlEnabled("upgradeDamage", config.UpgradeDamage)
+            local wantSpd = S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed)
+            local wantMine = S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)
             for _, h in ipairs(holders) do
-                local curLv = statName == "Damage" and (tonumber(h.hv.CharLevel or h.hv.Level) or 1)
-                    or (statName == "Speed" and (tonumber(h.hv.CharSpeedLevel) or 0) or (tonumber(h.hv.CharMineSpeedLevel) or 0))
-                if capMax == 0 or curLv < capMax then
-                    S.sendGameEvent("MineUpgradeCharacter", h.key, statName, 1)
-                    break
+                if wantDmg then
+                    local lv = tonumber(h.hv.CharLevel or h.hv.Level) or 1
+                    if lv < 100 and not S.isCooling("upg:" .. h.key .. ":Damage") then
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Damage", lv = lv })
+                    end
                 end
+                if wantSpd then
+                    local lv = tonumber(h.hv.CharSpeedLevel) or 0
+                    if lv < 50 and not S.isCooling("upg:" .. h.key .. ":Speed") then
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Speed", lv = lv })
+                    end
+                end
+                if wantMine then
+                    local lv = tonumber(h.hv.CharMineSpeedLevel) or 0
+                    if lv < 50 and not S.isCooling("upg:" .. h.key .. ":Mining") then
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Mining", lv = lv })
+                    end
+                end
+            end
+            if not S.isControlEnabled("smartGrowthTrainOne", config.SmartGrowthTrainOne) then
+                table.sort(candidates, function(a, b) return a.lv < b.lv end)
+            end
+            for _, c in ipairs(candidates) do
+                local before = c.lv
+                S.sendGameEvent("MineUpgradeCharacter", c.key, c.stat, 1)
+                api.wait(0.35)
+                local hvAfter = (S.getMineGame().Holders or {})[c.key]
+                local after = before
+                if type(hvAfter) == "table" then
+                    if c.stat == "Damage" then after = tonumber(hvAfter.CharLevel or hvAfter.Level) or before
+                    elseif c.stat == "Speed" then after = tonumber(hvAfter.CharSpeedLevel) or before
+                    else after = tonumber(hvAfter.CharMineSpeedLevel) or before end
+                end
+                if after <= before then
+                    S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 15)
+                end
+                break
             end
         end
     end
 
     if S.isControlEnabled("autoSummon", config.AutoSummon) and not S.isCooling("auto_summon") then
-        local cnt = S.isControlEnabled("rollSummonX10", config.RollSummonX10) and 10 or 1
+        local cnt = (S.isControlEnabled("rollSummonX10", config.RollSummonX10) and not S.isCooling("summon_x10_fail")) and 10 or 1
         local scrolls = tonumber(mg.SummonScrolls) or 0
         if scrolls >= cnt then
             S.setStatus("Summoning x" .. tostring(cnt))
-            S.setCooldown("auto_summon", 5)
+            S.setCooldown("auto_summon", 4.5)
             S.sendGameEvent("MineSummon", cnt)
             pcall(api.report_item, "Summon Roll", "Scroll", 0, cnt)
+            if cnt == 10 then
+                api.wait(0.5)
+                if (tonumber(S.getMineGame().SummonScrolls) or scrolls) >= scrolls then
+                    S.setCooldown("summon_x10_fail", 120)
+                end
+            end
         else
             S.setCooldown("auto_summon", 12)
         end
@@ -794,10 +877,24 @@ function F.stepSlow()
                 if t > bestTier then bestTier = t end
             end
         end
+        if type(mg.EnchantItems) == "table" then
+            for eName, qty in pairs(mg.EnchantItems) do
+                if (tonumber(qty) or 0) > 0 then
+                    local t = DATA.ENCHANT_ORDER[string.lower(tostring(eName))] or 0
+                    if t > bestTier then bestTier = t end
+                end
+            end
+        end
         if bestTier < wantTier and dice >= 1 then
-            local cnt = (S.isControlEnabled("rollSummonX10", config.RollSummonX10) and dice >= 10) and 10 or 1
-            S.setCooldown("roll_enchant", 5)
+            local cnt = (S.isControlEnabled("rollSummonX10", config.RollSummonX10) and dice >= 10 and not S.isCooling("ench_x10_fail")) and 10 or 1
+            S.setCooldown("roll_enchant", 4.5)
             S.sendGameEvent("MineRollEnchant", cnt, nil)
+            if cnt == 10 then
+                api.wait(0.5)
+                if (tonumber(S.getMineGame().EnchantDice) or dice) >= dice then
+                    S.setCooldown("ench_x10_fail", 120)
+                end
+            end
         else
             S.setCooldown("roll_enchant", 12)
         end
@@ -814,24 +911,45 @@ function F.stepSlow()
     end
 
     if S.isControlEnabled("autoUpgradeTapPower", config.AutoUpgradeTapPower) and not S.isCooling("tap_upg") then
-        S.setCooldown("tap_upg", 10)
-        if S.computeSpendableMoney(S.getMoney()) > 0 then
+        local curTap = tonumber(mg.TapLevel) or 0
+        if curTap < ((DATA.CORE_MAX and DATA.CORE_MAX.Tap) or 48) and S.computeSpendableMoney(S.getMoney()) > 0 then
+            S.setCooldown("tap_upg", 12)
             S.sendGameEvent("MineUpgradeTap")
+        else
+            S.setCooldown("tap_upg", 25)
         end
     end
 
     if S.isControlEnabled("autoBuyMinerSlots", config.AutoBuyMinerSlots) and not S.isCooling("buy_slot") then
-        S.setCooldown("buy_slot", 10)
-        if S.computeSpendableMoney(S.getMoney()) > 0 then
+        local curSlots = tonumber(mg.MinerSlots) or 5
+        if curSlots < 13 and S.computeSpendableMoney(S.getMoney()) > 0 then
+            S.setCooldown("buy_slot", 15)
             S.sendGameEvent("MineBuyMinerSlot")
+        else
+            S.setCooldown("buy_slot", 30)
         end
     end
 
     if S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
         S.setCooldown("research", 15)
         if S.computeSpendableMoney(S.getMoney()) > 0 then
-            -- Probe basic root/starter research nodes safely on unlocked zones
-            S.sendGameEvent("MineBuySkill", zKey, "NodeCount", "Deposits1")
+            local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
+            local skillsMap = type(mg.Skills) == "table" and mg.Skills or {}
+            local targetZone = nil
+            for i = #DATA.ZONE_KEYS, 1, -1 do
+                local zk = DATA.ZONE_KEYS[i]
+                if unlockedMap[zk] == true or i == 1 then
+                    local zs = type(skillsMap[zk]) == "table" and skillsMap[zk] or {}
+                    if (tonumber(zs.NodeCount) or 0) == 0 and not S.isCooling("res_root:" .. zk) then
+                        targetZone = zk
+                        break
+                    end
+                end
+            end
+            if targetZone then
+                S.setCooldown("res_root:" .. targetZone, 30)
+                S.sendGameEvent("MineBuySkill", targetZone, "NodeCount", "Deposits1")
+            end
         end
     end
 
@@ -850,7 +968,8 @@ function F.stepSlow()
                 nextCost = DATA.ZONE_COSTS[zk]
             end
         end
-        if nextLocked and nextCost and S.getMoney() >= nextCost then
+        if nextLocked and nextCost and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
+            S.setCooldown("zone_buy:" .. nextLocked, 20)
             S.sendGameEvent("MineSelectZone", nextLocked)
         else
             local curZ = S.getZoneNum(mg)
@@ -861,7 +980,7 @@ function F.stepSlow()
     end
 
     if S.isControlEnabled("autoExpandPlotAnnex", config.AutoExpandPlotAnnex) and mg.PlotExpanded ~= true and not S.isCooling("expand_plot") then
-        S.setCooldown("expand_plot", 20)
+        S.setCooldown("expand_plot", 25)
         S.sendGameEvent("MineExpandPlot")
     end
 
@@ -881,12 +1000,18 @@ function F.stepSlow()
         if type(slots) == "table" and #slots > 0 and S.computeSpendableMoney(S.getMoney()) > 0 then
             for _, sk in ipairs(slots) do
                 local hv = mg.Holders[sk]
-                if type(hv) == "table" and hv.CharName then
+                if type(hv) == "table" and hv.CharName and not S.isCooling("mut_slot:" .. sk) then
                     local curMut = string.lower(tostring(hv.CharVariant or hv.Mutation or "normal"))
                     local curRank = DATA.MUTATION_ORDER[curMut] or 1
                     if curRank < wantRank then
+                        S.setCooldown("roll_mut", 2.0)
                         S.sendGameEvent("MineRollMutation", sk)
-                        S.setCooldown("roll_mut", 1.8)
+                        api.wait(0.4)
+                        local hvAfter = (S.getMineGame().Holders or {})[sk]
+                        local nextMut = type(hvAfter) == "table" and string.lower(tostring(hvAfter.CharVariant or hvAfter.Mutation or "normal")) or curMut
+                        if nextMut == curMut then
+                            S.setCooldown("mut_slot:" .. sk, 15)
+                        end
                         break
                     end
                 end
@@ -895,14 +1020,39 @@ function F.stepSlow()
     end
 
     if S.isControlEnabled("holdPickstorm", false) and not S.isCooling("pickstorm") then
-        S.setCooldown("pickstorm", 12)
-        local bp = S.lp and S.lp:child("Backpack")
-        if bp then
-            for _, tool in bp:children() do
-                if tool:is_a("Tool") and string.lower(tool:name()):find("pickstorm", 1, true) then
-                    pcall(api.equip_tool, tool)
+        S.setCooldown("pickstorm", 10)
+        local staffKey = nil
+        if type(mg.Staffs) == "table" then
+            for k, cnt in pairs(mg.Staffs) do
+                if type(k) == "string" and (tonumber(cnt) or 0) > 0 and string.lower(k):find("pickstorm", 1, true) then
+                    staffKey = k
                     break
                 end
+            end
+        end
+        if staffKey then
+            local hb = type(mg.Hotbar) == "table" and mg.Hotbar or {}
+            local slotKey = nil
+            for sk, item in pairs(hb) do
+                if item == staffKey then
+                    slotKey = tostring(sk)
+                    break
+                end
+            end
+            if not slotKey then
+                for i = 1, 9 do
+                    local sk = tostring(i)
+                    if not hb[sk] or hb[sk] == "" then
+                        slotKey = sk
+                        break
+                    end
+                end
+                slotKey = slotKey or "9"
+                S.sendGameEvent("MineAssignHotbar", slotKey, staffKey)
+                api.wait(0.35)
+            end
+            if slotKey and tostring(mg.Equipped or "") ~= slotKey then
+                S.sendGameEvent("MineEquipSlot", slotKey)
             end
         end
     end

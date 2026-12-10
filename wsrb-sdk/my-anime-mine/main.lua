@@ -1,14 +1,15 @@
 -- QUANTUMBLOXHUB — W Service (wsrb.org) Native SDK Bundle: My Anime Mine
--- Full-parity modular SDK runner (~1.0-1.2 tabs, 0 game LocalScripts, Track Stats enabled).
+-- Pure W Service SDK runner (1 script, 0 game LocalScripts, W Service Track Stats only).
 
 local S = require("./state")
 local F = require("./features")
 local DATA = S.DATA
 
+-- 1. Bind Game Remotes Immediately Before Any Yield (Captures Initial PlayerDataReloaded)
+local remotes = S.bindRemotes()
+
 local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
-local TELEMETRY_URL = DASHBOARD_URL .. "/api/telemetry/push"
-local GAME_ID = "my-anime-mine"
 
 local function httpJson(url, payload, extraHeaders, maxAttempts)
     local headers = {
@@ -55,16 +56,7 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
     return false, 0, {}
 end
 
-local function fastHash(str)
-    local h = 5381
-    local s = tostring(str or "")
-    for i = 1, #s do
-        h = (h * 33 + string.byte(s, i)) % 4294967296
-    end
-    return string.format("%08x_%d", h, #s)
-end
-
--- 1. Mandatory License Verification (with HMAC Proof fallback on DB/quota spike)
+-- 2. One-Time Startup License Verification (with HMAC Proof fallback on server/quota spike)
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     S.setStatus("Missing LicenseKey")
@@ -109,65 +101,116 @@ elseif type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
     api.remember("qbx_proof_" .. licenseKey, savedProof)
 end
 
--- Restore last remoteConfig cached across teleports/restarts when FollowWebRemote is enabled
-if config.FollowWebRemote then
-    local rawCachedRc = api.recall("qbx_rc_mam_" .. username)
-    if type(rawCachedRc) == "string" and #rawCachedRc > 2 then
-        local okRc, rc = pcall(api.json_decode, rawCachedRc)
-        if okRc and type(rc) == "table" and tonumber(rc.revision) and tonumber(rc.revision) > 0 then
-            S.remoteRev = tonumber(rc.revision)
-            S.controls = type(rc.controls) == "table" and rc.controls or {}
-            S.setStat("RemoteRev", S.remoteRev)
-        end
-    end
-end
-
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
-S.setStatus("Binding remotes...")
+S.setStatus("Syncing game data...")
 
--- 2. Bind Game Remotes & Send Initial Client Handshake Once Per Session
-local remotes = S.bindRemotes()
+-- 3. Send Initial Client Handshake so Server Delivers Full PlayerDataReloaded + Active Events
 api.spawn(function()
     local sess = tostring(api.session())
-    if api.recall("qbx_mam_loaded") == sess then
-        return
+    if api.recall("qbx_mam_loaded") ~= sess then
+        api.wait(0.4)
+        local confirmLoad = remotes:child("ConfirmLoad")
+        local clientLoaded = remotes:child("PlayerClientLoaded")
+        if confirmLoad then pcall(api.fire_server, confirmLoad) end
+        if clientLoaded then pcall(api.fire_server, clientLoaded) end
+        api.remember("qbx_mam_loaded", sess)
     end
-    api.wait(1.5)
-    local confirmLoad = remotes:child("ConfirmLoad")
-    local clientLoaded = remotes:child("PlayerClientLoaded")
     local reqData = remotes:child("RequestData")
-    if confirmLoad then pcall(api.fire_server, confirmLoad) end
-    if clientLoaded then pcall(api.fire_server, clientLoaded) end
     if reqData then pcall(api.fire_server, reqData) end
-    api.remember("qbx_mam_loaded", sess)
+    api.wait(2.0)
+    S.sendGameEvent("MineEventsOpen")
 end)
 
--- 3. Web Telemetry, Track Stats, & Inventory Reporter
-local startedAt = api.now()
+-- 4. W Service Track Stats & Prioritized Inventory Reporter (Zero QBH Website Telemetry Push)
 local lastInvSig = ""
 local prevRareCounts = nil
 
-local function hasAnyActiveControl()
-    if S.remoteRev <= 0 or not config.FollowWebRemote then
-        return config.AutoTapRocks or config.AutoTakeChest or config.AutoSellOres or config.AutoEquipBestMiners or config.AutoClaimRewards or config.AutoEventClaim
-    end
-    for _, v in pairs(S.controls) do
-        if v == true then
-            return true
-        end
-    end
-    return false
+local function hasAnyActiveSetting()
+    return config.AutoTapRocks == true
+        or config.AutoTakeChest == true
+        or config.AutoSellOres == true
+        or config.AutoSellJunk == true
+        or config.AutoSellUnits == true
+        or config.AutoEquipBestMiners == true
+        or config.AutoBuyPickaxes == true
+        or config.AutoEquipBestPickaxes == true
+        or config.UpgradeDamage == true
+        or config.UpgradeWalkSpeed == true
+        or config.UpgradeMiningSpeed == true
+        or config.AutoRollMutation == true
+        or config.AutoSummon == true
+        or config.AutoRollEnchant == true
+        or config.AutoResearch == true
+        or config.AutoUnlockBestZone == true
+        or config.AutoClaimRewards == true
+        or config.AutoEventClaim == true
+        or config.AutoClaimTrial == true
+        or config.SmartTrial == true
 end
 
-local function buildInventoryAndCounts(mg)
-    local webInv = {}
+local function updateTrackInventory(mg, gems, scrolls, dice)
     local wsrbInv = {}
     local totalUnits = 0
     local rareUnits = 0
     local sigParts = {}
     local newRareSnap = {}
 
+    local function pushEntry(id, name, rar, kind, rank, count, val)
+        if #wsrbInv >= 200 then
+            return
+        end
+        table.insert(wsrbInv, {
+            id = tostring(id),
+            name = tostring(name),
+            rarity = tostring(rar),
+            kind = tostring(kind),
+            rank = tonumber(rank) or 1,
+            count = math.floor(tonumber(count) or 0),
+            value = tonumber(val) or 0,
+        })
+        table.insert(sigParts, tostring(id) .. "=" .. tostring(math.floor(tonumber(count) or 0)))
+    end
+
+    -- Priority 1: Core Consumables & Currencies so WSRB Filters always display them
+    if (tonumber(scrolls) or 0) > 0 then
+        pushEntry("currency:scroll", "Summon Scroll", "Consumable", "Item", 5, scrolls, 0)
+    end
+    if (tonumber(dice) or 0) > 0 then
+        pushEntry("currency:dice", "Enchanted Dice", "Consumable", "Item", 5, dice, 0)
+    end
+    if (tonumber(gems) or 0) > 0 then
+        pushEntry("currency:gems", "Gems", "Currency", "Currency", 5, gems, 0)
+    end
+
+    -- Priority 2: Pickaxes, Enchants, Gear, Items, Ores
+    local function appendSortedMap(tbl, kind, rarLabel, rankVal, maxCap)
+        if type(tbl) ~= "table" then return end
+        local list = {}
+        for k, cnt in pairs(tbl) do
+            local qty = math.floor(tonumber(cnt) or 0)
+            if qty > 0 then
+                table.insert(list, { name = tostring(k), qty = qty })
+            end
+        end
+        table.sort(list, function(a, b)
+            if a.qty ~= b.qty then return a.qty > b.qty end
+            return a.name < b.name
+        end)
+        for i = 1, math.min(maxCap or 40, #list) do
+            local it = list[i]
+            pushEntry(kind .. ":" .. it.name, it.name, rarLabel, kind, rankVal, it.qty, 0)
+        end
+    end
+
+    appendSortedMap(mg.Pickaxes, "Pickaxe", "Tool", 4, 25)
+    appendSortedMap(mg.EnchantItems, "Enchant", "Enchant", 4, 20)
+    appendSortedMap(mg.GearItems, "Gear", "Gear", 4, 20)
+    appendSortedMap(mg.Items, "Item", "Item", 3, 25)
+    appendSortedMap(mg.Ores, "Ore", "Ore", 2, 25)
+
+    -- Priority 3: Top Ranked Characters first (never evicted by unsorted Common dupes)
+    local charList = {}
     if type(mg.Characters) == "table" then
         for k, cnt in pairs(mg.Characters) do
             local qty = math.floor(tonumber(cnt) or 0)
@@ -184,51 +227,28 @@ local function buildInventoryAndCounts(mg)
                         pcall(api.report_item, cleanName, rar, 0, newRareSnap[cleanName] - (prevRareCounts[cleanName] or 0))
                     end
                 end
-                if #webInv < 60 then
-                    table.insert(webInv, {
-                        key = tostring(k),
-                        name = cleanName,
-                        rarity = rar,
-                        kind = "Character",
-                        count = qty,
-                    })
-                end
-                if #wsrbInv < 80 then
-                    table.insert(wsrbInv, {
-                        id = tostring(k),
-                        name = var and (cleanName .. " (" .. tostring(var) .. ")") or cleanName,
-                        rarity = rar,
-                        kind = "Character",
-                        rank = rarRank,
-                        count = qty,
-                        value = lv,
-                    })
-                    table.insert(sigParts, tostring(k) .. "=" .. tostring(qty))
-                end
+                table.insert(charList, {
+                    id = tostring(k),
+                    name = var and (cleanName .. " (" .. tostring(var) .. ")") or cleanName,
+                    rar = rar,
+                    rank = rarRank,
+                    qty = qty,
+                    lv = lv,
+                    score = rarRank * 10000 + lv * 20 + (var and 500 or 0),
+                })
             end
         end
     end
     prevRareCounts = newRareSnap
 
-    local function appendSimple(tbl, kind, rarLabel, rankVal)
-        if type(tbl) ~= "table" then return end
-        for k, cnt in pairs(tbl) do
-            local qty = math.floor(tonumber(cnt) or 0)
-            if qty > 0 then
-                if #webInv < 60 then
-                    table.insert(webInv, { key = tostring(k), name = tostring(k), rarity = rarLabel, kind = kind, count = qty })
-                end
-                if #wsrbInv < 80 then
-                    table.insert(wsrbInv, { id = kind .. ":" .. tostring(k), name = tostring(k), rarity = rarLabel, kind = kind, rank = rankVal, count = qty, value = 0 })
-                    table.insert(sigParts, kind .. ":" .. tostring(k) .. "=" .. tostring(qty))
-                end
-            end
-        end
+    table.sort(charList, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.name < b.name
+    end)
+    for _, ch in ipairs(charList) do
+        if #wsrbInv >= 200 then break end
+        pushEntry(ch.id, ch.name, ch.rar, "Character", ch.rank, ch.qty, ch.lv)
     end
-
-    appendSimple(mg.Pickaxes, "Pickaxe", "Tool", 3)
-    appendSimple(mg.Ores, "Ore", "Ore", 2)
-    appendSimple(mg.Items, "Item", "Item", 2)
 
     table.sort(sigParts)
     local sig = table.concat(sigParts, ";")
@@ -237,25 +257,13 @@ local function buildInventoryAndCounts(mg)
         pcall(api.set_inventory, wsrbInv)
     end
 
-    return webInv, totalUnits, rareUnits
+    return totalUnits, rareUnits
 end
 
-local telemetryPushCount = 0
-local lastFullPushAt = 0
-local lastFullStateHash = ""
-local telemetryErrStreak = 0
-local nextTelemetryPushAt = 0
-
-local function pushTelemetry()
-    local nowTs = api.now()
-    if nowTs < nextTelemetryPushAt then
-        return true, 0
-    end
-    local okUid, rawUid = pcall(api.get, S.lp, "UserId")
-    local okDisp, rawDisp = pcall(api.get, S.lp, "DisplayName")
-
+local function updateWsrbTrackStats()
     local mg = S.getMineGame()
     local cash = S.getMoney()
+    local cashDisp = "$" .. S.formatNumber(cash)
     local gems = tonumber(mg.Gems) or 0
     local zoneNum = S.getZoneNum(mg)
     local zoneStr = "Z" .. tostring(zoneNum)
@@ -269,11 +277,12 @@ local function pushTelemetry()
         end
     end
 
-    local webInv, unitsOwned, rareUnits = buildInventoryAndCounts(mg)
+    local unitsOwned, rareUnits = updateTrackInventory(mg, gems, scrolls, dice)
 
     S.setStat("Zone", zoneStr)
     S.setStat("ZoneNum", zoneNum)
     S.setStat("Money", cash)
+    S.setStat("CashDisplay", cashDisp)
     S.setStat("Gems", gems)
     S.setStat("Units", unitsOwned)
     S.setStat("RareUnits", rareUnits)
@@ -285,124 +294,21 @@ local function pushTelemetry()
     S.setStat("HealthStatus", "Healthy")
     S.flushActions()
 
-    local active = hasAnyActiveControl()
+    local active = hasAnyActiveSetting()
     S.setStatus(active and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
-    S.setInfo(string.format("Cash $%s | Gems %s | Units %d", S.formatNumber(cash), S.formatNumber(gems), unitsOwned))
-
-    local stateSig = string.format("%d|%d|%d|%d|%d|%d|%s|%s", math.floor(cash), math.floor(gems), unitsOwned, scrolls, dice, foundCount, zoneStr, tostring(lastInvSig))
-    local sHash = fastHash(stateSig)
-    local sendHeartbeatOnly = telemetryPushCount > 0 and lastFullStateHash ~= "" and sHash == lastFullStateHash and (nowTs - lastFullPushAt) < 180
-
-    local playerList = nil
-    if not sendHeartbeatOnly then
-        playerList = {}
-        if S.playersSvc then
-            for _, p in S.playersSvc:children() do
-                if p ~= S.lp and #playerList < 25 then
-                    local _, pUid = pcall(api.get, p, "UserId")
-                    local _, pDisp = pcall(api.get, p, "DisplayName")
-                    table.insert(playerList, {
-                        username = p:name(),
-                        displayName = type(pDisp) == "string" and pDisp or p:name(),
-                        userId = tonumber(pUid) or 0,
-                    })
-                end
-            end
-        end
-    end
-
-    local pushHeaders = { ["x-api-key"] = licenseKey }
-    if savedProof ~= "" then
-        pushHeaders["x-qbh-proof"] = savedProof
-    end
-
-    local ok, httpStatus, parsed = httpJson(TELEMETRY_URL, {
-        gameId = GAME_ID,
-        placeId = api.place_id(),
-        username = username,
-        displayName = (okDisp and type(rawDisp) == "string") and rawDisp or username,
-        robloxUserId = (okUid and tonumber(rawUid)) or 0,
-        jobId = api.job_id(),
-        heartbeatOnly = sendHeartbeatOnly and true or nil,
-        stateHash = sHash,
-        currency = cash,
-        currencyFormatted = "$" .. S.formatNumber(cash),
-        specialCurrencies = (not sendHeartbeatOnly) and { gems = gems } or nil,
-        unitsOwned = unitsOwned,
-        indexStats = { found = foundCount, total = 0 },
-        inventoryCounts = (not sendHeartbeatOnly) and {
-            ["Summon Scroll"] = scrolls,
-            ["Enchanted Dice"] = dice,
-            ["Units"] = unitsOwned,
-        } or nil,
-        fps = 60,
-        ping = math.floor((api.ping() or 0) * 1000),
-        progress = zoneStr .. " | Cash $" .. S.formatNumber(cash),
-        activity = active and "WSRB SDK Active" or "WSRB SDK Standby",
-        uptimeSeconds = math.floor(api.now() - startedAt),
-        appliedRemoteRevision = S.remoteRev,
-        serverPlayers = playerList,
-    }, pushHeaders, 1)
-
-    if ok and type(parsed) == "table" then
-        telemetryPushCount = telemetryPushCount + 1
-        if not sendHeartbeatOnly then
-            lastFullPushAt = nowTs
-            lastFullStateHash = sHash
-        end
-        if parsed.degraded == true then
-            nextTelemetryPushAt = api.now() + 120
-        end
-        if type(parsed.remoteConfig) == "table" then
-            local rev = tonumber(parsed.remoteConfig.revision) or 0
-            if rev ~= S.remoteRev then
-                S.remoteRev = rev
-                S.controls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
-                S.setStat("RemoteRev", rev)
-                local okEnc, rcJson = pcall(api.json_encode, {
-                    revision = rev,
-                    controls = S.controls,
-                })
-                if okEnc and type(rcJson) == "string" then
-                    api.remember("qbx_rc_mam_" .. username, rcJson)
-                end
-                F.handleOneShotNonces()
-                S.setStatus(hasAnyActiveControl() and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
-            end
-        end
-        return true, httpStatus
-    end
-    return false, httpStatus
+    S.setInfo(string.format("Cash %s | Gems %s | Units %d", cashDisp, S.formatNumber(gems), unitsOwned))
 end
 
-api.wait(0.8 + (math.random(0, 500) / 100))
-pcall(pushTelemetry)
+api.wait(0.8)
+pcall(updateWsrbTrackStats)
 api.spawn(function()
     while true do
-        local baseInterval = hasAnyActiveControl() and 45 or 90
-        local jitter = math.random(0, 400) / 100
-        api.wait(baseInterval + jitter)
-        local nowTs = api.now()
-        if nowTs >= nextTelemetryPushAt then
-            local okCall, okPush, status = pcall(pushTelemetry)
-            if okCall and okPush then
-                telemetryErrStreak = 0
-                if nextTelemetryPushAt <= nowTs then
-                    nextTelemetryPushAt = 0
-                end
-            else
-                telemetryErrStreak = math.min(telemetryErrStreak + 1, 5)
-                local backoff = math.min(240, 30 * (2 ^ (telemetryErrStreak - 1)))
-                nextTelemetryPushAt = api.now() + backoff
-                if tonumber(status) == 429 or (tonumber(status) or 0) >= 500 then
-                    S.setStatus("Sync backoff (" .. tostring(backoff) .. "s)")
-                end
-            end
-        end
+        api.wait(4.0)
+        pcall(updateWsrbTrackStats)
     end
 end)
 
--- 4. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
+-- 5. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
@@ -412,6 +318,6 @@ end)
 
 while true do
     pcall(F.stepFast)
-    local tapDelay = math.max(0.5, math.min(5, tonumber(S.getControlVal("tapIntervalSec", config.TapInterval)) or 0.5))
+    local tapDelay = math.max(0.5, math.min(5, tonumber(config.TapInterval) or 0.5))
     api.wait(tapDelay)
 end

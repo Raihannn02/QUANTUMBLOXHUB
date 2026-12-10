@@ -38,11 +38,20 @@ M.d2 = {
         Aces = {},
         Trial = {},
         Events = {},
+        Staffs = {},
+        Hotbar = {},
+        Colossus = {},
+        DailySpin = {},
+        DailyQuests = {},
+        Mailbox = {},
+        Codes = {},
+        Plot = {},
+        Stats = {},
+        Upgrades = {},
     },
 }
 
-M.controls = {}
-M.remoteRev = 0
+M.dataReady = false
 M.actionsCount = 0
 M.oresSoldCount = 0
 M.eventsClaimedCount = 0
@@ -174,9 +183,6 @@ function M.getMoney()
 end
 
 function M.getReservePct()
-    if config.FollowWebRemote and M.remoteRev > 0 and type(M.controls) == "table" and M.controls.keepMoneyReservePct ~= nil then
-        return math.clamp(math.floor(tonumber(M.controls.keepMoneyReservePct) or 0), 0, 90)
-    end
     return math.clamp(math.floor(tonumber(config.KeepMoneyReserve) or 0), 0, 90)
 end
 
@@ -192,17 +198,11 @@ function M.computeSpendableMoney(money)
     return math.max(0, m * (1 - pct / 100))
 end
 
-function M.isControlEnabled(remoteKey, fallbackSettingVal)
-    if config.FollowWebRemote and M.remoteRev > 0 and type(M.controls) == "table" and M.controls[remoteKey] ~= nil then
-        return M.controls[remoteKey] == true
-    end
+function M.isControlEnabled(_remoteKey, fallbackSettingVal)
     return fallbackSettingVal == true
 end
 
-function M.getControlVal(remoteKey, fallbackSettingVal)
-    if config.FollowWebRemote and M.remoteRev > 0 and type(M.controls) == "table" and M.controls[remoteKey] ~= nil then
-        return M.controls[remoteKey]
-    end
+function M.getControlVal(_remoteKey, fallbackSettingVal)
     return fallbackSettingVal
 end
 
@@ -384,6 +384,7 @@ function M.bindRemotes()
                 else
                     deepMerge(M.d2, unwrapWireRefs(snap, 0))
                 end
+                M.dataReady = true
             end
         elseif evName == "MineEventsState" then
             local payload = ...
