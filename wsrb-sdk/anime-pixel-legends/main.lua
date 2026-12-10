@@ -55,6 +55,15 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
     return false, 0, {}
 end
 
+local function fastHash(str)
+    local h = 5381
+    local s = tostring(str or "")
+    for i = 1, #s do
+        h = (h * 33 + string.byte(s, i)) % 4294967296
+    end
+    return string.format("%08x_%d", h, #s)
+end
+
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     S.setStatus("Missing LicenseKey")
@@ -66,20 +75,49 @@ end
 
 S.setStatus("Verifying license...")
 local username = S.lp and S.lp:name() or "Player"
+local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
+local verifyHeaders = { ["x-license-key"] = licenseKey }
+if savedProof ~= "" then
+    verifyHeaders["x-qbh-proof"] = savedProof
+end
+
 local vOk, vStatus, vData = httpJson(VERIFY_URL, {
     key = licenseKey,
     username = username,
-}, {
-    ["x-license-key"] = licenseKey,
-})
+    proof = savedProof ~= "" and savedProof or nil,
+}, verifyHeaders)
 
 if not vOk or vData.valid ~= true then
-    local reason = tostring((vData and (vData.message or vData.reason)) or ("HTTP " .. tostring(vStatus)))
-    S.setStatus("License failed: " .. reason)
-    S.setStat("License", "Invalid")
-    S.setStat("HealthStatus", "License Invalid")
-    warn("[QBX-SDK] License verification failed: " .. reason)
-    return
+    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
+    local isTransient = (tonumber(vStatus) == 0 or tonumber(vStatus) == 429 or (tonumber(vStatus) or 0) >= 500 or reasonCode == "SERVICE_DEGRADED")
+    if isTransient and savedProof ~= "" then
+        warn("[QBX-SDK] License server busy/degraded (" .. tostring(reasonCode ~= "" and reasonCode or vStatus) .. ") — continuing with cached proof.")
+    else
+        if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
+            api.remember("qbx_proof_" .. licenseKey, "")
+        end
+        local reason = tostring((vData and (vData.message or vData.reason)) or ("HTTP " .. tostring(vStatus)))
+        S.setStatus("License failed: " .. reason)
+        S.setStat("License", "Invalid")
+        S.setStat("HealthStatus", "License Invalid")
+        warn("[QBX-SDK] License verification failed: " .. reason)
+        return
+    end
+elseif type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+    savedProof = vData.offlineProof
+    api.remember("qbx_proof_" .. licenseKey, savedProof)
+end
+
+if config.FollowWebRemote then
+    local rawCachedRc = api.recall("qbx_rc_apl_" .. username)
+    if type(rawCachedRc) == "string" and #rawCachedRc > 2 then
+        local okRc, rc = pcall(api.json_decode, rawCachedRc)
+        if okRc and type(rc) == "table" and tonumber(rc.revision) and tonumber(rc.revision) > 0 then
+            S.remoteRev = tonumber(rc.revision)
+            S.cfg = type(rc.cfg) == "table" and rc.cfg or {}
+            S.setStat("RemoteRev", S.remoteRev)
+        end
+    end
 end
 
 S.setStat("License", "Active")
@@ -158,24 +196,20 @@ local function updateInventoryAndCounts(d)
     return fighters, highRarity
 end
 
+local telemetryPushCount = 0
+local lastFullPushAt = 0
+local lastFullStateHash = ""
+local telemetryErrStreak = 0
+local nextTelemetryPushAt = 0
+
 local function pushTelemetry()
+    local nowTs = api.now()
+    if nowTs < nextTelemetryPushAt then
+        return true, 0
+    end
     local okUid, rawUid = pcall(api.get, S.lp, "UserId")
     local okDisp, rawDisp = pcall(api.get, S.lp, "DisplayName")
     local okPow, rawPow = pcall(api.get_attribute, S.lp, "Power")
-    local playerList = {}
-    if S.playersSvc then
-        for _, p in S.playersSvc:children() do
-            if p ~= S.lp and #playerList < 25 then
-                local _, pUid = pcall(api.get, p, "UserId")
-                local _, pDisp = pcall(api.get, p, "DisplayName")
-                table.insert(playerList, {
-                    username = p:name(),
-                    displayName = type(pDisp) == "string" and pDisp or p:name(),
-                    userId = tonumber(pUid) or 0,
-                })
-            end
-        end
-    end
 
     local d = S.d
     local gems = tonumber(d.gems) or 0
@@ -205,6 +239,33 @@ local function pushTelemetry()
     S.setStatus(active and modeLabel or "Standby")
     S.setInfo(string.format("Power %s | Gems %s | Wave %d", S.formatNumber(power), S.formatNumber(gems), wave))
 
+    local stateSig = string.format("%d|%d|%d|%d|%d|%d|%s|%s", math.floor(gems), math.floor(power), wave, fighters, crestTokens, ore, modeLabel, tostring(lastInvSig))
+    local sHash = fastHash(stateSig)
+    local sendHeartbeatOnly = telemetryPushCount > 0 and lastFullStateHash ~= "" and sHash == lastFullStateHash and (nowTs - lastFullPushAt) < 180
+
+    local playerList = nil
+    if not sendHeartbeatOnly then
+        playerList = {}
+        if S.playersSvc then
+            for _, p in S.playersSvc:children() do
+                if p ~= S.lp and #playerList < 25 then
+                    local _, pUid = pcall(api.get, p, "UserId")
+                    local _, pDisp = pcall(api.get, p, "DisplayName")
+                    table.insert(playerList, {
+                        username = p:name(),
+                        displayName = type(pDisp) == "string" and pDisp or p:name(),
+                        userId = tonumber(pUid) or 0,
+                    })
+                end
+            end
+        end
+    end
+
+    local pushHeaders = { ["x-api-key"] = licenseKey }
+    if savedProof ~= "" then
+        pushHeaders["x-qbh-proof"] = savedProof
+    end
+
     local ok, httpStatus, parsed = httpJson(TELEMETRY_URL, {
         gameId = GAME_ID,
         placeId = api.place_id(),
@@ -212,16 +273,18 @@ local function pushTelemetry()
         displayName = (okDisp and type(rawDisp) == "string") and rawDisp or username,
         robloxUserId = (okUid and tonumber(rawUid)) or 0,
         jobId = api.job_id(),
+        heartbeatOnly = sendHeartbeatOnly and true or nil,
+        stateHash = sHash,
         currency = gems,
         currencyFormatted = S.formatNumber(gems),
-        specialCurrencies = {
+        specialCurrencies = (not sendHeartbeatOnly) and {
             gems = gems,
             power = power,
             wave = wave,
             fighters = fighters,
             crestTokens = crestTokens,
             ore = ore,
-        },
+        } or nil,
         unitsOwned = fighters,
         fps = 60,
         ping = math.floor((api.ping() or 0) * 1000),
@@ -230,11 +293,17 @@ local function pushTelemetry()
         uptimeSeconds = math.floor(api.now() - startedAt),
         appliedRemoteRevision = S.remoteRev,
         serverPlayers = playerList,
-    }, {
-        ["x-api-key"] = licenseKey,
-    }, 1)
+    }, pushHeaders, 1)
 
     if ok and type(parsed) == "table" then
+        telemetryPushCount = telemetryPushCount + 1
+        if not sendHeartbeatOnly then
+            lastFullPushAt = nowTs
+            lastFullStateHash = sHash
+        end
+        if parsed.degraded == true then
+            nextTelemetryPushAt = api.now() + 120
+        end
         if type(parsed.remoteConfig) == "table" then
             local rev = tonumber(parsed.remoteConfig.revision) or 0
             if rev ~= S.remoteRev then
@@ -242,6 +311,13 @@ local function pushTelemetry()
                 local ctrls = type(parsed.remoteConfig.controls) == "table" and parsed.remoteConfig.controls or {}
                 S.cfg = type(ctrls.apl) == "table" and ctrls.apl or {}
                 S.setStat("RemoteRev", rev)
+                local okEnc, rcJson = pcall(api.json_encode, {
+                    revision = rev,
+                    cfg = S.cfg,
+                })
+                if okEnc and type(rcJson) == "string" then
+                    api.remember("qbx_rc_apl_" .. username, rcJson)
+                end
                 F.handleOneShotNonces()
                 S.setStatus(hasAnyActiveApl() and modeLabel or ("Standby (Rev " .. rev .. ")"))
             end
@@ -251,24 +327,24 @@ local function pushTelemetry()
     return false, httpStatus
 end
 
-local telemetryErrStreak = 0
-local nextTelemetryPushAt = 0
-api.wait(0.2 + (math.random(0, 200) / 100))
+api.wait(0.8 + (math.random(0, 500) / 100))
 pcall(pushTelemetry)
 api.spawn(function()
     while true do
-        local baseInterval = hasAnyActiveApl() and 25 or 45
-        local jitter = math.random(0, 200) / 100
+        local baseInterval = hasAnyActiveApl() and 45 or 90
+        local jitter = math.random(0, 400) / 100
         api.wait(baseInterval + jitter)
         local nowTs = api.now()
         if nowTs >= nextTelemetryPushAt then
             local okCall, okPush, status = pcall(pushTelemetry)
             if okCall and okPush then
                 telemetryErrStreak = 0
-                nextTelemetryPushAt = 0
+                if nextTelemetryPushAt <= nowTs then
+                    nextTelemetryPushAt = 0
+                end
             else
                 telemetryErrStreak = math.min(telemetryErrStreak + 1, 5)
-                local backoff = math.min(90, 15 * (2 ^ (telemetryErrStreak - 1)))
+                local backoff = math.min(240, 30 * (2 ^ (telemetryErrStreak - 1)))
                 nextTelemetryPushAt = api.now() + backoff
                 if tonumber(status) == 429 or (tonumber(status) or 0) >= 500 then
                     S.setStatus("Sync backoff (" .. tostring(backoff) .. "s)")

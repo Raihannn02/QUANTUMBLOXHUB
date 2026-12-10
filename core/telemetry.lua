@@ -17,11 +17,12 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 25
-local DEFAULT_IDLE_INTERVAL = 45
-local HEADLESS_ACTIVE_INTERVAL = 35
-local HEADLESS_IDLE_INTERVAL = 55
-local MIN_INTERVAL = 15
+local DEFAULT_ACTIVE_INTERVAL = 45
+local DEFAULT_IDLE_INTERVAL = 90
+local HEADLESS_ACTIVE_INTERVAL = 60
+local HEADLESS_IDLE_INTERVAL = 120
+local MIN_INTERVAL = 30
+local FULL_SNAPSHOT_MAX_AGE = 180
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
@@ -52,6 +53,8 @@ local function createTelemetry(STATE, defaultGameId)
     local fpsFrames = 0
     local fpsLastCheck = os.clock()
     local lastFingerprint = nil
+    local lastFullStateHash = ""
+    local lastFullPushAt = 0
     local consecutiveErrors = 0
     local nextAllowedPushAt = 0
     local pendingEvents = {}
@@ -60,6 +63,61 @@ local function createTelemetry(STATE, defaultGameId)
     local lastPlayersHash = ""
     local playersForceSyncAt = 0
     local started = false
+
+    local function fastHash(str)
+        local h = 5381
+        local s = tostring(str or "")
+        for i = 1, #s do
+            h = (h * 33 + string.byte(s, i)) % 4294967296
+        end
+        return string.format("%08x_%d", h, #s)
+    end
+
+    local function getRemoteCacheFilename(gameId)
+        local uname = LocalPlayer and LocalPlayer.Name or "player"
+        local gClean = tostring(gameId or telemetry.gameId or "game"):gsub("[^%w_-]", "")
+        local uClean = tostring(uname):gsub("[^%w_-]", "")
+        return "qbh_rc_" .. gClean .. "_" .. uClean .. ".json"
+    end
+
+    local function saveCachedRemoteConfig(gameId, rc)
+        if type(writefile) ~= "function" or type(rc) ~= "table" then
+            return
+        end
+        local rev = tonumber(rc.revision) or 0
+        if rev <= 0 then
+            return
+        end
+        local okEnc, jsonStr = pcall(HttpService.JSONEncode, HttpService, {
+            revision = rev,
+            updatedAt = tonumber(rc.updatedAt) or 0,
+            targetAccount = tostring(rc.targetAccount or ""),
+            controls = type(rc.controls) == "table" and rc.controls or {},
+        })
+        if okEnc and type(jsonStr) == "string" then
+            pcall(writefile, getRemoteCacheFilename(gameId), jsonStr)
+        end
+    end
+
+    local function loadCachedRemoteConfig(gameId)
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then
+            return nil
+        end
+        local fname = getRemoteCacheFilename(gameId)
+        local okEx, exists = pcall(isfile, fname)
+        if not okEx or not exists then
+            return nil
+        end
+        local okRd, raw = pcall(readfile, fname)
+        if not okRd or type(raw) ~= "string" or #raw < 2 then
+            return nil
+        end
+        local okDec, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
+        if okDec and type(decoded) == "table" and tonumber(decoded.revision) and tonumber(decoded.revision) > 0 then
+            return decoded
+        end
+        return nil
+    end
 
     local function readConfig()
         local cfg = (type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG)
@@ -83,6 +141,7 @@ local function createTelemetry(STATE, defaultGameId)
         local idleInterval = math.max(activeInterval, tonumber(cfg.IdleInterval) or defaultIdle)
         return {
             apiKey = apiKey,
+            offlineProof = type(cfg.OfflineProof) == "string" and cfg.OfflineProof or nil,
             endpoint = endpoint,
             gameId = (type(cfg.GameId) == "string" and cfg.GameId ~= "") and cfg.GameId or telemetry.gameId,
             activeInterval = activeInterval,
@@ -202,28 +261,39 @@ local function createTelemetry(STATE, defaultGameId)
             return false
         end
 
+        local isEventPush = type(eventItem) == "table" or metrics.eventMessage ~= nil or metrics.trade ~= nil
+        local fp = buildFingerprint(metrics)
+        local sHash = fastHash(fp)
+        local sendHeartbeatOnly = (not isEventPush)
+            and telemetry.pushCount > 0
+            and lastFullStateHash ~= ""
+            and sHash == lastFullStateHash
+            and (now - lastFullPushAt) < FULL_SNAPSHOT_MAX_AGE
+
         local serverPlayers = nil
-        local playerIds = {}
-        local rawPlayers = {}
-        local playerCount = 0
-        for _, p in ipairs(Players:GetPlayers()) do
-            if p ~= LocalPlayer then
-                playerCount = playerCount + 1
-                if playerCount <= 25 then
-                    table.insert(playerIds, tostring(p.UserId))
-                    table.insert(rawPlayers, {
-                        username = p.Name,
-                        displayName = p.DisplayName,
-                        userId = p.UserId,
-                    })
+        if not sendHeartbeatOnly then
+            local playerIds = {}
+            local rawPlayers = {}
+            local playerCount = 0
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer then
+                    playerCount = playerCount + 1
+                    if playerCount <= 25 then
+                        table.insert(playerIds, tostring(p.UserId))
+                        table.insert(rawPlayers, {
+                            username = p.Name,
+                            displayName = p.DisplayName,
+                            userId = p.UserId,
+                        })
+                    end
                 end
             end
-        end
-        local playersHash = table.concat(playerIds, ",")
-        if playersHash ~= lastPlayersHash or (now - playersForceSyncAt) >= 120 or telemetry.pushCount == 0 then
-            serverPlayers = rawPlayers
-            lastPlayersHash = playersHash
-            playersForceSyncAt = now
+            local playersHash = table.concat(playerIds, ",")
+            if playersHash ~= lastPlayersHash or (now - playersForceSyncAt) >= 180 or telemetry.pushCount == 0 then
+                serverPlayers = rawPlayers
+                lastPlayersHash = playersHash
+                playersForceSyncAt = now
+            end
         end
 
         local numericCurrency = tonumber(metrics.currency) or 0
@@ -238,10 +308,12 @@ local function createTelemetry(STATE, defaultGameId)
             displayName = LocalPlayer.DisplayName,
             robloxUserId = LocalPlayer.UserId,
             jobId = game.JobId,
+            heartbeatOnly = sendHeartbeatOnly and true or nil,
+            stateHash = sHash,
             currency = numericCurrency,
             currencyFormatted = (type(metrics.currencyFormatted) == "string" and metrics.currencyFormatted ~= "") and metrics.currencyFormatted or nil,
-            specialCurrencies = type(metrics.specialCurrencies) == "table" and metrics.specialCurrencies or {},
-            inventoryCounts = type(metrics.inventoryCounts) == "table" and metrics.inventoryCounts or {},
+            specialCurrencies = (not sendHeartbeatOnly and type(metrics.specialCurrencies) == "table") and metrics.specialCurrencies or nil,
+            inventoryCounts = (not sendHeartbeatOnly and type(metrics.inventoryCounts) == "table") and metrics.inventoryCounts or nil,
             fps = currentFps,
             ping = readPingMs(),
             progress = tostring(metrics.progress or "Active"),
@@ -249,7 +321,7 @@ local function createTelemetry(STATE, defaultGameId)
             uptimeSeconds = math.floor(os.clock() - startClock),
             appliedRemoteRevision = tonumber(telemetry.remoteRevision) or 0,
             serverPlayers = serverPlayers,
-            liveBatch = (type(metrics.liveBatch) == "table" and metrics.liveBatch.active) and metrics.liveBatch or nil,
+            liveBatch = (not sendHeartbeatOnly and type(metrics.liveBatch) == "table" and metrics.liveBatch.active) and metrics.liveBatch or nil,
         }
 
         if type(eventItem) == "table" then
@@ -270,15 +342,20 @@ local function createTelemetry(STATE, defaultGameId)
             return false
         end
 
+        local headers = {
+            ["Content-Type"] = "application/json",
+            ["Connection"] = "close",
+            ["x-api-key"] = cfg.apiKey,
+        }
+        if cfg.offlineProof and cfg.offlineProof ~= "" then
+            headers["x-qbh-proof"] = cfg.offlineProof
+        end
+
         httpInFlight = true
         local okReq, res = pcall(requestFn, {
             Url = cfg.endpoint,
             Method = "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Connection"] = "close",
-                ["x-api-key"] = cfg.apiKey,
-            },
+            Headers = headers,
             Body = body,
         })
         httpInFlight = false
@@ -292,11 +369,18 @@ local function createTelemetry(STATE, defaultGameId)
             telemetry.lastPushAt = os.clock()
             telemetry.lastError = nil
             telemetry.pushCount = telemetry.pushCount + 1
+            if not sendHeartbeatOnly then
+                lastFullPushAt = telemetry.lastPushAt
+                lastFullStateHash = sHash
+            end
 
             -- Parse piggybacked Remote Control Config & latest Changelogs version (zero extra polling requests!)
             if type(rawBody) == "string" and #rawBody > 2 then
                 local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
                 if okDec and type(parsed) == "table" then
+                    if parsed.degraded == true then
+                        nextAllowedPushAt = os.clock() + math.max(cfg.idleInterval, 120)
+                    end
                     if type(parsed.latestVersion) == "string" and parsed.latestVersion ~= "" then
                         local ver = parsed.latestVersion
                         if ver ~= telemetry.latestVersion then
@@ -314,6 +398,7 @@ local function createTelemetry(STATE, defaultGameId)
                         if rev > 0 and rev ~= telemetry.remoteRevision then
                             telemetry.remoteRevision = rev
                             telemetry.remoteConfig = rc
+                            saveCachedRemoteConfig(cfg.gameId, rc)
                             for _, listener in ipairs(remoteListeners) do
                                 task.spawn(function()
                                     pcall(listener, rc.controls or {}, rc)
@@ -335,13 +420,13 @@ local function createTelemetry(STATE, defaultGameId)
             return true
         end
 
-        -- Bounded exponential backoff on 429 / 5xx / transient network errors (15s -> 30s -> 60s -> 90s max)
+        -- Bounded exponential backoff on 429 / 5xx / transient network errors (30s -> 60s -> 120s -> 240s max)
         consecutiveErrors = math.min(consecutiveErrors + 1, 5)
         local retryAfter = 0
         if okReq and type(res) == "table" and type(res.Headers) == "table" then
             retryAfter = tonumber(res.Headers["Retry-After"] or res.Headers["retry-after"]) or 0
         end
-        local backoff = math.max(retryAfter, math.min(90, 15 * (2 ^ (consecutiveErrors - 1))))
+        local backoff = math.max(retryAfter, math.min(240, 30 * (2 ^ (consecutiveErrors - 1))))
         nextAllowedPushAt = os.clock() + backoff
         telemetry.lastError = statusCode > 0 and ("HTTP " .. tostring(statusCode)) or tostring(res)
         return false
@@ -367,6 +452,13 @@ local function createTelemetry(STATE, defaultGameId)
     function telemetry.onRemoteConfig(fn)
         if type(fn) == "function" then
             table.insert(remoteListeners, fn)
+            if type(telemetry.remoteConfig) ~= "table" then
+                local cachedRc = loadCachedRemoteConfig(telemetry.gameId)
+                if cachedRc then
+                    telemetry.remoteRevision = tonumber(cachedRc.revision) or 0
+                    telemetry.remoteConfig = cachedRc
+                end
+            end
             if type(telemetry.remoteConfig) == "table" then
                 task.spawn(function()
                     pcall(fn, telemetry.remoteConfig.controls or {}, telemetry.remoteConfig)
@@ -473,7 +565,7 @@ local function createTelemetry(STATE, defaultGameId)
         -- Adaptive heartbeat loop (only collects metrics when a push window is actually due —
         -- eliminates 2-second inventory scan + GC/thread storms on multi-instance Android cloud phones)
         STATE.spawn(function()
-            task.wait(1.2 + (math.random() * 2.5))
+            task.wait(1.5 + (math.random() * 6.5))
             local lastCheckedAt = 0
             while STATE.alive() and genv.__QBH_TELEMETRY_TOKEN__ == runToken do
                 local cfg = readConfig()

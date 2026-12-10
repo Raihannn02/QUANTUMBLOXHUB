@@ -23,6 +23,7 @@ local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
 local VERIFY_ENDPOINT = DASHBOARD_URL .. "/api/licenses/verify"
 local TELEMETRY_ENDPOINT = DASHBOARD_URL .. "/api/telemetry/push"
 local SAVED_KEY_FILE = "qbh_license.key"
+local SAVED_PROOF_FILE = "qbh_license_proof.json"
 
 local COLORS = {
     Bg = Color3.fromHex("#090E1A"),
@@ -124,6 +125,41 @@ local function clearSavedKey()
         if ok and exists then
             pcall(delfile, SAVED_KEY_FILE)
         end
+        local okP, existsP = pcall(isfile, SAVED_PROOF_FILE)
+        if okP and existsP then
+            pcall(delfile, SAVED_PROOF_FILE)
+        end
+    end
+end
+
+local function readSavedProof(forKey)
+    if type(isfile) == "function" and type(readfile) == "function" then
+        local ok, exists = pcall(isfile, SAVED_PROOF_FILE)
+        if ok and exists then
+            local okR, raw = pcall(readfile, SAVED_PROOF_FILE)
+            if okR and type(raw) == "string" and #raw > 2 then
+                local okDec, data = pcall(HttpService.JSONDecode, HttpService, raw)
+                if okDec and type(data) == "table" and type(data.proof) == "string" and data.proof ~= "" then
+                    if not forKey or tostring(data.key or "") == tostring(forKey) then
+                        return data.proof
+                    end
+                end
+            end
+        end
+    end
+    return ""
+end
+
+local function saveVerifiedProof(key, proof)
+    if type(writefile) == "function" and type(proof) == "string" and proof ~= "" and not isPlaceholderKey(key) then
+        local okEnc, jsonStr = pcall(HttpService.JSONEncode, HttpService, {
+            key = key,
+            proof = proof,
+            savedAt = os.time(),
+        })
+        if okEnc and type(jsonStr) == "string" then
+            pcall(writefile, SAVED_PROOF_FILE, jsonStr)
+        end
     end
 end
 
@@ -160,17 +196,27 @@ function License.readProvidedKey()
     return "", "none"
 end
 
-function License.applyVerifiedKey(validKey, gameId)
+function License.applyVerifiedKey(validKey, gameId, meta)
     local genv = type(getgenv) == "function" and getgenv() or _G
     _G.qbh_key = validKey
     genv.qbh_key = validKey
     saveVerifiedKey(validKey)
+    local proof = (type(meta) == "table" and type(meta.offlineProof) == "string" and meta.offlineProof ~= "")
+        and meta.offlineProof
+        or readSavedProof(validKey)
+    if proof ~= "" then
+        saveVerifiedProof(validKey, proof)
+    end
+    local headless = isHeadlessEnv()
+    local defActive = headless and 60 or 45
+    local defIdle = headless and 120 or 90
     local existing = type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG or {}
     existing.ApiKey = validKey
+    existing.OfflineProof = (proof ~= "" and proof) or existing.OfflineProof
     existing.Endpoint = existing.Endpoint or TELEMETRY_ENDPOINT
     existing.GameId = gameId or existing.GameId
-    existing.HeartbeatInterval = math.max(8, tonumber(existing.HeartbeatInterval) or 15)
-    existing.IdleInterval = math.max(existing.HeartbeatInterval, math.min(25, tonumber(existing.IdleInterval) or 25))
+    existing.HeartbeatInterval = math.max(30, tonumber(existing.HeartbeatInterval) or defActive)
+    existing.IdleInterval = math.max(existing.HeartbeatInterval, tonumber(existing.IdleInterval) or defIdle)
     genv.QBH_CONFIG = existing
 end
 
@@ -186,9 +232,11 @@ function License.verify(rawKey)
     end
 
     local lpName = Players.LocalPlayer and Players.LocalPlayer.Name or nil
+    local cachedProof = readSavedProof(key)
     local okEncode, body = pcall(HttpService.JSONEncode, HttpService, {
         key = key,
         username = lpName,
+        proof = cachedProof ~= "" and cachedProof or nil,
     })
     if not okEncode then
         return false, "ENCODE_ERROR", "Failed to encode verification request."
@@ -201,16 +249,21 @@ function License.verify(rawKey)
     local okDec = false
     local maxAttempts = 4
 
+    local reqHeaders = {
+        ["Content-Type"] = "application/json",
+        ["Accept"] = "application/json",
+        ["Connection"] = "close",
+        ["x-license-key"] = key,
+    }
+    if cachedProof ~= "" then
+        reqHeaders["x-qbh-proof"] = cachedProof
+    end
+
     for attempt = 1, maxAttempts do
         okReq, res = pcall(requestFn, {
             Url = VERIFY_ENDPOINT,
             Method = "POST",
-            Headers = {
-                ["Content-Type"] = "application/json",
-                ["Accept"] = "application/json",
-                ["Connection"] = "close",
-                ["x-license-key"] = key,
-            },
+            Headers = reqHeaders,
             Body = body,
         })
         statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
@@ -228,7 +281,7 @@ function License.verify(rawKey)
             break
         end
         if attempt < maxAttempts then
-            task.wait((0.8 * attempt) + (math.random(10, 45) / 100))
+            task.wait((0.9 * attempt) + (math.random(15, 75) / 100))
         end
     end
 
@@ -236,13 +289,17 @@ function License.verify(rawKey)
         return false, "NETWORK_ERROR", "Unable to reach the license server. Check your internet connection and retry."
     end
 
-    if statusCode >= 500 or statusCode == 429 or statusCode == 0 or (not okDec) then
-        return false, "SERVER_ERROR", string.format("License server temporarily unavailable (HTTP %d). Please retry.", statusCode)
-    end
-
     local data = (okDec and type(parsed) == "table") and parsed or {}
 
+    if statusCode >= 500 or statusCode == 429 or statusCode == 0 or (not okDec) then
+        local srvReason = tostring(data.reason or "SERVER_ERROR")
+        return false, srvReason == "SERVICE_DEGRADED" and "SERVICE_DEGRADED" or "SERVER_ERROR", string.format("License server temporarily unavailable (HTTP %d). Please retry.", statusCode)
+    end
+
     if data.valid == true then
+        if type(data.offlineProof) == "string" and data.offlineProof ~= "" then
+            saveVerifiedProof(key, data.offlineProof)
+        end
         return true, "OK", data
     end
 
@@ -795,7 +852,7 @@ function License.showGateUI(STATE, UI, WindUI, gameEntry, initialMsg, initialKey
                 return
             end
             if ok then
-                License.applyVerifiedKey(candidate, gameEntry and gameEntry.id or nil)
+                License.applyVerifiedKey(candidate, gameEntry and gameEntry.id or nil, metaOrMsg)
                 statusText.Text = "License verified! Launching " .. gameName .. "..."
                 statusText.TextColor3 = COLORS.Success
                 verifyBtn.Text = "Access Granted ✓"
@@ -806,7 +863,7 @@ function License.showGateUI(STATE, UI, WindUI, gameEntry, initialMsg, initialKey
                 modal.close()
                 onSuccess(candidate, metaOrMsg)
             else
-                if reason == "REVOKED" or reason == "INVALID_KEY" then
+                if reason == "REVOKED" or reason == "INVALID_KEY" or reason == "UNREDEEMED" then
                     clearSavedKey()
                 end
                 local errText = tostring(metaOrMsg or "Invalid or unregistered license key.")
@@ -834,16 +891,27 @@ function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
 
     if initialKey ~= "" then
         local ok, reason, metaOrMsg = License.verify(initialKey)
-        if not ok and headless and (reason == "SERVER_ERROR" or reason == "NETWORK_ERROR") then
-            task.wait(2.5)
-            ok, reason, metaOrMsg = License.verify(initialKey)
+        if not ok and (reason == "SERVER_ERROR" or reason == "SERVICE_DEGRADED" or reason == "NETWORK_ERROR") then
+            if headless then
+                task.wait(2.5 + (math.random(10, 80) / 100))
+                ok, reason, metaOrMsg = License.verify(initialKey)
+            end
+            if not ok and (reason == "SERVER_ERROR" or reason == "SERVICE_DEGRADED" or reason == "NETWORK_ERROR") then
+                local fallbackProof = readSavedProof(initialKey)
+                if fallbackProof ~= "" then
+                    warn("[QBX] License server busy/degraded (" .. tostring(reason) .. ") — continuing with cached verified license & local config fallback.")
+                    License.applyVerifiedKey(initialKey, gameEntry and gameEntry.id or nil, { offlineProof = fallbackProof })
+                    onSuccess(initialKey, { valid = true, degraded = true, offlineProof = fallbackProof })
+                    return
+                end
+            end
         end
         if ok then
-            License.applyVerifiedKey(initialKey, gameEntry and gameEntry.id or nil)
+            License.applyVerifiedKey(initialKey, gameEntry and gameEntry.id or nil, metaOrMsg)
             onSuccess(initialKey, metaOrMsg)
             return
         end
-        if keySource == "saved" and (reason == "REVOKED" or reason == "INVALID_KEY") then
+        if reason == "REVOKED" or reason == "INVALID_KEY" or reason == "UNREDEEMED" then
             clearSavedKey()
         end
         if headless then
