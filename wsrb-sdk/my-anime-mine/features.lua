@@ -903,9 +903,9 @@ function F.stepSlow()
             local wantDmg = S.isControlEnabled("upgradeDamage", config.UpgradeDamage)
             local wantSpd = S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed)
             local wantMine = S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)
-            local maxDmg = math.floor(tonumber(S.getControlVal("maxDamageLevel", config.MaxDamageLevel)) or 0)
-            local maxSpd = math.floor(tonumber(S.getControlVal("maxWalkSpeedLevel", config.MaxWalkSpeedLevel)) or 0)
-            local maxMine = math.floor(tonumber(S.getControlVal("maxMiningSpeedLevel", config.MaxMiningSpeedLevel)) or 0)
+            local maxDmg = math.floor(tonumber(S.getControlVal("maxDamageLevel", 0)) or 0)
+            local maxSpd = math.floor(tonumber(S.getControlVal("maxWalkSpeedLevel", 0)) or 0)
+            local maxMine = math.floor(tonumber(S.getControlVal("maxMiningSpeedLevel", 0)) or 0)
             local dmgCap = (maxDmg > 0) and maxDmg or 200
             local spdCap = (maxSpd > 0) and maxSpd or 100
             local mineCap = (maxMine > 0) and maxMine or 100
