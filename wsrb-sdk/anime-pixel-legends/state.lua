@@ -54,6 +54,7 @@ M.d = {
 }
 
 M.dataReady = false
+M.invDirty = true
 M.actionsCount = 0
 M.cooldowns = {}
 M.crestRarityById = {}
@@ -227,6 +228,7 @@ function M.bindRemotes()
             if type(payload) == "table" then
                 mergeData(M.d, payload)
                 M.dataReady = true
+                M.invDirty = true
                 if M.d.defeated == false or M.d.inStory == true then
                     M.pendingDefeat = false
                 end

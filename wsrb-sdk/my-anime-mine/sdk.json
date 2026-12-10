@@ -399,14 +399,15 @@
   "stats": [
     { "name": "License", "numeric": false },
     { "name": "CashDisplay", "numeric": false },
+    { "name": "CashQid", "numeric": true },
     { "name": "Zone", "numeric": false },
     { "name": "ZoneNum", "numeric": true },
-    { "name": "Money", "numeric": true },
     { "name": "Gems", "numeric": true },
-    { "name": "Units", "numeric": true },
-    { "name": "RareUnits", "numeric": true },
-    { "name": "Scrolls", "numeric": true },
     { "name": "Dice", "numeric": true },
+    { "name": "Scrolls", "numeric": true },
+    { "name": "MythicUnits", "numeric": true },
+    { "name": "ExoticUnits", "numeric": true },
+    { "name": "LimitedUnits", "numeric": true },
     { "name": "IndexFound", "numeric": true },
     { "name": "OresSold", "numeric": true },
     { "name": "EventsClaimed", "numeric": true },
@@ -415,13 +416,12 @@
   ],
   "charts": [
     { "title": "Accounts by Zone", "kind": "pie", "by": "Zone" },
-    { "title": "Inventory Stock Overview", "kind": "column", "stats": ["Gems", "Units", "RareUnits", "Scrolls", "Dice"] },
+    { "title": "Units & Currency Overview", "kind": "column", "stats": ["Gems", "Dice", "Scrolls", "MythicUnits", "ExoticUnits", "LimitedUnits"] },
     { "title": "Gems Gained / Hour", "kind": "line", "stats": ["Gems"], "agg": "gain" },
-    { "title": "Ores Sold / Hour", "kind": "line", "stats": ["OresSold"], "agg": "gain" },
-    { "title": "Actions & Claims / Hour", "kind": "line", "stats": ["Actions", "EventsClaimed"], "agg": "gain" }
+    { "title": "Ores Sold / Hour", "kind": "line", "stats": ["OresSold"], "agg": "gain" }
   ],
   "track": {
-    "columns": ["License", "Zone", "CashDisplay", "Gems", "Units", "Net kbps"],
+    "columns": ["Zone", "CashDisplay", "Gems", "Dice", "Scrolls", "Net kbps"],
     "theme": {
       "colors": {
         "bg": "#070b14",
@@ -447,19 +447,25 @@
     "view": [
       {
         "type": "text",
-        "text": "Collection, resource stock, and hourly rates across {accounts} running My Anime Mine SDK accounts.",
+        "text": "Cash, Zone, Gems, Dice, Scrolls, and Mythic / Exotic / Limited units across {accounts} running My Anime Mine SDK accounts.",
         "style": { "color": "muted", "size": 13 }
       },
       {
         "type": "grid",
-        "columns": 4,
+        "columns": 3,
         "items": [
           {
             "type": "stat",
             "label": "Total Cash",
-            "value": "sum(Money)",
+            "value": "sum(CashQid) * 1000000000000 * 1000000000000 * 1000000000000 * 1000000000000",
             "format": "compact",
-            "sub": "{rate(Money)|compact} an hour · Best {max(Money)|compact}"
+            "sub": "{rate(CashQid) * 1000000000000 * 1000000000000 * 1000000000000 * 1000000000000|compact}/h · Best {max(CashQid) * 1000000000000 * 1000000000000 * 1000000000000 * 1000000000000|compact}"
+          },
+          {
+            "type": "stat",
+            "label": "Active Zone",
+            "value": "Z{max(ZoneNum)|int}",
+            "sub": "Avg Z{avg(ZoneNum)|int} · Index {max(IndexFound)|int}"
           },
           {
             "type": "stat",
@@ -468,22 +474,42 @@
             "format": "int",
             "sub": "{rate(Gems)|compact} an hour",
             "image": 99956136912605
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 4,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Enchanted Dice",
+            "value": "sum(Dice)",
+            "format": "int",
+            "sub": "+{gained(Dice)|int} gained",
+            "image": 104216284772402
           },
           {
             "type": "stat",
-            "label": "Rare+ Units",
-            "value": "sum(RareUnits)",
+            "label": "Summon Scrolls",
+            "value": "sum(Scrolls)",
             "format": "int",
-            "sub": "{sum(Units)|int} total miners in bag",
+            "sub": "+{gained(Scrolls)|int} gained"
+          },
+          {
+            "type": "stat",
+            "label": "Mythic Units",
+            "value": "sum(MythicUnits)",
+            "format": "int",
+            "sub": "Mythical tier in bag",
             "image": 137100084942446
           },
           {
             "type": "stat",
-            "label": "Dice & Scrolls",
-            "value": "sum(Dice) + sum(Scrolls)",
+            "label": "Exotic & Limited",
+            "value": "sum(ExoticUnits) + sum(LimitedUnits)",
             "format": "int",
-            "sub": "{sum(Dice)|int} dice · {sum(Scrolls)|int} scrolls",
-            "image": 104216284772402
+            "sub": "{sum(ExoticUnits)|int} Exotic · {sum(LimitedUnits)|int} Limited"
           }
         ]
       },
@@ -494,11 +520,11 @@
           {
             "type": "chart",
             "span": 8,
-            "title": "Mining & Sell Throughput / Hour",
+            "title": "Ores Sold & Gems / Hour",
             "kind": "area",
-            "stats": ["OresSold", "Actions", "EventsClaimed"],
+            "stats": ["OresSold", "Gems"],
             "agg": "gain",
-            "style": { "height": 250 }
+            "style": { "height": 230 }
           },
           {
             "type": "card",
@@ -521,7 +547,7 @@
                 "label": "Healthy runners",
                 "value": "count(HealthStatus = \"Healthy\")",
                 "format": "int",
-                "sub": "Avg zone Z{avg(ZoneNum)|int} · Index {max(IndexFound)|int}"
+                "sub": "{sum(OresSold)|int} ores · {sum(EventsClaimed)|int} events"
               }
             ]
           }
@@ -529,8 +555,8 @@
       },
       {
         "type": "metrics",
-        "title": "Economy & Farm Rates",
-        "stats": ["Money", "Gems", "Units", "OresSold", "EventsClaimed", "Actions"]
+        "title": "Resources & High-Rarity Units",
+        "stats": ["Gems", "Dice", "Scrolls", "MythicUnits", "ExoticUnits", "LimitedUnits", "OresSold"]
       },
       {
         "type": "grid",
@@ -548,7 +574,7 @@
             "type": "table",
             "span": 7,
             "title": "Top Accounts",
-            "stats": ["Zone", "CashDisplay", "Gems", "Units", "IndexFound", "Actions"],
+            "stats": ["Zone", "CashDisplay", "Gems", "MythicUnits", "ExoticUnits", "LimitedUnits"],
             "sort": "ZoneNum",
             "order": "desc",
             "limit": 25
@@ -559,7 +585,7 @@
   },
   "retain": [
     { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "when": { "AutoAcceptTrade": true } },
     { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSyncV2"] },
@@ -572,6 +598,6 @@
     { "keep": [{ "named": "SellPrompt" }], "class": "ProximityPrompt", "props": ["MaxActivationDistance", "HoldDuration", "Enabled"] },
     { "keep": ["Workspace", "MineWorld", "Plots", "*"], "attributes": true },
     { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*"], "attributes": true },
-    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector", "props": ["MaxActivationDistance"] }
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector" }
   ]
 }

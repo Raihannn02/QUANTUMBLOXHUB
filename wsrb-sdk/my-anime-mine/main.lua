@@ -156,9 +156,10 @@ api.spawn(function()
     end
 end)
 
--- 4. W Service Track Stats & Prioritized Inventory Reporter (Zero QBH Website Telemetry Push)
-local lastInvSig = ""
+-- 4. W Service Track Stats & Filtered High-Rarity Inventory Reporter (Zero QBH Website Telemetry Push)
+local lastInvSig = nil
 local prevRareCounts = nil
+local cachedMythic, cachedExotic, cachedLimited = 0, 0, 0
 
 local function hasAnyActiveSetting()
     return config.AutoTapRocks == true
@@ -183,97 +184,64 @@ local function hasAnyActiveSetting()
         or config.SmartTrial == true
 end
 
-local function updateTrackInventory(mg, gems, scrolls, dice)
+local function normalizeTrackUnitRarity(rar)
+    if rar == "Mythical" or rar == "Mythic" then
+        return "Mythical", 6
+    elseif rar == "Exotic" then
+        return "Exotic", 7
+    elseif rar == "Limited" or rar == "Exclusive" or rar == "Scaled" or rar == "Secret" or rar == "Divine" then
+        return "Limited", 9
+    end
+    return nil, 0
+end
+
+local function updateTrackInventory(mg)
+    if not S.invDirty then
+        return cachedMythic, cachedExotic, cachedLimited
+    end
+    S.invDirty = false
+
     local wsrbInv = {}
-    local totalUnits = 0
-    local rareUnits = 0
+    local mythicCount, exoticCount, limitedCount = 0, 0, 0
     local sigParts = {}
     local newRareSnap = {}
-
-    local function pushEntry(id, name, rar, kind, rank, count, val)
-        if #wsrbInv >= 200 then
-            return
-        end
-        table.insert(wsrbInv, {
-            id = tostring(id),
-            name = tostring(name),
-            rarity = tostring(rar),
-            kind = tostring(kind),
-            rank = tonumber(rank) or 1,
-            count = math.floor(tonumber(count) or 0),
-            value = tonumber(val) or 0,
-        })
-        table.insert(sigParts, tostring(id) .. "=" .. tostring(math.floor(tonumber(count) or 0)))
-    end
-
-    -- Priority 1: Core Consumables & Currencies so WSRB Filters always display them
-    if (tonumber(scrolls) or 0) > 0 then
-        pushEntry("currency:scroll", "Summon Scroll", "Consumable", "Item", 5, scrolls, 0)
-    end
-    if (tonumber(dice) or 0) > 0 then
-        pushEntry("currency:dice", "Enchanted Dice", "Consumable", "Item", 5, dice, 0)
-    end
-    if (tonumber(gems) or 0) > 0 then
-        pushEntry("currency:gems", "Gems", "Currency", "Currency", 5, gems, 0)
-    end
-
-    -- Priority 2: Pickaxes, Enchants, Gear, Items, Ores
-    local function appendSortedMap(tbl, kind, rarLabel, rankVal, maxCap)
-        if type(tbl) ~= "table" then return end
-        local list = {}
-        for k, cnt in pairs(tbl) do
-            local qty = math.floor(tonumber(cnt) or 0)
-            if qty > 0 then
-                table.insert(list, { name = tostring(k), qty = qty })
-            end
-        end
-        table.sort(list, function(a, b)
-            if a.qty ~= b.qty then return a.qty > b.qty end
-            return a.name < b.name
-        end)
-        for i = 1, math.min(maxCap or 40, #list) do
-            local it = list[i]
-            pushEntry(kind .. ":" .. it.name, it.name, rarLabel, kind, rankVal, it.qty, 0)
-        end
-    end
-
-    appendSortedMap(mg.Pickaxes, "Pickaxe", "Tool", 4, 25)
-    appendSortedMap(mg.EnchantItems, "Enchant", "Enchant", 4, 20)
-    appendSortedMap(mg.GearItems, "Gear", "Gear", 4, 20)
-    appendSortedMap(mg.Items, "Item", "Item", 3, 25)
-    appendSortedMap(mg.Ores, "Ore", "Ore", 2, 25)
-
-    -- Priority 3: Top Ranked Characters first (never evicted by unsorted Common dupes)
     local charList = {}
+
     if type(mg.Characters) == "table" then
         for k, cnt in pairs(mg.Characters) do
             local qty = math.floor(tonumber(cnt) or 0)
             if qty > 0 then
-                totalUnits = totalUnits + qty
                 local cname, lv, var = S.parseCharStack(tostring(k))
                 local cleanName = (cname ~= "" and cname) or tostring(k)
-                local rar = S.getCharRarity(cleanName)
-                local rarRank = DATA.RARITY_ORDER[rar] or 1
-                if S.isRarePlus(rar) then
-                    rareUnits = rareUnits + qty
+                local rawRar = S.getCharRarity(cleanName)
+                local trackRar, rankVal = normalizeTrackUnitRarity(rawRar)
+                if trackRar then
+                    if trackRar == "Mythical" then
+                        mythicCount = mythicCount + qty
+                    elseif trackRar == "Exotic" then
+                        exoticCount = exoticCount + qty
+                    else
+                        limitedCount = limitedCount + qty
+                    end
                     newRareSnap[cleanName] = (newRareSnap[cleanName] or 0) + qty
                     if prevRareCounts and (prevRareCounts[cleanName] or 0) < newRareSnap[cleanName] then
-                        pcall(api.report_item, cleanName, rar, 0, newRareSnap[cleanName] - (prevRareCounts[cleanName] or 0))
+                        pcall(api.report_item, cleanName, trackRar, 0, newRareSnap[cleanName] - (prevRareCounts[cleanName] or 0))
                     end
+                    table.insert(charList, {
+                        id = tostring(k),
+                        name = var and (cleanName .. " (" .. tostring(var) .. ")") or cleanName,
+                        rar = trackRar,
+                        rank = rankVal,
+                        qty = qty,
+                        lv = lv,
+                        score = rankVal * 10000 + lv * 20 + (var and 500 or 0),
+                    })
                 end
-                table.insert(charList, {
-                    id = tostring(k),
-                    name = var and (cleanName .. " (" .. tostring(var) .. ")") or cleanName,
-                    rar = rar,
-                    rank = rarRank,
-                    qty = qty,
-                    lv = lv,
-                    score = rarRank * 10000 + lv * 20 + (var and 500 or 0),
-                })
             end
         end
     end
     prevRareCounts = newRareSnap
+    cachedMythic, cachedExotic, cachedLimited = mythicCount, exoticCount, limitedCount
 
     table.sort(charList, function(a, b)
         if a.score ~= b.score then return a.score > b.score end
@@ -281,26 +249,36 @@ local function updateTrackInventory(mg, gems, scrolls, dice)
     end)
     for _, ch in ipairs(charList) do
         if #wsrbInv >= 200 then break end
-        pushEntry(ch.id, ch.name, ch.rar, "Character", ch.rank, ch.qty, ch.lv)
+        table.insert(wsrbInv, {
+            id = ch.id,
+            name = ch.name,
+            rarity = ch.rar,
+            kind = "Character",
+            rank = ch.rank,
+            count = ch.qty,
+            value = ch.lv,
+        })
+        table.insert(sigParts, ch.id .. "=" .. tostring(ch.qty))
     end
 
     table.sort(sigParts)
     local sig = table.concat(sigParts, ";")
-    if sig ~= lastInvSig and #wsrbInv > 0 then
+    if sig ~= lastInvSig then
         lastInvSig = sig
         pcall(api.set_inventory, wsrbInv)
     end
 
-    return totalUnits, rareUnits
+    return mythicCount, exoticCount, limitedCount
 end
 
 local function updateWsrbTrackStats()
     local mg = S.getMineGame()
     local cash = S.getMoney()
     local cashDisp = "$" .. S.formatNumber(cash)
+    local cashQid = (cash > 0) and (cash / 1e48) or 0
     local gems = tonumber(mg.Gems) or 0
     local zoneNum = S.getZoneNum(mg)
-    local zoneStr = "Z" .. tostring(zoneNum)
+    local zoneStr = "Zone " .. tostring(zoneNum)
     local scrolls = tonumber(mg.SummonScrolls) or 0
     local dice = tonumber(mg.EnchantDice) or 0
 
@@ -311,15 +289,17 @@ local function updateWsrbTrackStats()
         end
     end
 
-    local unitsOwned, rareUnits = updateTrackInventory(mg, gems, scrolls, dice)
+    local mythicUnits, exoticUnits, limitedUnits = updateTrackInventory(mg)
+    local highUnits = mythicUnits + exoticUnits + limitedUnits
 
     S.setStat("Zone", zoneStr)
     S.setStat("ZoneNum", zoneNum)
-    S.setStat("Money", cash)
+    S.setStat("CashQid", cashQid)
     S.setStat("CashDisplay", cashDisp)
     S.setStat("Gems", gems)
-    S.setStat("Units", unitsOwned)
-    S.setStat("RareUnits", rareUnits)
+    S.setStat("MythicUnits", mythicUnits)
+    S.setStat("ExoticUnits", exoticUnits)
+    S.setStat("LimitedUnits", limitedUnits)
     S.setStat("Scrolls", scrolls)
     S.setStat("Dice", dice)
     S.setStat("IndexFound", foundCount)
@@ -329,15 +309,15 @@ local function updateWsrbTrackStats()
     S.flushActions()
 
     local active = hasAnyActiveSetting()
-    S.setStatus(active and ("Mining " .. zoneStr) or ("Standby " .. zoneStr))
-    S.setInfo(string.format("Cash %s | Gems %s | Units %d", cashDisp, S.formatNumber(gems), unitsOwned))
+    S.setStatus(active and ("Mining Z" .. tostring(zoneNum)) or ("Standby Z" .. tostring(zoneNum)))
+    S.setInfo(string.format("%s | Gems %s | M/E/L %d", cashDisp, S.formatNumber(gems), highUnits))
 end
 
 api.wait(0.8)
 pcall(updateWsrbTrackStats)
 api.spawn(function()
     while true do
-        api.wait(4.0)
+        api.wait(6.0)
         pcall(updateWsrbTrackStats)
     end
 end)

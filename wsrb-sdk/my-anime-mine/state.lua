@@ -54,6 +54,8 @@ M.d2 = {
 M.dataReady = false
 M.serverLoaded = false
 M.handshakeDone = false
+M.invDirty = true
+M.statsDirty = true
 M.actionsCount = 0
 M.oresSoldCount = 0
 M.eventsClaimedCount = 0
@@ -126,20 +128,47 @@ function M.flushActions()
     M.setStat("Actions", M.actionsCount)
 end
 
+local GAME_SUFFIXES = {
+    "", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc", "No", "Dc",
+    "Ud", "Dd", "Td", "Qad", "Qid", "Sxd", "Spd", "Ocd", "Nod", "Vg",
+    "Uvg", "Tvg", "Qavg", "Qivg", "Sxvg", "Spvg", "Ocvg", "Novg", "Tg",
+    "Utg", "Dtg", "Ttg", "Qatg", "Qitg", "Sxtg", "Sptg", "Octg", "Notg", "Qag",
+    "Uqag", "Dqag", "Tqag", "Qaqag", "Qiqag", "Sxqag", "Spqag", "Ocqag", "Noqag", "Qig",
+    "Uqig", "Dqig", "Tqig", "Qaqig", "Qiqig", "Sxqig", "Spqig", "Ocqig", "Noqig", "Sxg",
+    "Usxg", "Dsxg", "Tsxg", "Qasxg", "Qisxg", "Sxsxg", "Spsxg", "Ocsxg", "Nosxg", "Spg",
+    "Uspg", "Dspg", "Tspg", "Qaspg", "Qispg", "Sxspg", "Spspg", "Ocspg", "Nospg", "Ocg",
+    "Uocg", "Docg", "Tocg", "Qaocg", "Qiocg", "Sxocg", "Spocg", "Ococg", "Noocg", "Nog",
+    "Unog", "Dnog", "Tnog", "Qanog", "Qinog", "Sxnog", "Spnog", "Ocnog", "Nonog", "C",
+    "Uc", "Dc", "Tc", "Qac", "Qic", "Sxc", "Spc", "Occ", "Noc",
+}
+
 function M.formatNumber(n)
     local v = tonumber(n) or 0
-    if v >= 1e15 then
-        return string.format("%.2e", v)
-    elseif v >= 1e12 then
-        return string.format("%.2fT", v / 1e12)
-    elseif v >= 1e9 then
-        return string.format("%.2fB", v / 1e9)
-    elseif v >= 1e6 then
-        return string.format("%.2fM", v / 1e6)
-    elseif v >= 1e3 then
-        return string.format("%.1fK", v / 1e3)
+    if v ~= v or v == math.huge or v == -math.huge then
+        return "0"
     end
-    return tostring(math.floor(v))
+    if v < 0 then
+        return "-" .. M.formatNumber(-v)
+    end
+    if v < 1000 then
+        return tostring(math.floor(v))
+    end
+    local idx = 1
+    while v >= 1000 and idx < #GAME_SUFFIXES do
+        v = v / 1000
+        idx = idx + 1
+    end
+    if v >= 1000 and idx >= #GAME_SUFFIXES then
+        return string.format("%.2e", tonumber(n) or 0)
+    end
+    local s = string.format("%.2f", v)
+    if tonumber(s) and tonumber(s) >= 1000 and idx < #GAME_SUFFIXES then
+        v = v / 1000
+        idx = idx + 1
+        s = string.format("%.2f", v)
+    end
+    s = s:gsub("(%..-)0+$", "%1"):gsub("%.$", "")
+    return s .. GAME_SUFFIXES[idx]
 end
 
 function M.isCooling(key)
@@ -338,6 +367,8 @@ function M.bindRemotes()
                         M.dataReady = true
                     end
                     deepMerge(M.d2, payload)
+                    M.invDirty = true
+                    M.statsDirty = true
                 end
                 return
             elseif ref[1] == "Stocks" then
@@ -371,6 +402,8 @@ function M.bindRemotes()
                     M.dataReady = true
                 end
                 deepMerge(M.d2, cleanVal)
+                M.invDirty = true
+                M.statsDirty = true
                 return
             end
             if a2 ~= nil then
@@ -379,6 +412,12 @@ function M.bindRemotes()
                     M.dataReady = true
                 elseif a2 == "MineGame" or a2 == "UnlockedZones" or a2 == "Gems" then
                     M.dataReady = true
+                end
+                if a2 == "Characters" or a2 == "MineGame" or a2 == "Found" or a2 == "Gems" or a2 == "EnchantDice" or a2 == "SummonScrolls" then
+                    M.invDirty = true
+                end
+                if a2 == "Money" or a2 == "Gems" or a2 == "EnchantDice" or a2 == "SummonScrolls" or a2 == "CurrentZone" or a2 == "Found" or a2 == "Characters" or a2 == "MineGame" then
+                    M.statsDirty = true
                 end
                 if type(cleanVal) == "table" and type(targetTbl[a2]) == "table" then
                     deepMerge(targetTbl[a2], cleanVal)

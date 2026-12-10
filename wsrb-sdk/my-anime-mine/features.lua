@@ -87,16 +87,16 @@ local function travelToSellStand()
         info = S.getSellStandInfo() or info
     end
     local streamedOnce = false
-    for _ = 1, 2 do
-        if not info.prompt and not streamedOnce then
-            streamedOnce = true
-            pcall(api.stream_around, info.standPos, 4)
-        end
+    for attempt = 1, 2 do
         pcall(api.place, info.standPos)
         api.wait(0.65)
         info = S.getSellStandInfo() or info
         if S.isNearSellStand(info) then
             return true
+        end
+        if attempt == 1 and not info.prompt and not streamedOnce then
+            streamedOnce = true
+            pcall(api.stream_around, info.standPos, 4)
         end
     end
     return S.isNearSellStand(info)

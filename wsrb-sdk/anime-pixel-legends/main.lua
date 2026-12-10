@@ -117,7 +117,15 @@ local function hasAnyActiveApl()
         or config.AutoGuildCheckIn
 end
 
+local lastInvSig = nil
+local cachedFighters, cachedHighRarity = 0, 0
+
 local function updateTrackInventory(d)
+    if not S.invDirty then
+        return cachedFighters, cachedHighRarity
+    end
+    S.invDirty = false
+
     local fighters = 0
     local highRarity = 0
     local wsrbInv = {}
@@ -256,6 +264,7 @@ local function updateTrackInventory(d)
         }, "g:" .. g.gid .. ":" .. tostring(g.rNum) .. ":" .. tostring(g.lv))
     end
 
+    cachedFighters, cachedHighRarity = fighters, highRarity
     local sig = table.concat(sigParts, ";")
     if sig ~= lastInvSig and #wsrbInv > 0 then
         lastInvSig = sig
