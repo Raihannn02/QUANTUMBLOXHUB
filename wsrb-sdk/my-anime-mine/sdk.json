@@ -893,7 +893,8 @@
             "label": "Summon Scrolls",
             "value": "sum(Scrolls)",
             "format": "int",
-            "sub": "+{gained(Scrolls)|int} gained"
+            "sub": "+{gained(Scrolls)|int} gained",
+            "image": 112906605843584
           }
         ]
       },
