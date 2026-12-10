@@ -389,13 +389,13 @@
     { "name": "License", "numeric": false },
     { "name": "PowerDisplay", "numeric": false },
     { "name": "Mode", "numeric": false },
-    { "name": "World", "numeric": false },
     { "name": "Wave", "numeric": true },
     { "name": "Power", "numeric": true },
     { "name": "Gems", "numeric": true },
     { "name": "Ore", "numeric": true },
-    { "name": "Fighters", "numeric": true },
-    { "name": "HighRarity", "numeric": true },
+    { "name": "SoulKingTotal", "numeric": true },
+    { "name": "SecretFighters", "numeric": true },
+    { "name": "UnopenedSecretItems", "numeric": true },
     { "name": "Summons", "numeric": true },
     { "name": "CrestTokens", "numeric": true },
     { "name": "Trades", "numeric": true },
@@ -404,7 +404,7 @@
   ],
   "charts": [
     { "title": "Accounts by Mode", "kind": "pie", "by": "Mode" },
-    { "title": "Heroes & Stock Overview", "kind": "column", "stats": ["Gems", "Fighters", "HighRarity", "Ore", "CrestTokens"] },
+    { "title": "Collection & Secret Stock", "kind": "column", "stats": ["SoulKingTotal", "SecretFighters", "UnopenedSecretItems", "CrestTokens"] },
     { "title": "Summon Throughput / Hour", "kind": "line", "stats": ["Summons"], "agg": "gain" },
     { "title": "Gems Gained / Hour", "kind": "line", "stats": ["Gems"], "agg": "gain" },
     { "title": "Power Growth / Hour", "kind": "line", "stats": ["Power"], "agg": "gain" }
@@ -441,7 +441,7 @@
       },
       {
         "type": "grid",
-        "columns": 4,
+        "columns": 3,
         "items": [
           {
             "type": "stat",
@@ -460,19 +460,38 @@
           },
           {
             "type": "stat",
-            "label": "Mythic+ Fighters",
-            "value": "sum(HighRarity)",
-            "format": "int",
-            "sub": "{sum(Fighters)|int} total fighters owned",
-            "image": 82942619213649
-          },
-          {
-            "type": "stat",
             "label": "Crest Tokens & Ore",
             "value": "sum(CrestTokens)",
             "format": "int",
             "sub": "{sum(Ore)|compact} ore · {sum(Trades)|int} trades",
             "image": 100430152639953
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 3,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Soul King Total",
+            "value": "sum(SoulKingTotal)",
+            "format": "int",
+            "sub": "Owned Divine fighters · {accounts} accounts"
+          },
+          {
+            "type": "stat",
+            "label": "Secret Fighters Total",
+            "value": "sum(SecretFighters)",
+            "format": "int",
+            "sub": "Owned Secret fighters · +{gained(SecretFighters)|int} gained"
+          },
+          {
+            "type": "stat",
+            "label": "Unopened Secret Items Total",
+            "value": "sum(UnopenedSecretItems)",
+            "format": "int",
+            "sub": "Eligible item stacks · +{gained(UnopenedSecretItems)|int} gained"
           }
         ]
       },
@@ -519,7 +538,7 @@
       {
         "type": "metrics",
         "title": "Progression & Economy Rates",
-        "stats": ["Gems", "Power", "Summons", "Ore", "HighRarity", "Actions"]
+        "stats": ["Gems", "Power", "Summons", "SoulKingTotal", "SecretFighters", "UnopenedSecretItems"]
       },
       {
         "type": "grid",
@@ -527,7 +546,7 @@
         "items": [
           {
             "type": "chart",
-            "span": 5,
+            "span": 4,
             "title": "Accounts by Play Mode",
             "kind": "donut",
             "by": "Mode",
@@ -535,9 +554,9 @@
           },
           {
             "type": "table",
-            "span": 7,
+            "span": 8,
             "title": "Top Accounts",
-            "stats": ["Mode", "Wave", "PowerDisplay", "Gems", "HighRarity", "Actions"],
+            "stats": ["Wave", "PowerDisplay", "Gems", "SoulKingTotal", "SecretFighters", "UnopenedSecretItems"],
             "sort": "Power",
             "order": "desc",
             "limit": 25

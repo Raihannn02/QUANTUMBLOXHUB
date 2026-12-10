@@ -139,16 +139,84 @@ local function hasAnyActiveApl()
 end
 
 local lastInvSig = nil
-local cachedFighters, cachedHighRarity = 0, 0
+local cachedFighters, cachedSoulKing, cachedSecretFighters, cachedUnopenedSecret = 0, 0, 0, 0
+
+local function normalizeKey(raw)
+    return string.lower((tostring(raw or ""):gsub("[%s%-_]+", "")))
+end
+
+local function isSoulKingId(fid)
+    local low = string.lower(tostring(fid or ""))
+    local norm = normalizeKey(fid)
+    if DATA.SOUL_KING_IDS[low] or DATA.SOUL_KING_IDS[norm] then
+        return true
+    end
+    return norm:find("soulking", 1, true) ~= nil
+end
+
+local function isSecretFighterId(fid)
+    if isSoulKingId(fid) then
+        return false
+    end
+    local low = string.lower(tostring(fid or ""))
+    local norm = normalizeKey(fid)
+    if DATA.SECRET_FIGHTER_IDS[low] or DATA.SECRET_FIGHTER_IDS[norm] then
+        return true
+    end
+    return norm:find("secret", 1, true) ~= nil
+end
+
+local function sumStackTable(tbl)
+    if type(tbl) ~= "table" then
+        return tonumber(tbl) or 0
+    end
+    local total = 0
+    for _, v in pairs(tbl) do
+        if type(v) == "number" then
+            if v > 0 then total = total + math.floor(v) end
+        elseif type(v) == "table" then
+            local c = tonumber(v.count or v.qty or v.amount or v.n or 1) or 0
+            if c > 0 then total = total + math.floor(c) end
+        elseif v == true then
+            total = total + 1
+        end
+    end
+    return total
+end
+
+local function countUnopenedSecretItems(d)
+    local total = 0
+    total = total + sumStackTable(d.packs)
+    total = total + sumStackTable(d.secretItems)
+    total = total + sumStackTable(d.secretPacks)
+    total = total + sumStackTable(d.secretBags)
+    total = total + sumStackTable(d.unopenedSecrets)
+    if type(d.bundles) == "table" then
+        for k, v in pairs(d.bundles) do
+            local nk = normalizeKey(k)
+            if nk:find("secret", 1, true) or DATA.SECRET_FIGHTER_IDS[nk] or DATA.SOUL_KING_IDS[nk] then
+                if type(v) == "number" and v > 0 then
+                    total = total + math.floor(v)
+                elseif type(v) == "table" then
+                    local c = tonumber(v.count or v.qty or v.amount or 1) or 0
+                    if c > 0 then total = total + math.floor(c) end
+                end
+            end
+        end
+    end
+    return total
+end
 
 local function updateTrackInventory(d)
     if not S.invDirty then
-        return cachedFighters, cachedHighRarity
+        return cachedFighters, cachedSoulKing, cachedSecretFighters, cachedUnopenedSecret
     end
     S.invDirty = false
 
     local fighters = 0
-    local highRarity = 0
+    local soulKingTotal = 0
+    local secretFightersTotal = 0
+    local unopenedSecretTotal = countUnopenedSecretItems(d)
     local wsrbInv = {}
     local sigParts = {}
 
@@ -220,15 +288,21 @@ local function updateTrackInventory(d)
             local dupes = type(d.dupes) == "table" and (tonumber(d.dupes[fid]) or 0) or 0
             local evo = type(d.evo) == "table" and d.evo[fid] == true
             local gNum = tonumber(grade) or 1
-            if evo or gNum >= 3 or dupes >= 3 then
-                highRarity = highRarity + 1
+            local isSK = isSoulKingId(fid)
+            local isSec = isSecretFighterId(fid)
+            if isSK then
+                soulKingTotal = soulKingTotal + 1
+            elseif isSec then
+                secretFightersTotal = secretFightersTotal + 1
             end
             table.insert(sortedFighters, {
                 fid = tostring(fid),
                 grade = gNum,
                 dupes = dupes,
                 evo = evo,
-                score = (evo and 1000 or 0) + gNum * 100 + dupes * 5,
+                isSK = isSK,
+                isSec = isSec,
+                score = (isSK and 50000 or 0) + (isSec and 25000 or 0) + (evo and 1000 or 0) + gNum * 100 + dupes * 5,
             })
         end
     end
@@ -285,13 +359,16 @@ local function updateTrackInventory(d)
         }, "g:" .. g.gid .. ":" .. tostring(g.rNum) .. ":" .. tostring(g.lv))
     end
 
-    cachedFighters, cachedHighRarity = fighters, highRarity
+    cachedFighters = fighters
+    cachedSoulKing = soulKingTotal
+    cachedSecretFighters = secretFightersTotal
+    cachedUnopenedSecret = unopenedSecretTotal
     local sig = table.concat(sigParts, ";")
     if sig ~= lastInvSig and #wsrbInv > 0 then
         lastInvSig = sig
         pcall(api.set_inventory, wsrbInv)
     end
-    return fighters, highRarity
+    return fighters, soulKingTotal, secretFightersTotal, unopenedSecretTotal
 end
 
 local function updateTrackStats()
@@ -301,7 +378,7 @@ local function updateTrackStats()
     local wave = tonumber(d.wave) or 0
     local ore = tonumber(d.ore) or 0
     local power = (okPow and tonumber(rawPow)) or 0
-    local fighters, highRarity = updateTrackInventory(d)
+    local fighters, soulKingTotal, secretFightersTotal, unopenedSecretTotal = updateTrackInventory(d)
     local crestTokens = tonumber(d.crestTokens) or 0
     local worldLabel = "World " .. tostring(tonumber(d.world) or 1)
     local modeLabel = tostring(S.activeModeLabel or "Story")
@@ -315,7 +392,9 @@ local function updateTrackStats()
     S.setStat("Gems", gems)
     S.setStat("Ore", ore)
     S.setStat("Fighters", fighters)
-    S.setStat("HighRarity", highRarity)
+    S.setStat("SoulKingTotal", soulKingTotal)
+    S.setStat("SecretFighters", secretFightersTotal)
+    S.setStat("UnopenedSecretItems", unopenedSecretTotal)
     S.setStat("Summons", S.sessionSummons)
     S.setStat("CrestTokens", crestTokens)
     S.setStat("Trades", S.sessionTrades)
