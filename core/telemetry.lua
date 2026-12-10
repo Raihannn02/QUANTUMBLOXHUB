@@ -303,6 +303,7 @@ local function createTelemetry(STATE, defaultGameId)
         end
 
         local payload = {
+            clientType = "executor",
             gameId = cfg.gameId or telemetry.gameId,
             placeId = game.PlaceId,
             username = LocalPlayer.Name,
@@ -347,6 +348,7 @@ local function createTelemetry(STATE, defaultGameId)
             ["Content-Type"] = "application/json",
             ["Connection"] = "close",
             ["x-api-key"] = cfg.apiKey,
+            ["x-qbh-client"] = "executor",
         }
         if cfg.offlineProof and cfg.offlineProof ~= "" then
             headers["x-qbh-proof"] = cfg.offlineProof

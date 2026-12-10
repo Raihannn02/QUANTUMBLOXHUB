@@ -237,6 +237,7 @@ function License.verify(rawKey)
         key = key,
         username = lpName,
         proof = cachedProof ~= "" and cachedProof or nil,
+        clientType = "executor",
     })
     if not okEncode then
         return false, "ENCODE_ERROR", "Failed to encode verification request."
@@ -254,6 +255,7 @@ function License.verify(rawKey)
         ["Accept"] = "application/json",
         ["Connection"] = "close",
         ["x-license-key"] = key,
+        ["x-qbh-client"] = "executor",
     }
     if cachedProof ~= "" then
         reqHeaders["x-qbh-proof"] = cachedProof

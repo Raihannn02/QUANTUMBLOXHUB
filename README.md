@@ -1,40 +1,27 @@
 # QUANTUMBLOXHUB
 
-Modular multi-map Roblox automation suite with **two strictly separated runtime tracks** — **Track A: Executor Scripts (Windows & Mobile)** with Web Remote Control & Minimalist HUD, and **Track B: W Service Native SDK (`wsrb-sdk/*`)** for ultra-light headless cloud farming — powered by the Control Dashboard at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
+Modular multi-map Roblox automation suite with **two strictly separated runtime tracks** — **Track A: Executor Scripts (Windows & Android)** with Web Remote Control & Minimalist HUD, and **Track B: Cloud Headless Native SDK (`wsrb-sdk/*`)** for `wsrb.org`, `farm.zeropoint.to`, and compatible SDK platforms — powered by the Control Dashboard at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
 
 ---
 
-## Dual-Track Architecture (Why Executor & W Service SDK Are Separated)
+## Dual-Track Architecture (Why Executor & Cloud SDK Are Separated)
 
-QUANTUMBLOXHUB intentionally keeps **Executor (Windows / Mobile)** and **W Service Native SDK (`wsrb.org`)** in completely separate codebases and execution flows so updates on one platform never break the other:
+QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud Headless Native SDK (`wsrb.org` / `farm.zeropoint.to`)** in completely separate codebases, loaders, and analytics channels so updates on one platform never disrupt the other:
 
 | Track | Target Platform | Codebase | Control & Monitoring |
 | :--- | :--- | :--- | :--- |
-| **Track A — Executor** | Windows (`Real`, Wave, AWP), Mobile (`Arceus X`, Redfinger), WSRB Universal | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** |
-| **Track B — W Service SDK** | `wsrb.org` Native SDK (`1 script running`, ~1.0–1.7 tabs) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **W Service Settings** + **W Service Track Stats** (5-KPI layout & `$...Qitg` game suffixes; license verify only, zero double website telemetry) |
+| **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, Redfinger, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
+| **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `~1.0–1.7 tabs`) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes; license verify only, zero double telemetry, counted exclusively in `Global SDK Users`) |
 
 ---
 
-## Track A — Executor Quick Loader (Windows & Mobile)
+## Track A — Windows & Android Executor Loader
 
 1. Obtain a license key (`QBH-XXXX-XXXX-XXXX`) from the **QUANTUMBLOXHUB Owner / Developer**.
 2. Sign in at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys** → **Redeem License** to bind the key to your account.
-3. Run one of the loader modes in Roblox (automatically validates `PlaceId` and displays a `Wrong Loader` modal if executed in the wrong map):
+3. Paste and run the official 2-line loader in your Windows or Android executor (automatically validates `PlaceId` and safely stops if executed in the wrong map):
 
-- **Option 1 — 1-Line Loader (Opens In-Game License Gate UI):**
 ```lua
-loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
-```
-
-- **Option 2 — Pre-Keyed Loader (`_G.qbh_key` Optional):**
-```lua
-_G.qbh_key = "QBH-YOUR-LICENSE-KEY"
-loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
-```
-
-- **Option 3 — Headless Universal Mode (`wsrb.org` Universal / Points):**
-```lua
-_G.QBH_HEADLESS = true
 _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
 loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
 ```
@@ -45,15 +32,15 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 ---
 
-## Track B — W Service Native SDK (`wsrb.org`)
+## Track B — Cloud Headless Native SDK (`wsrb.org` / `farm.zeropoint.to`)
 
-`wsrb.org` SDK folders do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. Instead, QUANTUMBLOXHUB provides dedicated native `api.*` multi-file bundles:
+Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. You **must** use the dedicated native `api.*` multi-file SDK bundles:
 
 1. Redeem your license key at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys**.
-2. Open **Loader Scripts → WSRB.ORG → SDK** on the dashboard (or inspect `wsrb-sdk/<game>/`).
-3. Upload/paste the bundle files (`sdk.json`, `main.lua`, `state.lua`, `data.lua`, `features.lua`) into your `wsrb.org` SDK folder.
-4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your desired farm/sell/crew/summon/progress/reward toggles directly in **W Service Settings**, attach a proxy, and start the folder.
-5. Monitor live economy & progress directly in **W Service → Track stats** (`Total Cash` with full `$...` game suffixes, `Active Zone`, `Gems`, `Enchanted Dice`, `Summon Scrolls`).
+2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard (or inspect `wsrb-sdk/<game>/`).
+3. Upload all bundle files (`sdk.json`, `main.lua`, `state.lua`, `data.lua`, `features.lua`) into your SDK folder with exact filenames.
+4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your automation toggles directly in your SDK platform **Settings**, attach a proxy, and start the folder.
+5. Monitor live economy & progress directly in your platform's **Track stats** (My Anime Mine: `Total Cash`, `Active Zone`, `Gems`, `Enchanted Dice`, `Summon Scrolls`; Anime Pixel Legends: `Gems Stock`, `Soul King Total`, `Secret Fighters Total`, `Unopened Secret Items Total`, `Automation Progress`).
 
 ---
 
@@ -70,17 +57,17 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
   - **`CONFIG SETTINGS`:** All toggles default to **`OFF` (`0 / X ON`)**, saved profiles support click-to-unselect and auto-unselect after saving.
   - **`AUTO TRADE` (My Anime Mine):** Exclusive 3-mode trade target (**`Select a player in server`** with live search, **`Manual Input`**, **`Auto Detect Player (PS)`**), `Unit Send Quantity`, and `Trade Priority` (all default unselected & unselectable), `Filter Rarity Units`, `Auto Trade Index Zones` (Z1–Z16), and `Auto Trade Item` (clean 3-item default: `Gems`, `Enchanted Dice`, `Summon Scroll` + full search).
   - **Complete 8-Module Control:** `AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, and `PERFORMANCE & SETTINGS`.
-- **Owner-Only `Performance` Monitor:** Privacy-safe global fleet analytics combining **Global Executor Bots**, **Global SDK Users** (`wsrb-sdk`), **Global Health Tiers** (FPS/Ping), **Storage & Failover Diagnostics**, and **Serverless Runtime**.
+- **Owner-Only `Performance` Monitor:** Privacy-safe global fleet analytics with strict separation between **Global Executor Bots** (`clientType: "executor"`), **Global SDK Users** (`x-qbh-client: wsrb-sdk`), **Global Health Tiers** (FPS/Ping), **Storage & Failover Diagnostics**, and **Serverless Runtime**.
 - **Official Asset Registry:** 835 official *My Anime Mine* item & unit icons via `/api/roblox/asset-icon` with automatic variant normalization.
 
 ---
 
 ## Supported Games
 
-| Game | Executor Version | WSRB SDK | PlaceId | GameId | Status |
+| Game | Executor Version | Cloud SDK Version | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.11` | `v32` (Native) | `79389059854988` | `10740316645` | Active Public |
-| **Anime Pixel Legends** | `v1.3.10` | Native | `127888232241302` | `10774764208` | Active Public |
+| **My Anime Mine** | `v2.8.11` | `v35` (Native) | `79389059854988` | `10740316645` | Active Public |
+| **Anime Pixel Legends** | `v1.3.10` | `v11` (Native) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
 
@@ -91,21 +78,21 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 ```text
 QUANTUMBLOXHUB/
 ├── main.lua                        # [Track A] Central router, PlaceId check, License Gate, BOM-safe safeLoad
-├── core/                           # [Track A] Executor runtime core (Windows & Mobile ONLY)
+├── core/                           # [Track A] Executor runtime core (Windows & Android ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager
 │   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme & logo loader
 │   ├── hud.lua                     # Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill
 │   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
-│   ├── license.lua                 # Mandatory License Gate & Wrong Loader modal UI
-│   └── telemetry.lua               # Adaptive heartbeat + piggybacked Remote Config + serverPlayers
+│   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verifier (clientType: "executor")
+│   └── telemetry.lua               # Adaptive heartbeat (clientType: "executor") + Remote Config + serverPlayers
 ├── games/                          # [Track A] Isolated Executor game modules
 │   ├── own-a-world.lua             # Own A World (disabled)
 │   ├── toilet-tower-defense.lua    # Toilet Tower Defense (disabled)
 │   ├── my-anime-mine.lua           # My Anime Mine (v2.8.11)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
-├── wsrb-sdk/                       # [Track B] Isolated W Service Native SDK bundles
-│   ├── my-anime-mine/              # Native SDK v32 (sdk.json, main.lua, state.lua, data.lua, features.lua)
-│   └── anime-pixel-legends/        # Native SDK (sdk.json, main.lua, state.lua, data.lua, features.lua)
+├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
+│   ├── my-anime-mine/              # Native SDK v35 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   └── anime-pixel-legends/        # Native SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB logo
 ├── AGENTS.md                       # Dual-track architecture, isolation & verification rules

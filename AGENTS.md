@@ -1,16 +1,23 @@
 # QUANTUMBLOXHUB — Architecture & Development Rules
 
-## Arsitektur Dual-Track Terpisah (Executor Windows/Mobile vs W Service Native SDK)
+## Arsitektur Dual-Track Terpisah (Executor Windows/Android vs Cloud Native SDK)
 
 QUANTUMBLOXHUB memisahkan secara ketat **2 jalur runtime independen** agar pembaruan pada salah satu platform **tidak pernah merusak atau mengganggu** platform lainnya:
 
-- **Track A — Executor Scripts (Windows `Real` / Wave / AWP & Mobile `Arceus X` / Redfinger / WSRB Universal):**
+- **Track A — Executor Scripts (Windows `Real` / `Wave` / `AWP` & Android `Arceus X` / `Delta` / Redfinger):**
   - Menggunakan `main.lua` + `core/*` + `games/<slug>.lua` (Lua executor penuh dengan `game`, `task`, `getgenv`, `loadstring`).
+  - **Satu-satunya format loader resmi (2 baris):**
+    ```lua
+    _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
+    loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/<slug>"))()
+    ```
+  - Tidak ada lagi `1-Line Loader` dan tidak ada lagi `WSRB Universal`.
   - Dikontrol melalui **Web Remote Control (`https://quantumbloxhub-dashboard.vercel.app`)**, dilengkapi **Minimalist In-Game HUD (`core/hud.lua`)**, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
-- **Track B — W Service Native SDK (`wsrb-sdk/<slug>/*`):**
-  - Menggunakan **100% Native W Service API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target `~1.0–1.7 tabs`).
-  - Dikonfigurasi langsung di **W Service Settings** (`sdk.json`) dan dipantau melalui **W Service Track Stats** (`$...Qitg` game suffixes + 5-KPI layout).
-  - **Zero Double Telemetry:** Hanya menghubungi `POST /api/licenses/verify` (dengan header `x-qbh-client: wsrb-sdk` & `clientType: "wsrb-sdk"` pada startup + 1x *presence ping* ringan tiap `20m` untuk metrik `Global SDK Users`), **tidak** mengirim telemetry tracker ke website dashboard.
+  - Mengirim penanda eksplisit **`clientType: "executor"`** dan header **`x-qbh-client: executor`** pada `/api/licenses/verify` serta `/api/telemetry/push` sehingga tercatat eksklusif di **`Global Executor Bots`**.
+- **Track B — Cloud Headless Native SDK (`wsrb-sdk/<slug>/*` — Wajib untuk `wsrb.org`, `farm.zeropoint.to`, & platform SDK serupa):**
+  - Menggunakan **100% Native SDK API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target `~1.0–1.7 tabs`).
+  - Dikonfigurasi langsung di **Settings** platform SDK (`sdk.json`) dan dipantau melalui **Track Stats** bawaan platform (`$...Qitg` game suffixes + KPI layout).
+  - **Pemisahan Analitik Ketat (Zero Double Telemetry):** Hanya menghubungi `POST /api/licenses/verify` dengan header **`x-qbh-client: wsrb-sdk`** & **`clientType: "wsrb-sdk"`** (startup + 1x *presence ping* ringan tiap `20m`) sehingga tercatat eksklusif di **`Global SDK Users`**. Endpoint `/api/telemetry/push` menolak request ber-tag `wsrb-sdk`/`cloud-sdk` agar tidak pernah tercampur ke **`Global Executor Bots`**.
 
 ```text
 QUANTUMBLOXHUB/
@@ -20,16 +27,16 @@ QUANTUMBLOXHUB/
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, assets/logo.png loader
 │   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill & Ghost Mode
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
-│   ├── license.lua                 # Mandatory License Gate UI (1-line loader & optional _G.qbh_key + Redeem check)
-│   └── telemetry.lua               # Adaptive heartbeat (25s active / 45s idle) + piggybacked Remote Config + serverPlayers
-├── games/                          # [Track A] Isolated Executor game modules (Windows & Mobile ONLY)
+│   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verification (clientType: "executor")
+│   └── telemetry.lua               # Adaptive heartbeat (25s active / 45s idle, clientType: "executor") + Remote Config + serverPlayers
+├── games/                          # [Track A] Isolated Executor game modules (Windows & Android ONLY)
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
-├── wsrb-sdk/                       # [Track B] Isolated W Service Native SDK bundles (wsrb.org SDK ONLY)
-│   ├── my-anime-mine/              # My Anime Mine Native SDK (v32 — sdk.json, main.lua, state.lua, data.lua, features.lua)
-│   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (sdk.json, main.lua, state.lua, data.lua, features.lua)
+├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
+│   ├── my-anime-mine/              # My Anime Mine Native SDK (v35 — sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, dual-track isolation, security & verification rules
@@ -70,7 +77,7 @@ QUANTUMBLOXHUB/
        7. **`REWARDS`:** `Auto Redeem Codes`, `Auto Daily Spin`, `Auto Claim Index Rewards`, `Auto Claim Mailbox`, `Auto Claim Daily Quests`, `Auto Event Claim`, `Smart Infinity Trial (Daily 1x)`.
        8. **`PERFORMANCE & SETTINGS`:** `Anti AFK`, `FPS Boost`, `Low Graphics`, `Auto Reconnect`.
    - **Panel `Performance` (Owner / Dev Only — Di Atas `Settings`):**
-     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret): **`Global Executor Bots`** (lintas seluruh user), **`Global SDK Users`** (`Active (30m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per game SDK), **`Global Health Tiers`** (distribusi FPS & Ping), **`Storage & Failover Diagnostics`**, dan **`Serverless Runtime`**.
+     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret) dengan pemisahan mutlak 2 jalur: **`Global Executor Bots`** (eksklusif Track A `_G.qbh_key` loader lintas seluruh user), **`Global SDK Users`** (eksklusif Track B `wsrb-sdk` / `cloud-sdk`: `Active (30m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per game SDK), **`Global Health Tiers`** (distribusi FPS & Ping fleet executor), **`Storage & Failover Diagnostics`**, dan **`Serverless Runtime`**.
    - **Storage & Hemat Kuota Vercel:** Menggunakan multi-tier storage gratis (`github-private-storage` / Neon / Turso / Upstash failover) dengan circuit breaker, zero-crash fallback, dan piggybacked Remote Config pada `POST /api/telemetry/push` (`25s` active / `45s` idle, offline threshold `75s`).
 
 4. **Lisensi, Otorisasi & Keamanan:**
