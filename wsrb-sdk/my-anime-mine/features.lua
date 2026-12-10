@@ -72,34 +72,49 @@ local function hasChestLoot(mg)
     return false
 end
 
+local HUB_SELL_STAND_FALLBACK = vector.create(-5982.7, 503.4, -5999.9)
+local HUB_SELL_ANCHOR_FALLBACK = vector.create(-5977.7, 503.4, -5999.9)
+
 local function travelToSellStand()
     local info = S.getSellStandInfo()
-    if not info then
-        return false
-    end
-    if S.isNearSellStand(info) then
+    if info and S.isNearSellStand(info) then
         return true
     end
-    local okPlot, plotAttr = pcall(api.get_attribute, S.lp, "MinePlotIndex")
-    if okPlot and plotAttr ~= nil then
-        S.sendGameEvent("MineTeleport", "Hub")
-        api.wait(0.8)
-        info = S.getSellStandInfo() or info
+    -- Always teleport to Hub first so StreamingEnabled streams SellStand in
+    S.sendGameEvent("MineTeleport", "Hub")
+    api.wait(1.0)
+    info = S.getSellStandInfo()
+    local targetStandPos = (info and info.standPos) or HUB_SELL_STAND_FALLBACK
+    local targetAnchorPos = (info and info.anchorPos) or HUB_SELL_ANCHOR_FALLBACK
+    local targetRange = (info and info.range) or 14
+
+    local function nearTarget()
+        local pos = api.position()
+        if not pos then return false end
+        return vector.magnitude(pos - targetAnchorPos) <= math.max(4, targetRange - 3)
     end
-    local streamedOnce = false
+
+    if nearTarget() then
+        return true
+    end
+
     for attempt = 1, 2 do
-        pcall(api.place, info.standPos)
-        api.wait(0.65)
-        info = S.getSellStandInfo() or info
-        if S.isNearSellStand(info) then
+        pcall(api.place, targetStandPos)
+        api.wait(0.75)
+        info = S.getSellStandInfo()
+        if info then
+            targetStandPos = info.standPos
+            targetAnchorPos = info.anchorPos
+            targetRange = info.range
+        end
+        if nearTarget() then
             return true
         end
-        if attempt == 1 and not info.prompt and not streamedOnce then
-            streamedOnce = true
-            pcall(api.stream_around, info.standPos, 4)
+        if attempt == 1 and not (info and info.prompt) then
+            pcall(api.stream_around, targetStandPos, 4)
         end
     end
-    return S.isNearSellStand(info)
+    return nearTarget()
 end
 
 local function runSellPass()
