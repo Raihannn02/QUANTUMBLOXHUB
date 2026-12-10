@@ -110,7 +110,11 @@ S.setStat("HealthStatus", "Healthy")
 
 -- Lightweight SDK Presence Ping (1x every 20m — keeps Global SDK Users active count accurate without telemetry bloat)
 api.spawn(function()
-    local jitter = (math.abs(tonumber(S.lp and S.lp:user_id()) or 0) % 60)
+    local okUid, rawUid = pcall(function()
+        return S.lp and S.lp:get("UserId")
+    end)
+    local seed = (okUid and tonumber(rawUid)) or (string.byte(tostring(username or "A"), 1) or 0)
+    local jitter = math.abs(math.floor(seed)) % 60
     while true do
         api.wait(1200 + jitter)
         jitter = 0
