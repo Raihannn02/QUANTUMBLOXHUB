@@ -113,12 +113,14 @@ local function runSellPass()
     local wantJunk = S.isControlEnabled("autoSellJunk", config.AutoSellJunk)
     local wantUnits = S.isControlEnabled("autoSellUnits", config.AutoSellUnits)
 
+    local totalBefore = 0
     local function pushItems(tbl)
         if type(tbl) ~= "table" then return end
         for key, cnt in pairs(tbl) do
             local qty = math.floor(tonumber(cnt) or 0)
             if type(key) == "string" and qty > 0 then
-                table.insert(batch, { Key = key, Count = qty })
+                table.insert(batch, key)
+                totalBefore = totalBefore + qty
             end
         end
     end
@@ -142,7 +144,8 @@ local function runSellPass()
                 local rarOk = (not hasFilter) or listContainsCI(allowedRarities, rar)
                 local upgraded = (lv > 1) or (var ~= nil) or (spd > 1) or (mspd > 1)
                 if rarOk and not (protect and upgraded) then
-                    table.insert(batch, { Key = rawKey, Count = qty })
+                    table.insert(batch, rawKey)
+                    totalBefore = totalBefore + qty
                 end
             end
         end
@@ -152,23 +155,46 @@ local function runSellPass()
         return
     end
 
+    local function countRemainingSellable(mgCheck)
+        local rem = 0
+        if wantOres and type(mgCheck.Ores) == "table" then
+            for _, v in pairs(mgCheck.Ores) do rem = rem + math.max(0, math.floor(tonumber(v) or 0)) end
+        end
+        if wantJunk and type(mgCheck.CrateJunk) == "table" then
+            for _, v in pairs(mgCheck.CrateJunk) do rem = rem + math.max(0, math.floor(tonumber(v) or 0)) end
+        end
+        return rem
+    end
+
     S.sellTravelActive = true
     S.setStatus("Selling Ores & Bag")
     local okReach = travelToSellStand()
     if okReach then
+        local cashBefore = S.getMoney()
         for i = 1, #batch, 60 do
             local chunk = {}
             for j = i, math.min(#batch, i + 59) do
                 table.insert(chunk, batch[j])
             end
             S.sendGameEvent("MineSellItems", chunk)
-            S.oresSoldCount = S.oresSoldCount + #chunk
-            S.setStat("OresSold", S.oresSoldCount)
             api.wait(0.35)
+        end
+        api.wait(0.35)
+        local mgAfter = S.getMineGame()
+        local cashAfter = S.getMoney()
+        local remAfter = countRemainingSellable(mgAfter)
+        if cashAfter > cashBefore or remAfter < totalBefore then
+            local soldDelta = math.max(#batch, totalBefore - remAfter)
+            S.oresSoldCount = S.oresSoldCount + soldDelta
+            S.setStat("OresSold", S.oresSoldCount)
+        else
+            S.setCooldown("auto_sell", 25)
         end
         if not S.isControlEnabled("stayAtSellStand", config.StayAtSellStand) then
             S.sendGameEvent("MineTeleport", "Plot")
         end
+    else
+        S.setCooldown("auto_sell", 25)
     end
     S.sellTravelActive = false
 end
@@ -348,6 +374,13 @@ local function runEquipPickaxesPass()
     end
 
     local worn = {}
+    if type(mg.Hotbar) == "table" then
+        for _, slotVal in pairs(mg.Hotbar) do
+            if type(slotVal) == "string" and multByName[slotVal] then
+                worn[slotVal] = (worn[slotVal] or 0) + 1
+            end
+        end
+    end
     local holders = {}
     for hk, hv in pairs(mg.Holders) do
         if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
@@ -488,7 +521,6 @@ local function runEventsClaimPass(mg)
                                 S.sendGameEvent("MineEventsClaim", evId, tierIdx, rIdx)
                                 S.eventsClaimedCount = S.eventsClaimedCount + 1
                                 S.setStat("EventsClaimed", S.eventsClaimedCount)
-                                pcall(api.report_item, "Event Tier " .. tostring(tierIdx), "Event", 0, 1)
                                 claimedAny = true
                                 api.wait(0.3)
                             end
@@ -505,12 +537,6 @@ local function runRewardsAndTradePass()
     local mg = S.getMineGame()
     local d2 = S.d2
 
-    if S.isControlEnabled("autoClaimRewards", config.AutoClaimRewards) or S.isControlEnabled("autoClaimIndexRewards", config.AutoClaimRewards) then
-        if not S.isCooling("claim_index") then
-            S.setCooldown("claim_index", 45)
-            S.sendGameEvent("MineIndexClaim")
-        end
-    end
     if S.isControlEnabled("autoClaimMailbox", config.AutoClaimRewards) and not S.isCooling("claim_mail") then
         local msgs = type(d2.Mailbox) == "table" and type(d2.Mailbox.Messages) == "table" and d2.Mailbox.Messages or nil
         if msgs then
@@ -526,8 +552,21 @@ local function runRewardsAndTradePass()
         S.setCooldown("claim_mail", 45)
     end
     if S.isControlEnabled("autoClaimDailyQuests", config.AutoClaimRewards) and not S.isCooling("claim_dq") then
+        local dq = type(mg.DailyQuests) == "table" and mg.DailyQuests or nil
+        if dq then
+            local slots = type(dq.Slots) == "table" and dq.Slots or dq
+            for slotKey, entry in pairs(slots) do
+                if type(entry) == "table" and entry.Claimed ~= true then
+                    local prog = tonumber(entry.Progress or entry.Current or entry.Count) or 0
+                    local goal = tonumber(entry.Goal or entry.Target or entry.Required) or 0
+                    if goal > 0 and prog >= goal then
+                        S.sendGameEvent("MineDailyQuestClaim", slotKey)
+                        api.wait(0.25)
+                    end
+                end
+            end
+        end
         S.setCooldown("claim_dq", 45)
-        S.sendGameEvent("MineDailyQuestClaim")
     end
     if S.isControlEnabled("autoDailySpin", config.AutoClaimRewards) and not S.isCooling("daily_spin") then
         local nextAt = type(mg.DailySpin) == "table" and tonumber(mg.DailySpin.NextAt) or 0
@@ -612,49 +651,87 @@ local function runRewardsAndTradePass()
         end
     end
 
-    -- Auto Trade Request, Offer (Index + Items), Accept & Ready
+    -- Auto Trade Request, Auto Detect PS Player, FIFO Accept, Offer (Index + Items Qty 0=All), Ready & Confirm
+    local wantAutoDetectPS = S.isControlEnabled("autoDetectPrivateServerPlayer", config.AutoDetectPrivateServerPlayer)
     local wantTradeIndex = S.isControlEnabled("autoTradeIndex", false)
     local wantTradeItems = S.isControlEnabled("autoTradeItems", false)
     local targetTradeName = string.lower(S.trim(S.getControlVal("targetPlayer", config.TargetTradePlayer)))
 
-    if (wantTradeIndex or wantTradeItems) and not S.currentTradeSession and not S.pendingTradeRequest and not S.isCooling("trade_req") then
-        if targetTradeName ~= "" and S.playersSvc then
-            for _, p in S.playersSvc:children() do
-                if p ~= S.lp and string.lower(p:name()) == targetTradeName then
-                    local okUid, uid = pcall(api.get, p, "UserId")
-                    if okUid and tonumber(uid) then
-                        S.setCooldown("trade_req", 8)
-                        S.sendGameEvent("MineTradeRequest", tonumber(uid))
-                        break
-                    end
+    local function resolveTradeTarget()
+        if not S.playersSvc then return nil, nil end
+        local list = {}
+        for _, p in S.playersSvc:children() do
+            if p ~= S.lp then
+                local okUid, uid = pcall(api.get, p, "UserId")
+                if okUid and tonumber(uid) then
+                    table.insert(list, { plr = p, name = p:name(), uid = tonumber(uid) })
                 end
             end
         end
+        if targetTradeName ~= "" then
+            for _, entry in ipairs(list) do
+                if string.lower(entry.name) == targetTradeName then
+                    return entry.uid, entry.name
+                end
+            end
+        end
+        if wantAutoDetectPS and #list > 0 then
+            table.sort(list, function(a, b) return a.uid < b.uid end)
+            return list[1].uid, list[1].name
+        end
+        return nil, nil
     end
-    if (S.isControlEnabled("autoAcceptTrade", config.AutoAcceptTrade)) and S.pendingTradeRequest and not S.currentTradeSession then
-        local req = S.pendingTradeRequest
-        local senderName = string.lower(tostring(req.SenderName or ""))
-        if targetTradeName == "" or senderName == targetTradeName then
-            S.pendingTradeRequest = nil
-            S.sendGameEvent("MineTradeRespond", true, req.RequestId)
+
+    -- Drain FIFO pendingTradeRequests first (prevents simultaneous-request deadlock)
+    if (S.isControlEnabled("autoAcceptTrade", config.AutoAcceptTrade) or wantAutoDetectPS) and not S.currentTradeSession then
+        local nowT = api.now()
+        for i = #S.pendingTradeRequests, 1, -1 do
+            if nowT - (S.pendingTradeRequests[i].ReceivedAt or 0) > 25 then
+                table.remove(S.pendingTradeRequests, i)
+            end
+        end
+        if #S.pendingTradeRequests > 0 then
+            local req = table.remove(S.pendingTradeRequests, 1)
+            local senderName = string.lower(tostring(req.SenderName or ""))
+            if wantAutoDetectPS or targetTradeName == "" or senderName == targetTradeName then
+                S.sendGameEvent("MineTradeRespond", true, req.RequestId)
+                return
+            end
         end
     end
+
+    if (wantTradeIndex or wantTradeItems) and not S.currentTradeSession and not S.isCooling("trade_req") then
+        local tUid = resolveTradeTarget()
+        if tUid then
+            S.setCooldown("trade_req", 6)
+            S.activeOutgoingTradeTargetId = tUid
+            S.sendGameEvent("MineTradeRequest", tUid)
+        end
+    end
+
     if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
         local s = S.currentTradeSession
-        if (wantTradeItems or wantTradeIndex) and not s.SelfReady and not S.isCooling("trade_offer") then
+        local stage = tostring(s.Stage or "negotiate")
+        if stage == "negotiate" and (wantTradeItems or wantTradeIndex) and not s.MeReady and not S.isCooling("trade_offer") then
             local offered = false
             local prio = tostring(S.getControlVal("tradePriority", "index_first"))
             local function tryOfferItems()
                 if not wantTradeItems then return false end
                 local rules = S.getControlVal("tradeItemRules", {})
                 if type(rules) ~= "table" then return false end
+                local giveMap = type(s.Give) == "table" and s.Give or {}
                 for _, r in ipairs(rules) do
-                    if type(r) == "table" and r.enabled == true and type(r.name) == "string" and (tonumber(r.amount) or 0) > 0 then
-                        local have = (type(mg.Items) == "table" and tonumber(mg.Items[r.name])) or (r.name == "Gems" and tonumber(mg.Gems)) or 0
-                        local sendQty = math.min(math.floor(tonumber(r.amount) or 0), math.floor(have))
-                        if sendQty > 0 then
-                            S.setCooldown("trade_offer", 3)
-                            S.sendGameEvent("MineTradeSetItem", r.name, sendQty, s.SessionId, tonumber(s.LastEditId) or 0)
+                    if type(r) == "table" and r.enabled == true and type(r.name) == "string" and not giveMap[r.name] then
+                        local have = (type(mg.Items) == "table" and tonumber(mg.Items[r.name]))
+                            or (r.name == "Gems" and tonumber(mg.Gems))
+                            or (r.name == "Enchanted Dice" and tonumber(mg.EnchantDice))
+                            or (r.name == "Summon Scroll" and tonumber(mg.SummonScrolls))
+                            or 0
+                        local reqAmt = math.floor(tonumber(r.amount) or 0)
+                        local desired = (reqAmt <= 0) and math.floor(have) or math.min(reqAmt, math.floor(have))
+                        if desired > 0 then
+                            S.setCooldown("trade_offer", 1.0)
+                            S.sendGameEvent("MineTradeSetItem", r.name, desired, s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
                             return true
                         end
                     end
@@ -666,14 +743,16 @@ local function runRewardsAndTradePass()
                 local filters = S.getControlVal("rarityFilters", {})
                 local hasF = type(filters) == "table" and #filters > 0
                 local qtyReq = math.max(1, math.floor(tonumber(S.getControlVal("tradeIndexAmount", 1)) or 1))
+                local giveMap = type(s.Give) == "table" and s.Give or {}
                 for rawKey, cnt in pairs(mg.Characters) do
                     local qty = math.floor(tonumber(cnt) or 0)
-                    if type(rawKey) == "string" and qty > 0 then
+                    if type(rawKey) == "string" and qty > 0 and not giveMap[rawKey] then
                         local cname = S.parseCharStack(rawKey)
                         local rar = S.getCharRarity(cname)
                         if (not hasF) or listContainsCI(filters, rar) then
-                            S.setCooldown("trade_offer", 3)
-                            S.sendGameEvent("MineTradeSetItem", rawKey, math.min(qty, qtyReq), s.SessionId, tonumber(s.LastEditId) or 0)
+                            S.indexDoneAt = 0
+                            S.setCooldown("trade_offer", 1.0)
+                            S.sendGameEvent("MineTradeSetItem", rawKey, math.min(qty, qtyReq), s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
                             return true
                         end
                     end
@@ -683,18 +762,29 @@ local function runRewardsAndTradePass()
             if prio == "item_first" then
                 offered = tryOfferItems() or tryOfferUnits()
             else
-                offered = tryOfferUnits() or tryOfferItems()
+                offered = tryOfferUnits()
+                if not offered and wantTradeItems then
+                    if not wantTradeIndex then
+                        offered = tryOfferItems()
+                    else
+                        if not S.indexDoneAt or S.indexDoneAt == 0 then
+                            S.indexDoneAt = api.now()
+                        elseif (api.now() - S.indexDoneAt) >= 12 then
+                            offered = tryOfferItems()
+                        end
+                    end
+                end
             end
             if not offered then
-                S.setCooldown("trade_offer", 4)
+                S.setCooldown("trade_offer", 2.0)
             end
         end
-        if S.isControlEnabled("autoReady", config.AutoAcceptTrade) then
-            if not s.SelfReady and not S.isCooling("trade_ready") then
-                S.setCooldown("trade_ready", 3)
+        if S.isControlEnabled("autoReady", config.AutoAcceptTrade) or wantAutoDetectPS then
+            if stage == "negotiate" and not s.MeReady and not S.isCooling("trade_ready") then
+                S.setCooldown("trade_ready", 1.5)
                 S.sendGameEvent("MineTradeReady", true, s.SessionId, s.Revision)
-            elseif s.SelfReady and s.PartnerReady and not s.SelfConfirmed and not S.isCooling("trade_confirm") then
-                S.setCooldown("trade_confirm", 3)
+            elseif stage == "confirm" and not s.MeConfirmed and not S.isCooling("trade_confirm") then
+                S.setCooldown("trade_confirm", 1.5)
                 S.sendGameEvent("MineTradeConfirm", s.SessionId, s.Revision)
             end
         end
@@ -813,22 +903,28 @@ function F.stepSlow()
             local wantDmg = S.isControlEnabled("upgradeDamage", config.UpgradeDamage)
             local wantSpd = S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed)
             local wantMine = S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)
+            local maxDmg = math.floor(tonumber(S.getControlVal("maxDamageLevel", config.MaxDamageLevel)) or 0)
+            local maxSpd = math.floor(tonumber(S.getControlVal("maxWalkSpeedLevel", config.MaxWalkSpeedLevel)) or 0)
+            local maxMine = math.floor(tonumber(S.getControlVal("maxMiningSpeedLevel", config.MaxMiningSpeedLevel)) or 0)
+            local dmgCap = (maxDmg > 0) and maxDmg or 200
+            local spdCap = (maxSpd > 0) and maxSpd or 100
+            local mineCap = (maxMine > 0) and maxMine or 100
             for _, h in ipairs(holders) do
                 if wantDmg then
                     local lv = tonumber(h.hv.CharLevel or h.hv.Level) or 1
-                    if lv < 100 and not S.isCooling("upg:" .. h.key .. ":Damage") then
+                    if lv < dmgCap and not S.isCooling("upg:" .. h.key .. ":Damage") then
                         table.insert(candidates, { key = h.key, hv = h.hv, stat = "Damage", lv = lv })
                     end
                 end
                 if wantSpd then
                     local lv = tonumber(h.hv.CharSpeedLevel) or 0
-                    if lv < 50 and not S.isCooling("upg:" .. h.key .. ":Speed") then
+                    if lv < spdCap and not S.isCooling("upg:" .. h.key .. ":Speed") then
                         table.insert(candidates, { key = h.key, hv = h.hv, stat = "Speed", lv = lv })
                     end
                 end
                 if wantMine then
                     local lv = tonumber(h.hv.CharMineSpeedLevel) or 0
-                    if lv < 50 and not S.isCooling("upg:" .. h.key .. ":Mining") then
+                    if lv < mineCap and not S.isCooling("upg:" .. h.key .. ":Mining") then
                         table.insert(candidates, { key = h.key, hv = h.hv, stat = "Mining", lv = lv })
                     end
                 end
@@ -862,7 +958,6 @@ function F.stepSlow()
             S.setStatus("Summoning x" .. tostring(cnt))
             S.setCooldown("auto_summon", 4.5)
             S.sendGameEvent("MineSummon", cnt)
-            pcall(api.report_item, "Summon Roll", "Scroll", 0, cnt)
             if cnt == 10 then
                 api.wait(0.5)
                 if (tonumber(S.getMineGame().SummonScrolls) or scrolls) >= scrolls then

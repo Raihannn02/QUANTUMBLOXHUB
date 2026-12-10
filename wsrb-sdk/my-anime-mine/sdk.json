@@ -381,6 +381,13 @@
       "section": "Rewards & Trade"
     },
     {
+      "key": "AutoDetectPrivateServerPlayer",
+      "label": "Auto Detect Player (Private Server)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Rewards & Trade"
+    },
+    {
       "key": "AutoAcceptTrade",
       "label": "Auto Accept & Ready Trade",
       "kind": "toggle",
@@ -405,10 +412,6 @@
     { "name": "Gems", "numeric": true },
     { "name": "Dice", "numeric": true },
     { "name": "Scrolls", "numeric": true },
-    { "name": "MythicUnits", "numeric": true },
-    { "name": "ExoticUnits", "numeric": true },
-    { "name": "LimitedUnits", "numeric": true },
-    { "name": "IndexFound", "numeric": true },
     { "name": "OresSold", "numeric": true },
     { "name": "EventsClaimed", "numeric": true },
     { "name": "HealthStatus", "numeric": false },
@@ -416,7 +419,7 @@
   ],
   "charts": [
     { "title": "Accounts by Zone", "kind": "pie", "by": "Zone" },
-    { "title": "Units & Currency Overview", "kind": "column", "stats": ["Gems", "Dice", "Scrolls", "MythicUnits", "ExoticUnits", "LimitedUnits"] },
+    { "title": "Currency & Consumables", "kind": "column", "stats": ["Gems", "Dice", "Scrolls"] },
     { "title": "Gems Gained / Hour", "kind": "line", "stats": ["Gems"], "agg": "gain" },
     { "title": "Ores Sold / Hour", "kind": "line", "stats": ["OresSold"], "agg": "gain" }
   ],
@@ -447,7 +450,7 @@
     "view": [
       {
         "type": "text",
-        "text": "Cash, Zone, Gems, Dice, Scrolls, and Mythic / Exotic / Limited units across {accounts} running My Anime Mine SDK accounts.",
+        "text": "Cash, Zone, Gems, Enchanted Dice, and Summon Scrolls across {accounts} running My Anime Mine SDK accounts.",
         "style": { "color": "muted", "size": 13 }
       },
       {
@@ -465,7 +468,7 @@
             "type": "stat",
             "label": "Active Zone",
             "value": "Z{max(ZoneNum)|int}",
-            "sub": "Avg Z{avg(ZoneNum)|int} · Index {max(IndexFound)|int}"
+            "sub": "Avg Z{avg(ZoneNum)|int}"
           },
           {
             "type": "stat",
@@ -479,7 +482,7 @@
       },
       {
         "type": "grid",
-        "columns": 4,
+        "columns": 2,
         "items": [
           {
             "type": "stat",
@@ -495,21 +498,6 @@
             "value": "sum(Scrolls)",
             "format": "int",
             "sub": "+{gained(Scrolls)|int} gained"
-          },
-          {
-            "type": "stat",
-            "label": "Mythic Units",
-            "value": "sum(MythicUnits)",
-            "format": "int",
-            "sub": "Mythical tier in bag",
-            "image": 137100084942446
-          },
-          {
-            "type": "stat",
-            "label": "Exotic & Limited",
-            "value": "sum(ExoticUnits) + sum(LimitedUnits)",
-            "format": "int",
-            "sub": "{sum(ExoticUnits)|int} Exotic · {sum(LimitedUnits)|int} Limited"
           }
         ]
       },
@@ -555,8 +543,8 @@
       },
       {
         "type": "metrics",
-        "title": "Resources & High-Rarity Units",
-        "stats": ["Gems", "Dice", "Scrolls", "MythicUnits", "ExoticUnits", "LimitedUnits", "OresSold"]
+        "title": "Economy & Resources",
+        "stats": ["Gems", "Dice", "Scrolls", "OresSold"]
       },
       {
         "type": "grid",
@@ -574,7 +562,7 @@
             "type": "table",
             "span": 7,
             "title": "Top Accounts",
-            "stats": ["Zone", "CashDisplay", "Gems", "MythicUnits", "ExoticUnits", "LimitedUnits"],
+            "stats": ["Zone", "CashDisplay", "Gems", "Dice", "Scrolls"],
             "sort": "ZoneNum",
             "order": "desc",
             "limit": 25
@@ -584,8 +572,8 @@
     ]
   },
   "retain": [
-    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
-    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"], "when": { "AutoAcceptTrade": true } },
+    { "keep": ["LocalPlayer"], "props": ["UserId"], "attributes": true },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId"], "when": { "AutoAcceptTrade": true } },
     { "keep": ["ReplicatedStorage", "Remotes", "GamestateEvent"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSync"] },
     { "keep": ["ReplicatedStorage", "Remotes", "ClientStateSyncV2"] },
@@ -593,11 +581,11 @@
     { "keep": ["ReplicatedStorage", "Remotes", "ConfirmLoad"] },
     { "keep": ["ReplicatedStorage", "Remotes", "PlayerClientLoaded"] },
     { "keep": ["ReplicatedStorage", "Remotes", "RequestData"], "attributes": true },
-    { "keep": ["ReplicatedStorage", "Remotes", "UseCode"] },
-    { "keep": ["Workspace", "SellStand", "GingerbreadKeeper", "HumanoidRootPart"], "props": ["Position", "CFrame"] },
-    { "keep": [{ "named": "SellPrompt" }], "class": "ProximityPrompt", "props": ["MaxActivationDistance", "HoldDuration", "Enabled"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "UseCode"], "when": { "AutoRedeemCodes": true } },
+    { "keep": ["Workspace", "SellStand", "GingerbreadKeeper", "HumanoidRootPart"], "props": ["Position"] },
+    { "keep": [{ "named": "SellPrompt" }], "class": "ProximityPrompt", "props": ["MaxActivationDistance"] },
     { "keep": ["Workspace", "MineWorld", "Plots", "*"], "attributes": true },
-    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*"], "attributes": true },
-    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector" }
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*"], "attributes": true, "when": { "AutoTapRocks": true } },
+    { "keep": ["Workspace", "MineWorld", "Plots", "*", "Nodes", "*", "NodeClick"], "class": "ClickDetector", "when": { "AutoTapRocks": true } }
   ]
 }

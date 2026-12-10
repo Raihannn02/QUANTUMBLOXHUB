@@ -62,7 +62,8 @@ M.eventsClaimedCount = 0
 M.healthStatus = "Starting"
 M.sellTravelActive = false
 M.currentTradeSession = nil
-M.pendingTradeRequest = nil
+M.pendingTradeRequests = {}
+M.activeOutgoingTradeTargetId = nil
 M.eventStateCache = {}
 M.cooldowns = {}
 M.nonces = {}
@@ -502,27 +503,51 @@ function M.bindRemotes()
             local sess = ...
             if type(sess) == "table" and sess.SessionId then
                 M.currentTradeSession = sess
+                M.activeOutgoingTradeTargetId = nil
+                table.clear(M.pendingTradeRequests)
             elseif sess == nil or sess == false then
                 M.currentTradeSession = nil
             end
         elseif evName == "MineTradeShowRequest" then
             local senderName, senderUid, reqId = ...
+            local entry = nil
             if type(senderName) == "table" and senderName.RequestId then
-                M.pendingTradeRequest = senderName
+                entry = {
+                    SenderName = tostring(senderName.SenderName or ""),
+                    SenderUserId = tonumber(senderName.SenderUserId),
+                    RequestId = senderName.RequestId,
+                    ReceivedAt = api.now(),
+                }
             elseif reqId ~= nil then
-                M.pendingTradeRequest = {
+                entry = {
                     SenderName = tostring(senderName or ""),
                     SenderUserId = tonumber(senderUid),
                     RequestId = reqId,
+                    ReceivedAt = api.now(),
                 }
+            end
+            if entry and not M.currentTradeSession then
+                for i = #M.pendingTradeRequests, 1, -1 do
+                    local old = M.pendingTradeRequests[i]
+                    if old.RequestId == entry.RequestId or (entry.SenderUserId and old.SenderUserId == entry.SenderUserId) then
+                        table.remove(M.pendingTradeRequests, i)
+                    end
+                end
+                if #M.pendingTradeRequests >= 10 then
+                    table.remove(M.pendingTradeRequests, 1)
+                end
+                table.insert(M.pendingTradeRequests, entry)
             end
         elseif evName == "MineTradeCancelRequest" then
             local reqId = ...
-            if M.pendingTradeRequest and (reqId == nil or M.pendingTradeRequest.RequestId == reqId) then
-                M.pendingTradeRequest = nil
+            for i = #M.pendingTradeRequests, 1, -1 do
+                if reqId == nil or M.pendingTradeRequests[i].RequestId == reqId then
+                    table.remove(M.pendingTradeRequests, i)
+                end
             end
         elseif evName == "MineTradeClosed" then
             M.currentTradeSession = nil
+            M.activeOutgoingTradeTargetId = nil
         elseif evName == "MineShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
             pcall(M.sendGameEvent, "MineRespondGift", false)
         elseif evName == "ShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
