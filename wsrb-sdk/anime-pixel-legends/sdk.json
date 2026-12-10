@@ -34,7 +34,7 @@
     },
     {
       "title": "Auction & Trade",
-      "help": "Auction mail claims and safe trade auto-accept & auto-ready."
+      "help": "Target username direct trade delivery, Auction House Gem harvesting (buyout target seller), and Auction mail claims."
     }
   ],
   "settings": [
@@ -44,6 +44,20 @@
       "kind": "secret",
       "section": "Starter & Codes",
       "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "AutomationProgress",
+      "label": "Automation Progress",
+      "kind": "choice",
+      "options": [
+        "Custom (Manual)",
+        "Basic Rotation",
+        "Gem Farm",
+        "Summon Focus (Divine & Secret)"
+      ],
+      "default": "Basic Rotation",
+      "section": "Starter & Codes",
+      "help": "Auto-enables all required features for your chosen goal (Basic Rotation, Gem Farm, or Summon Focus for Divine Soul King & Secrets). Choose Custom (Manual) to control each toggle individually."
     },
     {
       "key": "FinishTutorial",
@@ -57,14 +71,6 @@
       "label": "Auto Claim Redeem Codes",
       "kind": "toggle",
       "default": true,
-      "section": "Starter & Codes"
-    },
-    {
-      "key": "ExtraCodes",
-      "label": "Extra Redeem Code",
-      "kind": "text",
-      "format": "id",
-      "default": "",
       "section": "Starter & Codes"
     },
     {
@@ -111,16 +117,6 @@
       "label": "Wave Reset Farm",
       "kind": "toggle",
       "default": false,
-      "section": "Farm & Battle"
-    },
-    {
-      "key": "ResetAfterWave",
-      "label": "Reset After Wave",
-      "kind": "number",
-      "min": 10,
-      "max": 250,
-      "step": 5,
-      "default": 50,
       "section": "Farm & Battle"
     },
     {
@@ -182,14 +178,6 @@
       "label": "Auto Boss Rush",
       "kind": "toggle",
       "default": false,
-      "section": "Events & Boss"
-    },
-    {
-      "key": "BossRushTarget",
-      "label": "Boss Rush Target",
-      "kind": "choice",
-      "options": ["bijuu", "god"],
-      "default": "bijuu",
       "section": "Events & Boss"
     },
     {
@@ -287,13 +275,6 @@
       "section": "Gear & Pets"
     },
     {
-      "key": "AutoReforgeGear",
-      "label": "Auto Reforge Equipped Gear",
-      "kind": "toggle",
-      "default": false,
-      "section": "Gear & Pets"
-    },
-    {
       "key": "AutoSalvageGear",
       "label": "Auto Salvage Extra Gear",
       "kind": "toggle",
@@ -317,13 +298,6 @@
     {
       "key": "AutoFusePets",
       "label": "Auto Fuse Low Rarity Pets",
-      "kind": "toggle",
-      "default": false,
-      "section": "Gear & Pets"
-    },
-    {
-      "key": "AutoSellPets",
-      "label": "Auto Sell Low Rarity Pets",
       "kind": "toggle",
       "default": false,
       "section": "Gear & Pets"
@@ -371,8 +345,37 @@
       "section": "Guild & Cooking"
     },
     {
-      "key": "AutoAuctionClaimMail",
-      "label": "Auto Claim Auction Mail",
+      "key": "TargetUsername",
+      "label": "Target Username (Trade / Auction Seller)",
+      "kind": "text",
+      "format": "username",
+      "default": "",
+      "section": "Auction & Trade",
+      "help": "Main/receiver Roblox username for direct Trade delivery or Auction House Gem harvesting."
+    },
+    {
+      "key": "TradeItemsToSend",
+      "label": "Trade Items To Send",
+      "kind": "set",
+      "options": [
+        "Unopened Secret Items",
+        "Secret Fighters",
+        "Divine (Soul King)",
+        "Mythic Fighters",
+        "Pets",
+        "Eggs",
+        "Gear"
+      ],
+      "default": [
+        "Unopened Secret Items",
+        "Secret Fighters",
+        "Divine (Soul King)"
+      ],
+      "section": "Auction & Trade"
+    },
+    {
+      "key": "AutoSendTrade",
+      "label": "Auto Send Trade to Target",
       "kind": "toggle",
       "default": false,
       "section": "Auction & Trade"
@@ -382,6 +385,31 @@
       "label": "Auto Accept & Ready Trade",
       "kind": "toggle",
       "default": false,
+      "section": "Auction & Trade"
+    },
+    {
+      "key": "AutoBuyTargetAuction",
+      "label": "Auto Buy Target Auction (Harvest Gems)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Auction & Trade",
+      "help": "Scans Auction House Buy Now listings from Target Username and buys them out using farmed Gems (respects Keep Gems Reserve)."
+    },
+    {
+      "key": "MaxAuctionBuyPrice",
+      "label": "Max Auction Buyout (Gems)",
+      "kind": "number",
+      "min": 100,
+      "max": 10000000,
+      "step": 1000,
+      "default": 1000000,
+      "section": "Auction & Trade"
+    },
+    {
+      "key": "AutoAuctionClaimMail",
+      "label": "Auto Claim Auction Mail",
+      "kind": "toggle",
+      "default": true,
       "section": "Auction & Trade"
     }
   ],

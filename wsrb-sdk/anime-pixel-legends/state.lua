@@ -130,7 +130,85 @@ function M.setCooldown(key, sec)
     M.cooldowns[key] = api.now() + (tonumber(sec) or 5)
 end
 
-function M.isAplEnabled(_key, fallbackVal)
+local PRESET_OVERRIDES = {
+    ["Basic Rotation"] = {
+        finishTutorial = true,
+        autoClaimCodes = true,
+        autoStory = true,
+        keepAutoBattleOn = true,
+        retryDefeat = true,
+        autoFreeSummon = true,
+        autoClaimRewards = true,
+        autoEquipSmartTeam = true,
+        autoSpendDuplicates = true,
+        autoUseXpScrolls = true,
+        autoAwakenTeam = true,
+        autoEquipBestGear = true,
+        autoUpgradeGear = true,
+        autoHatchPets = true,
+        autoEquipBestPet = true,
+        autoGuildClaimsCheckIn = true,
+        autoOpenGuildAndWbBags = true,
+        auctionAutoClaimMail = true,
+    },
+    ["Gem Farm"] = {
+        finishTutorial = true,
+        autoClaimCodes = true,
+        autoStory = true,
+        keepAutoBattleOn = true,
+        retryDefeat = true,
+        autoFreeSummon = true,
+        autoSummonWithGems = false,
+        autoClaimRewards = true,
+        autoWorldBoss = true,
+        autoBossRush = true,
+        autoEquipSmartTeam = true,
+        autoSpendDuplicates = true,
+        autoUseXpScrolls = true,
+        autoEquipBestGear = true,
+        autoUpgradeGear = false,
+        autoReforgeGear = false,
+        autoEquipBestPet = true,
+        autoGuildClaimsCheckIn = true,
+        dailyGuildDonation = false,
+        autoOpenGuildAndWbBags = true,
+        auctionAutoClaimMail = true,
+    },
+    ["Summon Focus (Divine & Secret)"] = {
+        finishTutorial = true,
+        autoClaimCodes = true,
+        autoStory = true,
+        keepAutoBattleOn = true,
+        retryDefeat = true,
+        autoFreeSummon = true,
+        autoSummonWithGems = true,
+        autoClaimRewards = true,
+        autoWorldBoss = true,
+        autoBossRush = true,
+        autoEquipSmartTeam = true,
+        autoSpendDuplicates = true,
+        autoUseXpScrolls = true,
+        autoEquipBestGear = true,
+        autoUpgradeGear = false,
+        autoReforgeGear = false,
+        autoEquipBestPet = true,
+        autoGuildClaimsCheckIn = true,
+        dailyGuildDonation = false,
+        autoOpenGuildAndWbBags = true,
+        auctionAutoClaimMail = true,
+    },
+}
+
+function M.getProgressMode()
+    return tostring(config.AutomationProgress or "Custom (Manual)")
+end
+
+function M.isAplEnabled(key, fallbackVal)
+    local mode = M.getProgressMode()
+    local preset = PRESET_OVERRIDES[mode]
+    if preset and preset[key] ~= nil then
+        return preset[key] == true
+    end
     return fallbackVal == true
 end
 
@@ -202,6 +280,10 @@ local function isWhitelistedTrader(name)
     if type(name) ~= "string" or name == "" then
         return false
     end
+    local target = M.trim(tostring(config.TargetUsername or ""))
+    if target ~= "" and string.lower(name) == string.lower(target) then
+        return true
+    end
     local raw = tostring(M.getAplVal("tradeWhitelistUsernames", ""))
     if raw == "" then
         return false
@@ -213,6 +295,90 @@ local function isWhitelistedTrader(name)
         end
     end
     return false
+end
+
+local function listHasOption(list, opt)
+    if type(list) ~= "table" then return false end
+    local want = string.lower(tostring(opt or ""))
+    for _, v in ipairs(list) do
+        if string.lower(tostring(v or "")) == want then
+            return true
+        end
+    end
+    return false
+end
+
+local function stageSelectedTradeItems()
+    local sel = config.TradeItemsToSend
+    if type(sel) ~= "table" or #sel == 0 then return end
+    local d = M.d
+    local added = 0
+    local maxAdds = 6
+
+    if listHasOption(sel, "Unopened Secret Items") and type(d.packs) == "table" then
+        for pk, cnt in pairs(d.packs) do
+            if added >= maxAdds then break end
+            local n = tonumber(cnt) or 0
+            if n > 0 then
+                M.safeInvoke("Trade", "add", "egg", tostring(pk), math.floor(n))
+                added = added + 1
+                api.wait(0.2)
+            end
+        end
+    end
+    if listHasOption(sel, "Eggs") then
+        if added < maxAdds and (tonumber(d.petEggs) or 0) > 0 then
+            M.safeInvoke("Trade", "add", "egg", "pet", math.floor(tonumber(d.petEggs)))
+            added = added + 1
+            api.wait(0.2)
+        end
+        if added < maxAdds and (tonumber(d.beastEggs) or 0) > 0 then
+            M.safeInvoke("Trade", "add", "egg", "beast", math.floor(tonumber(d.beastEggs)))
+            added = added + 1
+            api.wait(0.2)
+        end
+    end
+    if (listHasOption(sel, "Divine (Soul King)") or listHasOption(sel, "Secret Fighters")) and type(d.owned) == "table" then
+        for fid in pairs(d.owned) do
+            if added >= maxAdds then break end
+            local norm = string.lower((tostring(fid):gsub("[%s%-_]+", "")))
+            local isSK = DATA.SOUL_KING_IDS[norm] or norm:find("soulking", 1, true) ~= nil
+            local isSec = (not isSK) and (DATA.SECRET_FIGHTER_IDS[norm] or norm:find("secret", 1, true) ~= nil)
+            if (isSK and listHasOption(sel, "Divine (Soul King)")) or (isSec and listHasOption(sel, "Secret Fighters")) then
+                M.safeInvoke("Trade", "add", "char", tostring(fid))
+                added = added + 1
+                api.wait(0.2)
+            end
+        end
+    end
+    if listHasOption(sel, "Pets") and type(d.petBag) == "table" then
+        for pid in pairs(d.petBag) do
+            if added >= maxAdds then break end
+            if tostring(pid) ~= tostring(d.petId or "") then
+                M.safeInvoke("Trade", "add", "pet", tostring(pid))
+                added = added + 1
+                api.wait(0.2)
+            end
+        end
+    end
+    if listHasOption(sel, "Gear") and type(d.gear) == "table" then
+        local eq = {}
+        if type(d.equip) == "table" then
+            for _, slots in pairs(d.equip) do
+                if type(slots) == "table" then
+                    for _, gid in pairs(slots) do eq[tostring(gid)] = true end
+                end
+            end
+        end
+        for gid in pairs(d.gear) do
+            if added >= maxAdds then break end
+            if not eq[tostring(gid)] then
+                M.safeInvoke("Trade", "add", "gear", tostring(gid))
+                added = added + 1
+                api.wait(0.2)
+            end
+        end
+    end
 end
 
 function M.bindRemotes()
@@ -272,7 +438,18 @@ function M.bindRemotes()
             elseif (evType == "open" or evType == "update") and type(payload) == "table" then
                 local maxTrades = math.max(0, math.floor(tonumber(M.getAplVal("tradeTradesBeforeReset", 0)) or 0))
                 local underCap = (maxTrades == 0) or (M.sessionTrades < maxTrades)
-                if M.isAplEnabled("tradeAutoReady", config.AutoAcceptTrade) and underCap and payload.youReady == false then
+                if evType == "open" and config.AutoSendTrade == true and underCap then
+                    local partner = tostring(payload.other or payload.with or payload.partner or "")
+                    local target = M.trim(tostring(config.TargetUsername or ""))
+                    if target == "" or partner == "" or string.lower(partner) == string.lower(target) then
+                        api.spawn(function()
+                            api.wait(0.35)
+                            pcall(stageSelectedTradeItems)
+                            api.wait(0.35)
+                            M.safeInvoke("Trade", "ready", true)
+                        end)
+                    end
+                elseif (M.isAplEnabled("tradeAutoReady", config.AutoAcceptTrade) or config.AutoSendTrade == true) and underCap and payload.youReady == false then
                     api.spawn(function()
                         api.wait(0.45)
                         M.safeInvoke("Trade", "ready", true)

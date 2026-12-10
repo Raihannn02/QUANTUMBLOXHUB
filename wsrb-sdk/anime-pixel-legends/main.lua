@@ -128,18 +128,21 @@ api.spawn(function()
     end
 end)
 
-local lastInvSig = ""
-
 local function hasAnyActiveApl()
+    if S.getProgressMode() ~= "Custom (Manual)" then
+        return true
+    end
     return config.FinishTutorial
         or config.AutoClaimCodes
         or config.AutoStory
         or config.AutoBattle
         or config.AutoFreeSummon
-        or config.AutoGemSummon
+        or config.AutoSummonWithGems
         or config.AutoClaimRewards
         or config.AutoEquipSmartTeam
         or config.AutoGuildCheckIn
+        or config.AutoSendTrade
+        or config.AutoBuyTargetAuction
 end
 
 local lastInvSig = nil

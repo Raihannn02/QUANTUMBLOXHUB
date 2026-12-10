@@ -105,12 +105,6 @@ function F.redeemCodes(forceRetry)
     for _, bc in ipairs(DATA.BUILTIN_CODES) do
         addCode(bc)
     end
-    local extra = S.getAplVal("extraCodes", config.ExtraCodes)
-    if type(extra) == "string" and extra ~= "" then
-        for cStr in extra:gmatch("[^,%s;]+") do
-            addCode(cStr)
-        end
-    end
     local okLv, lvAttr = pcall(api.get_attribute, S.lp, "Level")
     local curLv = tonumber(d.level) or (okLv and tonumber(lvAttr)) or 1
     for _, code in ipairs(candidates) do
@@ -257,19 +251,21 @@ local function stepEconomyAndEvents(d)
     if S.isAplEnabled("autoSummonWithGems", config.AutoSummonWithGems) and not S.isCooling("gem_summon") then
         local gems = tonumber(d.gems) or 0
         local reserve = S.effectiveGemReserve(0)
-        local amt = math.max(1, math.floor(tonumber(S.getAplVal("summonAmount", config.SummonAmount)) or 10))
+        local isDivineFocus = S.getProgressMode() == "Summon Focus (Divine & Secret)"
+        local amt = isDivineFocus and 10 or math.max(1, math.floor(tonumber(S.getAplVal("summonAmount", config.SummonAmount)) or 10))
         local limit = math.max(0, math.floor(tonumber(S.getAplVal("sessionSummonLimit", 0)) or 0))
-        local wantTier = string.lower(tostring(S.getAplVal("luckTier", "Normal")))
+        -- Normal tier (100 Gems/pull = 1,000 per 10x) yields the highest Divine (Soul King) & Secret rolls per Gem
+        local wantTier = isDivineFocus and "normal" or string.lower(tostring(S.getAplVal("luckTier", "Normal")))
         local tierId = (wantTier:find("diamond") and "diamond") or (wantTier:find("gold") and "gold") or "normal"
-        local bannerChoice = string.lower(tostring(S.getAplVal("summonBanner", config.SummonBanner or "Limited")))
+        local bannerChoice = isDivineFocus and "limited" or string.lower(tostring(S.getAplVal("summonBanner", config.SummonBanner or "Limited")))
         local bannerId = (bannerChoice == "limited") and S.getAplVal("limitedBanner", nil) or nil
         if type(bannerId) == "string" and string.lower(bannerId):find("auto") then
             bannerId = nil
         end
-        local costEstimate = amt * 100
+        local costEstimate = amt * (tierId == "diamond" and 7500 or (tierId == "gold" and 1500 or 100))
         if (limit == 0 or S.sessionSummons < limit) and gems >= (reserve + costEstimate) then
             S.setCooldown("gem_summon", 5)
-            S.setStatus("Summoning x" .. tostring(amt))
+            S.setStatus(isDivineFocus and "Summon Focus (Divine/Secret)" or ("Summoning x" .. tostring(amt)))
             local okR, resR = S.safeInvoke("Roll", amt, bannerId, nil, nil, tierId)
             if okR and type(resR) == "table" and resR.ok then
                 S.sessionSummons = S.sessionSummons + amt
@@ -773,20 +769,71 @@ local function stepGuildAuctionTrade(d)
     end
 
     if S.isAplEnabled("auctionAutoClaimMail", config.AutoAuctionClaimMail) and not S.isCooling("auction_mail") then
-        local iv = math.max(10, math.min(120, tonumber(S.getAplVal("auctionPollIntervalSec", 25)) or 25))
+        local iv = math.max(15, math.min(120, tonumber(S.getAplVal("auctionPollIntervalSec", 30)) or 30))
         S.setCooldown("auction_mail", iv)
         S.safeInvoke("Auction", "claim", "all")
     end
 
-    if S.isAplEnabled("tradeAutoRequest", false) and not S.isCooling("trade_req") then
-        local targetName = string.lower(S.trim(S.getAplVal("tradeRequestUsername", "")))
-        local iv = math.max(10, math.min(300, tonumber(S.getAplVal("tradeRequestIntervalSec", 60)) or 60))
-        S.setCooldown("trade_req", iv)
+    -- Harvest / Transfer Gems via Auction House Buy Now (buy listings from TargetUsername)
+    if config.AutoBuyTargetAuction == true and not S.isCooling("auction_buy_target") then
+        local targetSeller = string.lower(S.trim(tostring(config.TargetUsername or "")))
+        local gems = tonumber(d.gems) or 0
+        local reserve = S.effectiveGemReserve(0)
+        local maxBuy = math.max(100, math.floor(tonumber(config.MaxAuctionBuyPrice) or 1000000))
+        local searchQ = S.trim(tostring(config.AuctionItemFilter or ""))
+        if targetSeller ~= "" and gems > reserve then
+            S.setCooldown("auction_buy_target", 25)
+            local bought = false
+            for page = 1, 5 do
+                local okB, resB = S.safeInvoke("Auction", "browse", {
+                    cat = "all",
+                    sort = "end",
+                    page = page,
+                    buy = true,
+                    q = searchQ,
+                })
+                if not okB or type(resB) ~= "table" or type(resB.list) ~= "table" then
+                    break
+                end
+                for _, item in ipairs(resB.list) do
+                    if type(item) == "table" and item.id then
+                        local seller = string.lower(tostring(item.n or ""))
+                        local buyout = tonumber(item.bo) or 0
+                        if seller == targetSeller and buyout > 0 and buyout <= maxBuy and gems >= (reserve + buyout) then
+                            S.setStatus("Buying Target Auction (" .. S.formatNumber(buyout) .. " Gems)")
+                            local okBuy, resBuy = S.safeInvoke("Auction", "buynow", item.id)
+                            if okBuy and type(resBuy) == "table" and resBuy.ok then
+                                gems = gems - buyout
+                                S.sessionTrades = S.sessionTrades + 1
+                                S.setStat("Trades", S.sessionTrades)
+                                S.cooldowns["auction_mail"] = 0
+                                bought = true
+                                break
+                            end
+                        end
+                    end
+                end
+                local totalPages = tonumber(resB.pages) or 1
+                if bought or page >= totalPages then
+                    break
+                end
+                api.wait(0.25)
+            end
+        else
+            S.setCooldown("auction_buy_target", 30)
+        end
+    end
+
+    -- Direct Trade Request to TargetUsername (when in same server)
+    if config.AutoSendTrade == true and not S.isCooling("trade_req") then
+        local targetName = string.lower(S.trim(tostring(config.TargetUsername or "")))
+        S.setCooldown("trade_req", 30)
         if targetName ~= "" and S.playersSvc then
-            for _, p in S.playersSvc:children() do
+            for _, p in ipairs(S.playersSvc:children()) do
                 if p ~= S.lp and string.lower(p:name()) == targetName then
-                    local okUid, uid = pcall(api.get, p, "UserId")
+                    local okUid, uid = pcall(function() return p:get("UserId") end)
                     if okUid and tonumber(uid) then
+                        S.setStatus("Sending Trade to " .. p:name())
                         S.safeInvoke("Trade", "ask", tonumber(uid))
                         break
                     end
