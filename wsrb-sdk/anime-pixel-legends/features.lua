@@ -180,7 +180,7 @@ local function stepStarterAndFarm(d)
         end
     end
 
-    local waveThreshold = math.max(10, math.floor(tonumber(S.getAplVal("resetAfterWave", config.ResetAfterWave)) or 50))
+    local waveThreshold = 50
     if S.isAplEnabled("waveResetFarm", config.WaveResetFarm) and (tonumber(d.wave) or 0) >= waveThreshold and S.activeBattleOwner ~= "EVENT" and not S.isCooling("wave_reset") then
         S.setCooldown("wave_reset", 15)
         S.safeInvoke("Story", "leave")
@@ -298,12 +298,16 @@ local function stepEconomyAndEvents(d)
         end
     end
 
-    -- Event Loop
+    -- Event Loop (with 180s stale EVENT guard so Story never locks permanently)
+    if S.activeBattleOwner == "EVENT" and S.eventStartedAt and (api.now() - S.eventStartedAt) > 180 then
+        S.activeBattleOwner = nil
+    end
     if not S.isCooling("event_tick") then
         S.setCooldown("event_tick", 12)
         if S.isAplEnabled("autoBossRush", config.AutoBossRush) then
-            local okBr, resBr = S.safeInvoke("Rush", "start", tostring(S.getAplVal("bossRushTarget", config.BossRushTarget or "bijuu")))
+            local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
             if okBr and type(resBr) == "table" and resBr.ok then
+                S.eventStartedAt = api.now()
                 S.activeBattleOwner = "EVENT"
                 S.activeModeLabel = "Boss Rush"
             end
@@ -470,7 +474,7 @@ local function stepHeroes(d)
     end
 
     -- Auto Reforge Equipped Gear (Resolves d.smithPending first with sub-stat check)
-    if S.isAplEnabled("autoReforgeEquippedGear", config.AutoReforgeGear) and type(d.equip) == "table" and type(d.gear) == "table" and not S.isCooling("reforge_gear") then
+    if S.isAplEnabled("autoReforgeEquippedGear", false) and type(d.equip) == "table" and type(d.gear) == "table" and not S.isCooling("reforge_gear") then
         if type(d.smithPending) == "table" and d.smithPending.id then
             S.setCooldown("reforge_gear", 4)
             local pGear = d.gear[d.smithPending.id]
@@ -661,7 +665,7 @@ local function stepHeroes(d)
         end
     end
 
-    if S.isAplEnabled("autoSellLowRarityPets", config.AutoSellPets) and type(d.petBag) == "table" and not S.isCooling("sell_pets") then
+    if S.isAplEnabled("autoSellLowRarityPets", false) and type(d.petBag) == "table" and not S.isCooling("sell_pets") then
         S.setCooldown("sell_pets", 20)
         local rarFilter = S.getAplVal("petSaleRarities", { "Common", "Rare" })
         local toSell = {}
@@ -780,7 +784,7 @@ local function stepGuildAuctionTrade(d)
         local gems = tonumber(d.gems) or 0
         local reserve = S.effectiveGemReserve(0)
         local maxBuy = math.max(100, math.floor(tonumber(config.MaxAuctionBuyPrice) or 1000000))
-        local searchQ = S.trim(tostring(config.AuctionItemFilter or ""))
+        local searchQ = ""
         if targetSeller ~= "" and gems > reserve then
             S.setCooldown("auction_buy_target", 25)
             local bought = false
@@ -845,6 +849,15 @@ end
 
 function F.step()
     local d = S.d
+    if not S.isCooling("gc_cooldowns") then
+        local nowT = api.now()
+        for ck, exp in pairs(S.cooldowns) do
+            if type(exp) == "number" and exp <= nowT then
+                S.cooldowns[ck] = nil
+            end
+        end
+        S.setCooldown("gc_cooldowns", 300)
+    end
     stepStarterAndFarm(d)
     stepEconomyAndEvents(d)
     stepHeroes(d)

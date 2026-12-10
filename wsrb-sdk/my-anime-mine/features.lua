@@ -763,6 +763,13 @@ local function runRewardsAndTradePass()
     end
 
     if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
+        if S.currentTradeUpdatedAt and (api.now() - S.currentTradeUpdatedAt) > 90 then
+            S.currentTradeSession = nil
+            S.activeOutgoingTradeTargetId = nil
+        end
+    end
+
+    if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
         local s = S.currentTradeSession
         local stage = tostring(s.Stage or "negotiate")
         if stage == "negotiate" and (wantTradeItems or wantTradeIndex) and not s.MeReady and not S.isCooling("trade_offer") then
@@ -891,20 +898,15 @@ function F.stepSlow()
         S.setCooldown("take_chest", sec)
     end
 
-    if S.isControlEnabled("autoFocusCrew", config.AutoFocusCrew) and not S.sellTravelActive and not S.isCooling("focus_crew") then
-        local sNode, sIdx = pickRockNode("special")
-        if sNode and sIdx and type(mg.Holders) == "table" then
-            local keys = {}
-            for hk, hv in pairs(mg.Holders) do
-                if type(hv) == "table" and hv.CharName then
-                    table.insert(keys, hk)
-                end
-            end
-            if #keys > 0 then
-                S.sendGameEvent("MineFocusMany", keys, sIdx)
+    -- Periodic cooldown table prune for flat memory usage over 24h+ AFK
+    if not S.isCooling("gc_cooldowns") then
+        local nowT = api.now()
+        for ck, exp in pairs(S.cooldowns) do
+            if type(exp) == "number" and exp <= nowT then
+                S.cooldowns[ck] = nil
             end
         end
-        S.setCooldown("focus_crew", 6)
+        S.setCooldown("gc_cooldowns", 300)
     end
 
     local pauseSell = S.getControlVal("pauseSellDuringTrade", true) == true and S.currentTradeSession ~= nil
@@ -912,7 +914,8 @@ function F.stepSlow()
         if not S.isCooling("auto_sell") then
             local iv = math.max(5, math.min(120, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 30))
             S.setCooldown("auto_sell", iv)
-            runSellPass()
+            pcall(runSellPass)
+            S.sellTravelActive = false
         end
     end
 
@@ -1253,11 +1256,6 @@ function F.stepSlow()
         if highestIdx > curZ then
             S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
         end
-    end
-
-    if S.isControlEnabled("autoExpandPlotAnnex", config.AutoExpandPlotAnnex) and mg.PlotExpanded ~= true and not S.isCooling("expand_plot") then
-        S.setCooldown("expand_plot", 25)
-        S.sendGameEvent("MineExpandPlot")
     end
 
     if S.isControlEnabled("autoColossusMaxLevel", config.AutoColossusMaxLevel) and not S.isCooling("colossus") then

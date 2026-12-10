@@ -547,11 +547,8 @@ function M.bindRemotes()
             end
         elseif evName == "MineTradeClosed" then
             M.currentTradeSession = nil
+            M.currentTradeUpdatedAt = nil
             M.activeOutgoingTradeTargetId = nil
-        elseif evName == "MineShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
-            pcall(M.sendGameEvent, "MineRespondGift", false)
-        elseif evName == "ShowGiftRequest" and M.isControlEnabled("autoDeclineGiftRequests", config.AutoDeclineGifts) then
-            pcall(M.sendGameEvent, "RespondGift", false)
         end
     end)
 
@@ -656,7 +653,7 @@ function M.getMyPlotNodes()
             end
         end
     end
-    for _, plot in plots:children() do
+    for _, plot in ipairs(plots:children()) do
         local okOwner, ownerId = pcall(api.get_attribute, plot, "OwnerUserId")
         if okOwner and ownerId == myUid then
             local nf = plot:child("Nodes")
