@@ -1270,6 +1270,7 @@ function M.init(ctx)
     -- Forward declarations
     local updateStatusQueueCard
     local setTradeStatus
+    local refreshPlayerList
     local tryAutoReadyStep
 
     local function hideTradeRequestFrame()
@@ -2974,7 +2975,7 @@ function M.init(ctx)
         return true
     end
 
-    local function refreshPlayerList(joinedPlayer)
+    refreshPlayerList = function(joinedPlayer)
         -- 1. Manual Target Player ALWAYS has highest priority when present in the server
         local manualTarget = nil
         local rawManual = type(mam.remoteTargetName) == "string"
@@ -6304,7 +6305,9 @@ function M.init(ctx)
         mam.wantAutoTradeIndex = nextIndex
         if nextIndex and not prevWantIndex then
             -- Fresh harvest profile activation: clear cached traded-unit buckets so all selected zones run cleanly
-            table.clear(targetTradedUnits)
+            if type(mam.sentIndexByTarget) == "table" then
+                table.clear(mam.sentIndexByTarget)
+            end
         end
         if nextIndex and not mam.autoTradeIndex then
             mam.autoTradeIndex = true
@@ -6700,8 +6703,8 @@ function M.init(ctx)
     end)
 
     STATE.connect(Players.PlayerRemoving, function(leaving)
-        if leaving and leaving.UserId then
-            targetTradedUnits[leaving.UserId] = nil
+        if leaving and leaving.UserId and type(mam.sentIndexByTarget) == "table" then
+            mam.sentIndexByTarget[leaving.UserId] = nil
         end
         if leaving and mam.targetUserId == leaving.UserId then
             if mam.autoDetectPrivateServerPlayer then
