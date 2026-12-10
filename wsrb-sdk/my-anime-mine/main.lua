@@ -78,6 +78,8 @@ local vOk, vStatus, vData = httpJson(VERIFY_URL, {
     key = licenseKey,
     username = username,
     proof = savedProof ~= "" and savedProof or nil,
+    clientType = "wsrb-sdk",
+    gameId = "my-anime-mine",
 }, verifyHeaders)
 
 if not vOk or vData.valid ~= true then
