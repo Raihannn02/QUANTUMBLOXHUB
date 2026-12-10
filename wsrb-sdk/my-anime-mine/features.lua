@@ -1088,33 +1088,42 @@ function F.stepSlow()
     end
 
     if S.isControlEnabled("autoUnlockBestZone", config.AutoUnlockBestZone) and not S.isCooling("unlock_zone") then
-        S.setCooldown("unlock_zone", 8)
-        local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
-        local skillsMap = type(mg.Skills) == "table" and mg.Skills or {}
+        S.setCooldown("unlock_zone", 6)
         local highestIdx = 1
-        local nextLocked = nil
-        local nextIdx = nil
-        local nextCost = nil
-        for i = 1, #DATA.ZONE_KEYS do
-            local zk = DATA.ZONE_KEYS[i]
-            if i == 1 or unlocked[zk] == true or unlocked[i] == true then
-                highestIdx = i
-            elseif not nextLocked then
-                nextLocked = zk
-                nextIdx = i
-                nextCost = DATA.ZONE_COSTS[zk]
+        for _ = 1, 4 do
+            local mgZ = S.getMineGame()
+            local unlocked = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or { Z1 = true }
+            highestIdx = 1
+            local nextLocked = nil
+            local nextIdx = nil
+            local nextCost = nil
+            for i = 1, #DATA.ZONE_KEYS do
+                local zk = DATA.ZONE_KEYS[i]
+                if i == 1 or unlocked[zk] == true or unlocked[i] == true then
+                    highestIdx = i
+                elseif not nextLocked then
+                    nextLocked = zk
+                    nextIdx = i
+                    nextCost = DATA.ZONE_COSTS[zk]
+                end
+            end
+            if nextLocked and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
+                S.setCooldown("zone_buy:" .. nextLocked, 12)
+                S.sendGameEvent("MineSelectZone", nextLocked)
+                api.wait(0.5)
+                local afterUnl = (S.getMineGame().UnlockedZones) or {}
+                if afterUnl[nextLocked] == true or afterUnl[nextIdx] == true then
+                    highestIdx = nextIdx
+                else
+                    break
+                end
+            else
+                break
             end
         end
-        local prevZk = nextIdx and ("Z" .. tostring(nextIdx - 1)) or nil
-        local researchGateOk = (not prevZk) or isZoneResearchComplete(skillsMap, prevZk)
-        if nextLocked and nextCost and researchGateOk and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
-            S.setCooldown("zone_buy:" .. nextLocked, 15)
-            S.sendGameEvent("MineSelectZone", nextLocked)
-        else
-            local curZ = S.getZoneNum(mg)
-            if highestIdx > curZ then
-                S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
-            end
+        local curZ = S.getZoneNum(S.getMineGame())
+        if highestIdx > curZ then
+            S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
         end
     end
 

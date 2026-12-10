@@ -112,7 +112,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.7"
+    local HUB_VERSION = ctx.version or "v2.8.8"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -122,10 +122,12 @@ function M.init(ctx)
     mam.players = mam.players or #Players:GetPlayers()
 
     -- Auto Trade Index, Auto Trade Item, Trade Priority & Auto Claimed Rewards Index configuration
+    mam.autoDetectPrivateServerPlayer = false
     mam.autoTradeIndex = false
     mam.autoTradeItem = false
     mam.autoClaimIndexRewards = false
     mam.tradePriority = mam.tradePriority or "index_first" -- "item_first" | "index_first"
+    mam.tradeItemRulesRaw = mam.tradeItemRulesRaw or {}
 
     -- Mining Farm configuration (all toggles default OFF)
     mam.autoTapRock = false
@@ -1257,14 +1259,16 @@ function M.init(ctx)
     local isAddingBatchItems = false
     local lastBatchSentEditId = 0
 
-    -- Incoming request state (MineTradeShowRequest(senderName, senderUserId, requestId))
-    local pendingRequest = nil -- { requestId = number, senderUserId = number, senderName = string, receivedAt = number }
+    -- Incoming request queue (MineTradeShowRequest(senderName, senderUserId, requestId))
+    local pendingRequestQueue = {} -- FIFO array of { requestId, senderUserId, senderName, receivedAt }
     local respondedRequestIds = {}
+    local activeOutgoingRequestTargetId = nil
     local eventUnsubscribes = {}
 
     -- Forward declarations
     local updateStatusQueueCard
     local setTradeStatus
+    local tryAutoReadyStep
 
     local function hideTradeRequestFrame()
         pcall(function()
@@ -1277,41 +1281,84 @@ function M.init(ctx)
         end)
     end
 
+    local function prunePendingRequestQueue()
+        local now = os.clock()
+        for i = #pendingRequestQueue, 1, -1 do
+            local r = pendingRequestQueue[i]
+            if not r or type(r.requestId) ~= "number" or respondedRequestIds[r.requestId] or (now - (r.receivedAt or 0) > 25) then
+                table.remove(pendingRequestQueue, i)
+            end
+        end
+    end
+
     local function tryAutoAcceptPendingRequest()
-        if not STATE.alive() or not mam.autoAcceptTrade then
+        if not STATE.alive() or not (mam.autoAcceptTrade or mam.autoDetectPrivateServerPlayer) then
             return false
         end
-        if currentSession ~= nil or tradeSessionOwner ~= nil then
+        if currentSession ~= nil then
             return false
         end
-        local req = pendingRequest
-        if not req or type(req.requestId) ~= "number" then
-            return false
-        end
-        if respondedRequestIds[req.requestId] then
-            return false
-        end
-        -- Expire stale requests (> 30s)
-        if os.clock() - (req.receivedAt or 0) > 30 then
-            pendingRequest = nil
-            return false
-        end
-        -- If Target Player is selected, only accept from that Target Player; otherwise accept any incoming request
-        if mam.targetUserId and req.senderUserId and req.senderUserId ~= mam.targetUserId then
-            return false
-        end
-        -- Do not accept while previous trade is still settling
         if LocalPlayer:GetAttribute("MineTradeSettling") == true then
             return false
         end
+        prunePendingRequestQueue()
+        if #pendingRequestQueue == 0 then
+            return false
+        end
 
-        respondedRequestIds[req.requestId] = true
-        pendingRequest = nil
-        local ok = sendGameEvent("MineTradeRespond", true, req.requestId)
+        local chosenIdx = nil
+        local chosenReq = nil
+
+        -- Prioritize simultaneous-request partner first to break deadlocks immediately
+        if activeOutgoingRequestTargetId then
+            for idx, r in ipairs(pendingRequestQueue) do
+                if r.senderUserId == activeOutgoingRequestTargetId then
+                    chosenIdx = idx
+                    chosenReq = r
+                    break
+                end
+            end
+        end
+
+        -- If another batch owns the trade lock and this isn't our outgoing target, wait
+        if not chosenReq then
+            if tradeSessionOwner ~= nil then
+                return false
+            end
+            for idx, r in ipairs(pendingRequestQueue) do
+                local allowedSender = true
+                if not mam.autoDetectPrivateServerPlayer and mam.targetUserId and r.senderUserId and r.senderUserId ~= mam.targetUserId then
+                    allowedSender = false
+                end
+                if allowedSender then
+                    chosenIdx = idx
+                    chosenReq = r
+                    break
+                end
+            end
+        end
+
+        if not chosenReq or not chosenIdx then
+            return false
+        end
+
+        table.remove(pendingRequestQueue, chosenIdx)
+        respondedRequestIds[chosenReq.requestId] = true
+
+        -- If Private Server Auto-Detect is ON and we have no target yet, lock onto the sender
+        if mam.autoDetectPrivateServerPlayer and chosenReq.senderUserId and not mam.targetUserId then
+            local sp = findPlayerByUserId(chosenReq.senderUserId)
+            if sp then
+                mam.targetUserId = sp.UserId
+                mam.targetLabel = formatPlayerOption(sp) .. " (Auto-Detected)"
+            end
+        end
+
+        local ok = sendGameEvent("MineTradeRespond", true, chosenReq.requestId)
         if ok then
             hideTradeRequestFrame()
             if not isSenderActive() and setTradeStatus then
-                setTradeStatus(string.format("Accepted trade request from %s.", tostring(req.senderName or "Player")))
+                setTradeStatus(string.format("Accepted trade request from %s.", tostring(chosenReq.senderName or "Player")))
             end
         end
         return ok
@@ -1347,7 +1394,8 @@ function M.init(ctx)
         if isNew then
             editSeq = tonumber(session.LastEditId) or 0
             sessionReachedSaving = false
-            pendingRequest = nil
+            table.clear(pendingRequestQueue)
+            activeOutgoingRequestTargetId = nil
             lastSessionSnapshot = nil
         else
             editSeq = math.max(editSeq, tonumber(session.LastEditId) or 0)
@@ -1357,6 +1405,16 @@ function M.init(ctx)
         sessionConfirmAfterAt = os.clock() + (tonumber(session.ConfirmAfter) or 0)
         if session.Stage == "saving" or session.Stage == "countdown" then
             sessionReachedSaving = true
+        end
+
+        -- Event-driven Auto Ready / Confirm trigger for immediate response
+        if (mam.autoReady or mam.autoDetectPrivateServerPlayer) and type(tryAutoReadyStep) == "function" then
+            local waitDelay = math.max(0.03, math.max(tonumber(session.ReadyAfter) or 0, tonumber(session.ConfirmAfter) or 0) + 0.04)
+            task.delay(waitDelay, function()
+                if STATE.alive() and (mam.autoReady or mam.autoDetectPrivateServerPlayer) then
+                    pcall(tryAutoReadyStep)
+                end
+            end)
         end
 
         -- Save live incoming offer snapshot for passive receiver logging
@@ -1420,25 +1478,51 @@ function M.init(ctx)
                 end
             end
         end
+
+        -- Drain any queued incoming trade requests once settling finishes
+        if (mam.autoAcceptTrade or mam.autoDetectPrivateServerPlayer) and #pendingRequestQueue > 0 then
+            task.delay(0.35, function()
+                if STATE.alive() then
+                    tryAutoAcceptPendingRequest()
+                end
+            end)
+        end
     end)
 
     -- Exact game event from MineTradeClient: MineTradeShowRequest(senderName, senderUserId, requestId)
     bindGameEvent("MineTradeShowRequest", function(senderName, senderUserId, requestId)
-        if type(requestId) ~= "number" then
+        if type(requestId) ~= "number" or respondedRequestIds[requestId] then
             return
         end
         if currentSession ~= nil then
             return
         end
-        pendingRequest = {
+        prunePendingRequestQueue()
+        local sUid = tonumber(senderUserId)
+        -- Deduplicate by requestId or replace older request from same sender
+        for i = #pendingRequestQueue, 1, -1 do
+            local existing = pendingRequestQueue[i]
+            if existing.requestId == requestId or (sUid and existing.senderUserId == sUid) then
+                table.remove(pendingRequestQueue, i)
+            end
+        end
+        if #pendingRequestQueue >= 10 then
+            table.remove(pendingRequestQueue, 1)
+        end
+        table.insert(pendingRequestQueue, {
             requestId = requestId,
-            senderUserId = tonumber(senderUserId),
+            senderUserId = sUid,
             senderName = tostring(senderName or "Player"),
             receivedAt = os.clock(),
-        }
-        if mam.autoAcceptTrade then
-            task.delay(0.25, function()
-                if STATE.alive() and mam.autoAcceptTrade then
+        })
+        if mam.autoAcceptTrade or mam.autoDetectPrivateServerPlayer then
+            -- Deterministic simultaneous-request tie-breaker: lower UserId accepts immediately, higher waits 0.15s
+            local delaySec = 0.05
+            if activeOutgoingRequestTargetId and sUid == activeOutgoingRequestTargetId then
+                delaySec = (LocalPlayer.UserId < sUid) and 0.02 or 0.15
+            end
+            task.delay(delaySec, function()
+                if STATE.alive() and (mam.autoAcceptTrade or mam.autoDetectPrivateServerPlayer) then
                     tryAutoAcceptPendingRequest()
                 end
             end)
@@ -1446,8 +1530,10 @@ function M.init(ctx)
     end)
 
     bindGameEvent("MineTradeCancelRequest", function(requestId)
-        if pendingRequest and pendingRequest.requestId == requestId then
-            pendingRequest = nil
+        for i = #pendingRequestQueue, 1, -1 do
+            if pendingRequestQueue[i].requestId == requestId then
+                table.remove(pendingRequestQueue, i)
+            end
         end
     end)
 
@@ -1472,8 +1558,8 @@ function M.init(ctx)
         return n
     end
 
-    local function tryAutoReadyStep()
-        if not STATE.alive() or not mam.autoReady then
+    tryAutoReadyStep = function()
+        if not STATE.alive() or not (mam.autoReady or mam.autoDetectPrivateServerPlayer) then
             return
         end
         local s = currentSession
@@ -1485,7 +1571,7 @@ function M.init(ctx)
             return
         end
         local now = os.clock()
-        if now - lastReadyActionAt < 0.6 then
+        if now - lastReadyActionAt < 0.2 then
             return
         end
 
@@ -1495,7 +1581,7 @@ function M.init(ctx)
             if s.MeReady then
                 return
             end
-            if now < (sessionReadyAfterAt + 0.2) then
+            if now < (sessionReadyAfterAt + 0.05) then
                 return
             end
             -- If a sender mode is active, ensure server acknowledged our last added item
@@ -1526,7 +1612,7 @@ function M.init(ctx)
             if s.MeConfirmed then
                 return
             end
-            if now < (sessionConfirmAfterAt + 0.2) then
+            if now < (sessionConfirmAfterAt + 0.05) then
                 return
             end
             if lastConfirmSentKey ~= revKey then
@@ -1545,9 +1631,9 @@ function M.init(ctx)
         local token = autoReadyRunToken
 
         STATE.spawn(function()
-            while STATE.alive() and mam.autoReady and autoReadyRunToken == token do
+            while STATE.alive() and (mam.autoReady or mam.autoDetectPrivateServerPlayer) and autoReadyRunToken == token do
                 pcall(tryAutoReadyStep)
-                task.wait(0.25)
+                task.wait(0.2)
             end
         end)
     end
@@ -1693,8 +1779,22 @@ function M.init(ctx)
 
         -- 1. Send MineTradeRequest if not already in a trade session with the target
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
+            -- First check if target already sent us an incoming trade request (avoids simultaneous collision)
+            activeOutgoingRequestTargetId = targetPlayer.UserId
+            if tryAutoAcceptPendingRequest() then
+                local waitOpen = os.clock() + 3.0
+                while isStillValid() and os.clock() < waitOpen do
+                    if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
+                        break
+                    end
+                    task.wait(0.1)
+                end
+            end
+        end
+        if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             local okPlayer, playerReason = getPlayerTradeStatus(targetPlayer)
             if not okPlayer then
+                activeOutgoingRequestTargetId = nil
                 updateLiveBatchStage(activeMode, "Waiting for target")
                 setTradeStatus(string.format("[%s] Waiting for target: %s", batchLabel, tostring(playerReason)))
                 return "wait", playerReason
@@ -1702,8 +1802,10 @@ function M.init(ctx)
 
             updateLiveBatchStage(activeMode, "Requesting trade")
             setTradeStatus(string.format("[%s] Sending trade request to %s (%d units)...", batchLabel, formatPlayerTag(targetPlayer), #batch))
+            activeOutgoingRequestTargetId = targetPlayer.UserId
             local sentOk, sendErr = sendGameEvent("MineTradeRequest", targetPlayer.UserId)
             if not sentOk then
+                activeOutgoingRequestTargetId = nil
                 recordTradeHistory(targetInfo, zoneLabel, batch, "Failed", tostring(sendErr), batchLabel)
                 return "failed", tostring(sendErr)
             end
@@ -1713,8 +1815,12 @@ function M.init(ctx)
                 if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
                     break
                 end
-                task.wait(0.25)
+                if #pendingRequestQueue > 0 then
+                    tryAutoAcceptPendingRequest()
+                end
+                task.wait(0.1)
             end
+            activeOutgoingRequestTargetId = nil
 
             if not isStillValid() then
                 return "stopped", "Stopped by user / target left"
@@ -1726,6 +1832,7 @@ function M.init(ctx)
                 return "timeout", "Request timeout"
             end
         end
+        activeOutgoingRequestTargetId = nil
 
         local activeSessionId = currentSession.SessionId
         sessionReachedSaving = false
@@ -1926,12 +2033,26 @@ function M.init(ctx)
                     setTradeStatus("Waiting — No Selected Zones. Select at least 1 zone in Remote Control.")
                     task.wait(2.0)
                 elseif not mam.targetUserId then
+                    if mam.autoDetectPrivateServerPlayer then
+                        refreshPlayerList()
+                    end
                     clearLiveBatch("AUTO_TRADE_INDEX")
-                    setTradeStatus("Waiting — Select a Target Player first.")
+                    setTradeStatus(mam.autoDetectPrivateServerPlayer
+                        and "Waiting — Auto-detecting player in Private Server..."
+                        or "Waiting — Select a Target Player first.")
                     task.wait(1.5)
                 else
                     local targetPlayer = findPlayerByUserId(mam.targetUserId)
                     if not targetPlayer then
+                        if mam.autoDetectPrivateServerPlayer then
+                            mam.targetUserId = nil
+                            mam.targetLabel = "Waiting for player in Private Server..."
+                            refreshPlayerList()
+                            clearLiveBatch("AUTO_TRADE_INDEX")
+                            setTradeStatus("Target left — Waiting for next player in Private Server...")
+                            task.wait(1.5)
+                            continue
+                        end
                         setTradeStatus("Target left the server. Auto Trade stopped.")
                         STATE.notify("Auto Trade Index", "Target player left the server.", 3)
                         clearLiveBatch("AUTO_TRADE_INDEX")
@@ -2082,10 +2203,62 @@ function M.init(ctx)
     local autoTradeItemToggle = nil
     local itemStatusQueuePara = nil
 
+    local function syncItemQueueFromProfileRules()
+        if type(mam.tradeItemRulesRaw) ~= "table" then
+            return
+        end
+        local allItems = collectTradeableItems()
+        for _, rule in ipairs(mam.tradeItemRulesRaw) do
+            if type(rule) == "table" and rule.enabled == true then
+                local wantName = string.lower(tostring(rule.name or "")):gsub("^%s+", ""):gsub("%s+$", "")
+                local rawAmt = math.max(0, math.floor(tonumber(rule.amount) or 0))
+                local sendAll = (rawAmt <= 0)
+                if wantName ~= "" then
+                    local matchedInv = nil
+                    for _, inv in ipairs(allItems) do
+                        local dispLow = string.lower(tostring(inv.display or ""))
+                        local keyLow = string.lower(tostring(inv.key or ""))
+                        if dispLow == wantName or keyLow == wantName then
+                            matchedInv = inv
+                            break
+                        end
+                    end
+                    if not matchedInv then
+                        for _, inv in ipairs(allItems) do
+                            local dispLow = string.lower(tostring(inv.display or ""))
+                            if dispLow:find(wantName, 1, true) then
+                                matchedInv = inv
+                                break
+                            end
+                        end
+                    end
+                    if matchedInv and (matchedInv.stock or 0) > 0 then
+                        local existing = mam.itemQueue[matchedInv.key]
+                        if not existing then
+                            mam.itemQueue[matchedInv.key] = {
+                                key = matchedInv.key,
+                                display = matchedInv.display,
+                                kind = matchedInv.kind,
+                                requested = sendAll and 0 or rawAmt,
+                                remaining = sendAll and matchedInv.stock or rawAmt,
+                                sendAll = sendAll,
+                                maxPerTrade = matchedInv.maxPerTrade or 999,
+                            }
+                        elseif sendAll then
+                            existing.sendAll = true
+                            existing.remaining = matchedInv.stock
+                            existing.maxPerTrade = matchedInv.maxPerTrade or existing.maxPerTrade or 999
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     local function getOrderedItemQueue()
         local list = {}
         for _, q in pairs(mam.itemQueue) do
-            if type(q) == "table" and (tonumber(q.remaining) or 0) > 0 then
+            if type(q) == "table" and (q.sendAll == true or (tonumber(q.remaining) or 0) > 0) then
                 table.insert(list, q)
             end
         end
@@ -2174,6 +2347,7 @@ function M.init(ctx)
     end
 
     local function buildNextItemBatch()
+        syncItemQueueFromProfileRules()
         local _, liveByKey = collectTradeableItems()
         local ordered = getOrderedItemQueue()
         local maxStacks = math.min(DEFAULT_BATCH_SIZE, getTradeMaxStacks())
@@ -2186,7 +2360,8 @@ function M.init(ctx)
             local live = liveByKey[q.key]
             local liveStock = live and live.stock or 0
             local maxPer = (live and live.maxPerTrade) or q.maxPerTrade or 999
-            local sendAmt = math.min(math.floor(q.remaining), liveStock, maxPer)
+            local desired = q.sendAll and liveStock or math.floor(tonumber(q.remaining) or 0)
+            local sendAmt = math.min(desired, liveStock, maxPer)
             if sendAmt > 0 then
                 table.insert(batch, {
                     key = q.key,
@@ -2199,6 +2374,79 @@ function M.init(ctx)
         end
 
         return batch
+    end
+
+    -- FIX 6: Count claimable Index Rewards & enforce 10-15s sync barrier between Auto Trade Index -> Auto Trade Item
+    local indexPriorityDoneAt = 0
+    local INDEX_TO_ITEM_DELAY_SEC = 12
+    local lastInlineIndexClaimAt = 0
+
+    local function countClaimableIndexRewards()
+        local mirc = getModule("MineIndexRewardsConfig")
+        local mg = getMineData()
+        if type(mirc) ~= "table" or not mg or type(mirc.Keys) ~= "function" or type(mirc.State) ~= "function" then
+            return 0
+        end
+        local okKeys, categories = pcall(mirc.Keys)
+        if not okKeys or type(categories) ~= "table" then
+            return 0
+        end
+        local pending = 0
+        for _, catKey in ipairs(categories) do
+            local okState, st = pcall(mirc.State, mg, catKey)
+            if okState and type(st) == "table" and type(st.Track) == "table" then
+                for _, tier in ipairs(st.Track) do
+                    if type(tier) == "table" and tier.Reached == true and tier.Claimed ~= true then
+                        local rewards = type(tier.Rewards) == "table" and tier.Rewards or {}
+                        local claimedFlags = type(tier.ClaimedRewards) == "table" and tier.ClaimedRewards or {}
+                        for rIdx = 1, #rewards do
+                            if claimedFlags[rIdx] ~= true then
+                                pending = pending + 1
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return pending
+    end
+
+    local function claimPendingIndexRewardsOnce()
+        local now = os.clock()
+        if now - lastInlineIndexClaimAt < 2.5 then
+            return 0
+        end
+        lastInlineIndexClaimAt = now
+        local mirc = getModule("MineIndexRewardsConfig")
+        local mg = getMineData()
+        if type(mirc) ~= "table" or not mg or type(mirc.Keys) ~= "function" or type(mirc.State) ~= "function" then
+            return 0
+        end
+        local claimEventName = (type(mirc.Events) == "table" and mirc.Events.Claim) or "MineIndexClaim"
+        local okKeys, categories = pcall(mirc.Keys)
+        local claimed = 0
+        if okKeys and type(categories) == "table" then
+            for _, catKey in ipairs(categories) do
+                local okState, st = pcall(mirc.State, mg, catKey)
+                if okState and type(st) == "table" and type(st.Track) == "table" then
+                    for _, tier in ipairs(st.Track) do
+                        if type(tier) == "table" and tier.Reached == true and tier.Claimed ~= true then
+                            local rewards = type(tier.Rewards) == "table" and tier.Rewards or {}
+                            local claimedFlags = type(tier.ClaimedRewards) == "table" and tier.ClaimedRewards or {}
+                            for rIdx = 1, #rewards do
+                                if claimedFlags[rIdx] ~= true then
+                                    if sendGameEvent(claimEventName, catKey, tier.Key, rIdx) then
+                                        claimed = claimed + 1
+                                    end
+                                    task.wait(0.25)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return claimed
     end
 
     -- Priority & Shared Trade Mutex Coordinator (prevents Auto Trade Index & Auto Trade Item collisions)
@@ -2235,8 +2483,30 @@ function M.init(ctx)
         if mode == "INDEX" and prio == "item_first" and hasPendingItemWork() then
             return false, "Waiting — Priority: Auto Trade Item First"
         end
-        if mode == "ITEM" and prio == "index_first" and hasPendingIndexWork(targetUserId) then
-            return false, "Waiting — Priority: Auto Trade Index First"
+        if mode == "ITEM" and prio == "index_first" and mam.autoTradeIndex then
+            -- Phase 1: Complete all Auto Trade Index units first
+            if hasPendingIndexWork(targetUserId) then
+                indexPriorityDoneAt = 0
+                return false, "Waiting — Priority: Auto Trade Index First"
+            end
+            -- Phase 2: Ensure ALL unlocked Index Rewards are claimed before switching to Auto Trade Item
+            local unclaimedRewards = countClaimableIndexRewards()
+            if unclaimedRewards > 0 then
+                indexPriorityDoneAt = 0
+                if mam.autoClaimIndexRewards then
+                    STATE.spawn(claimPendingIndexRewardsOnce)
+                end
+                return false, string.format("Waiting — %d Index Reward%s pending claim before Auto Trade Item...", unclaimedRewards, unclaimedRewards == 1 and "" or "s")
+            end
+            -- Phase 3: Mandatory 12s synchronization delay (10-15s) after Index + Claims finish
+            local now = os.clock()
+            if indexPriorityDoneAt == 0 then
+                indexPriorityDoneAt = now
+            end
+            local elapsed = now - indexPriorityDoneAt
+            if elapsed < INDEX_TO_ITEM_DELAY_SEC then
+                return false, string.format("Sync delay before Auto Trade Item (%.0fs / %ds)...", elapsed, INDEX_TO_ITEM_DELAY_SEC)
+            end
         end
         return true, nil
     end
@@ -2255,8 +2525,21 @@ function M.init(ctx)
 
         -- 1. Send MineTradeRequest if not already in a trade session with target
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
+            activeOutgoingRequestTargetId = targetPlayer.UserId
+            if tryAutoAcceptPendingRequest() then
+                local waitOpen = os.clock() + 3.0
+                while isStillValid() and os.clock() < waitOpen do
+                    if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
+                        break
+                    end
+                    task.wait(0.1)
+                end
+            end
+        end
+        if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             local okPlayer, playerReason = getPlayerTradeStatus(targetPlayer)
             if not okPlayer then
+                activeOutgoingRequestTargetId = nil
                 updateLiveBatchStage("AUTO_TRADE_ITEM", "Waiting for target")
                 setItemTradeStatus(string.format("[%s] Waiting for target: %s", batchLabel, tostring(playerReason)))
                 return "wait", playerReason
@@ -2264,8 +2547,10 @@ function M.init(ctx)
 
             updateLiveBatchStage("AUTO_TRADE_ITEM", "Requesting trade")
             setItemTradeStatus(string.format("[%s] Sending trade request to %s (%d item stacks)...", batchLabel, formatPlayerTag(targetPlayer), #batch))
+            activeOutgoingRequestTargetId = targetPlayer.UserId
             local sentOk, sendErr = sendGameEvent("MineTradeRequest", targetPlayer.UserId)
             if not sentOk then
+                activeOutgoingRequestTargetId = nil
                 recordTradeHistory(targetInfo, "Item Trade", batch, "Failed", tostring(sendErr), batchLabel)
                 return "failed", tostring(sendErr)
             end
@@ -2275,8 +2560,12 @@ function M.init(ctx)
                 if currentSession and currentSession.PartnerUserId == targetPlayer.UserId then
                     break
                 end
-                task.wait(0.25)
+                if #pendingRequestQueue > 0 then
+                    tryAutoAcceptPendingRequest()
+                end
+                task.wait(0.1)
             end
+            activeOutgoingRequestTargetId = nil
 
             if not isStillValid() then
                 return "stopped", "Stopped by user / target left"
@@ -2288,6 +2577,7 @@ function M.init(ctx)
                 return "timeout", "Request timeout"
             end
         end
+        activeOutgoingRequestTargetId = nil
 
         local activeSessionId = currentSession.SessionId
         sessionReachedSaving = false
@@ -2396,7 +2686,7 @@ function M.init(ctx)
         if succeeded then
             for _, item in ipairs(batch) do
                 local q = mam.itemQueue[item.key]
-                if q then
+                if q and not q.sendAll then
                     q.remaining = math.max(0, (tonumber(q.remaining) or 0) - item.count)
                     if q.remaining <= 0 then
                         mam.itemQueue[item.key] = nil
@@ -2429,11 +2719,24 @@ function M.init(ctx)
                     setItemTradeStatus("Paused — " .. tostring(readyErr))
                     task.wait(2.0)
                 elseif not mam.targetUserId then
-                    setItemTradeStatus("Waiting — Select a Target Player first.")
+                    if mam.autoDetectPrivateServerPlayer then
+                        refreshPlayerList()
+                    end
+                    setItemTradeStatus(mam.autoDetectPrivateServerPlayer
+                        and "Waiting — Auto-detecting player in Private Server..."
+                        or "Waiting — Select a Target Player first.")
                     task.wait(1.5)
                 else
                     local targetPlayer = findPlayerByUserId(mam.targetUserId)
                     if not targetPlayer then
+                        if mam.autoDetectPrivateServerPlayer then
+                            mam.targetUserId = nil
+                            mam.targetLabel = "Waiting for player in Private Server..."
+                            refreshPlayerList()
+                            setItemTradeStatus("Target left — Waiting for next player in Private Server...")
+                            task.wait(1.5)
+                            continue
+                        end
                         setItemTradeStatus("Target left the server. Auto Trade Item stopped.")
                         STATE.notify("Auto Trade Item", "Target player left the server.", 3)
                         stopAutoTradeItem("Target left server")
@@ -2571,6 +2874,29 @@ function M.init(ctx)
                     mam.targetUserId = p.UserId
                     mam.targetLabel = formatPlayerOption(p)
                     break
+                end
+            end
+        end
+        -- FIX 2: Auto Detect Player in Private Server (pick first available player deterministically)
+        if mam.autoDetectPrivateServerPlayer then
+            local currentTarget = mam.targetUserId and findPlayerByUserId(mam.targetUserId) or nil
+            if not currentTarget then
+                local candidates = {}
+                for _, p in ipairs(Players:GetPlayers()) do
+                    if p ~= LocalPlayer then
+                        table.insert(candidates, p)
+                    end
+                end
+                table.sort(candidates, function(a, b)
+                    return a.UserId < b.UserId
+                end)
+                if #candidates > 0 then
+                    local picked = candidates[1]
+                    mam.targetUserId = picked.UserId
+                    mam.targetLabel = formatPlayerOption(picked) .. " (Auto-Detected)"
+                else
+                    mam.targetUserId = nil
+                    mam.targetLabel = "Waiting for player in Private Server..."
                 end
             end
         end
@@ -4872,62 +5198,59 @@ function M.init(ctx)
                         end
                     end
 
-                    -- 4. Auto Unlock & Move To Best Zone (MineSelectZone "Z1".."Z16")
+                    -- 4. Auto Unlock & Move To Best Zone (FIX 4: Cash-based unlock via MineSelectZone, no bogus research gate)
                     if mam.autoUnlockBestZone and not sellTravelActive and (cooldownUntil.zones or 0) <= now then
                         if type(cfg.Zones) == "table" then
-                            local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or {}
                             local highestIdx = 1
-                            local nextLockedIdx, nextLockedKey, nextLockedCost = nil, nil, nil
-                            for idx = 1, 16 do
-                                local zk = "Z" .. tostring(idx)
-                                local z = cfg.Zones[zk] or cfg.Zones[idx]
-                                if type(z) == "table" then
-                                    local isUnl = idx <= 1 or unlockedMap[zk] == true or unlockedMap[idx] == true
-                                    if isUnl then
-                                        highestIdx = idx
-                                    elseif not nextLockedIdx then
-                                        nextLockedIdx = idx
-                                        nextLockedKey = zk
-                                        nextLockedCost = tonumber(z.Cost or z.UnlockCost) or 0
-                                    end
-                                end
-                            end
-                            if nextLockedKey and nextLockedCost and nextLockedCost > 0 and money >= nextLockedCost then
-                                -- Verify previous zone's research completion gate (MineConfig.ZoneResearchGateFor / IsZoneResearchComplete)
-                                local gateReady = true
-                                if type(cfg.ZoneResearchGateFor) == "function" and type(cfg.IsZoneResearchComplete) == "function" then
-                                    local okG, prevZoneKey = pcall(cfg.ZoneResearchGateFor, nextLockedKey)
-                                    if okG and type(prevZoneKey) == "string" and prevZoneKey ~= "" then
-                                        local okC, isDone = pcall(cfg.IsZoneResearchComplete, mg, prevZoneKey)
-                                        if okC and isDone ~= true then
-                                            gateReady = false
+                            -- Unlock consecutive affordable zones with Cash until highest affordable is reached
+                            for _ = 1, 4 do
+                                local mgZ = getMineData()
+                                if not mgZ then break end
+                                local unlockedMap = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or {}
+                                highestIdx = 1
+                                local nextLockedIdx, nextLockedKey, nextLockedCost = nil, nil, nil
+                                for idx = 1, 16 do
+                                    local zk = "Z" .. tostring(idx)
+                                    local z = cfg.Zones[zk] or cfg.Zones[idx]
+                                    if type(z) == "table" then
+                                        local isUnl = idx <= 1 or unlockedMap[zk] == true or unlockedMap[idx] == true
+                                        if isUnl then
+                                            highestIdx = idx
+                                        elseif not nextLockedIdx then
+                                            nextLockedIdx = idx
+                                            nextLockedKey = zk
+                                            nextLockedCost = tonumber(z.UnlockCost or z.Cost) or 0
                                         end
                                     end
                                 end
-                                if gateReady then
+                                if nextLockedKey and nextLockedCost and nextLockedCost > 0 and money >= nextLockedCost then
                                     sendGameEvent("MineSelectZone", nextLockedKey)
-                                    money = math.max(0, money - nextLockedCost)
-                                    spendable = computeSpendableMoney(money)
                                     task.wait(0.5)
                                     local mgAfter = getMineData()
                                     local unlAfter = mgAfter and type(mgAfter.UnlockedZones) == "table" and mgAfter.UnlockedZones or {}
-                                    if unlAfter[nextLockedKey] == true then
+                                    if unlAfter[nextLockedKey] == true or unlAfter[nextLockedIdx] == true then
                                         highestIdx = nextLockedIdx
+                                        money = getPlayerMoney()
+                                        spendable = computeSpendableMoney(money)
                                     else
-                                        cooldownUntil.zones = os.clock() + 15
+                                        cooldownUntil.zones = os.clock() + 12
+                                        break
                                     end
+                                else
+                                    break
                                 end
                             end
-                            local curZone = tonumber(mg.CurrentZone)
-                                or tonumber(tostring(mg.CurrentZone or ""):match("(%d+)"))
+                            local mgCur = getMineData()
+                            local curZone = (mgCur and (tonumber(mgCur.CurrentZone)
+                                or tonumber(tostring(mgCur.CurrentZone or ""):match("(%d+)"))))
                                 or 1
                             if highestIdx > curZone and (cooldownUntil.zoneMove or 0) <= os.clock() then
                                 sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
-                                cooldownUntil.zoneMove = os.clock() + 10
+                                cooldownUntil.zoneMove = os.clock() + 8
                             end
                         end
                         if (cooldownUntil.zones or 0) <= now then
-                            cooldownUntil.zones = now + 6
+                            cooldownUntil.zones = now + 5
                         end
                     end
 
@@ -5717,22 +6040,28 @@ function M.init(ctx)
             mam.targetLabel = "Not selected"
         end
 
+        -- 1b. Auto Detect Player (Private Server)
+        mam.autoDetectPrivateServerPlayer = controls.autoDetectPrivateServerPlayer == true
+        if mam.autoDetectPrivateServerPlayer and not mam.targetUserId then
+            refreshPlayerList()
+        end
+
         -- 2. Auto Accept Trade
         local nextAccept = controls.autoAcceptTrade == true
         mam.autoAcceptTrade = nextAccept
-        if nextAccept and pendingRequest then
+        if (nextAccept or mam.autoDetectPrivateServerPlayer) and #pendingRequestQueue > 0 then
             task.spawn(tryAutoAcceptPendingRequest)
         end
 
-        -- 3. Auto Ready
+        -- 3. Auto Ready (also active when Auto Detect Private Server Player is ON)
         local nextReady = controls.autoReady == true
-        if nextReady ~= mam.autoReady then
-            mam.autoReady = nextReady
-            if nextReady then
-                startAutoReadyLoop()
-            else
-                stopAutoReadyLoop()
-            end
+        local effectiveReady = nextReady or mam.autoDetectPrivateServerPlayer
+        local prevEffectiveReady = mam.autoReady or false
+        mam.autoReady = nextReady
+        if effectiveReady and not prevEffectiveReady then
+            startAutoReadyLoop()
+        elseif not effectiveReady and prevEffectiveReady then
+            stopAutoReadyLoop()
         end
 
         -- 4. Multi-Select Rarity Filters (empty = all rarities; normalize Mythic <-> Mythical)
@@ -5811,46 +6140,11 @@ function M.init(ctx)
             stopAutoClaimIndexRewards("Disabled via Web Remote Control")
         end
 
-        -- 7. Multi-Select Auto Trade Items (exact match first, substring fallback second — fresh sync)
+        -- 7. Profile Checklist Auto Trade Items (FIX 3: Qty = 0 -> Send All, Qty > 0 -> exact amount)
         if type(controls.tradeItemRules) == "table" then
-            local allItems = collectTradeableItems()
+            mam.tradeItemRulesRaw = controls.tradeItemRules
             table.clear(mam.itemQueue)
-            for _, rule in ipairs(controls.tradeItemRules) do
-                if type(rule) == "table" and rule.enabled == true then
-                    local wantName = string.lower(tostring(rule.name or "")):gsub("^%s+", ""):gsub("%s+$", "")
-                    local wantAmt = math.max(1, math.floor(tonumber(rule.amount) or 1))
-                    if wantName ~= "" then
-                        local matchedInv = nil
-                        for _, inv in ipairs(allItems) do
-                            local dispLow = string.lower(tostring(inv.display or ""))
-                            local keyLow = string.lower(tostring(inv.key or ""))
-                            if dispLow == wantName or keyLow == wantName then
-                                matchedInv = inv
-                                break
-                            end
-                        end
-                        if not matchedInv then
-                            for _, inv in ipairs(allItems) do
-                                local dispLow = string.lower(tostring(inv.display or ""))
-                                if dispLow:find(wantName, 1, true) then
-                                    matchedInv = inv
-                                    break
-                                end
-                            end
-                        end
-                        if matchedInv then
-                            mam.itemQueue[matchedInv.key] = {
-                                key = matchedInv.key,
-                                display = matchedInv.display,
-                                kind = matchedInv.kind,
-                                requested = wantAmt,
-                                remaining = wantAmt,
-                                maxPerTrade = matchedInv.maxPerTrade or 999,
-                            }
-                        end
-                    end
-                end
-            end
+            syncItemQueueFromProfileRules()
         end
 
         local nextItemTrade = controls.autoTradeItems == true
@@ -6219,16 +6513,22 @@ function M.init(ctx)
 
     STATE.connect(Players.PlayerRemoving, function(leaving)
         if leaving and mam.targetUserId == leaving.UserId then
-            if mam.autoTradeIndex then
-                stopAutoTrade("Target left the server")
-                if autoTradeToggle and autoTradeToggle.Set then
-                    pcall(function() autoTradeToggle:Set(false) end)
+            if mam.autoDetectPrivateServerPlayer then
+                -- Private Server Auto-Detect: clear target and wait for next player without disabling toggles
+                mam.targetUserId = nil
+                mam.targetLabel = "Waiting for player in Private Server..."
+            else
+                if mam.autoTradeIndex then
+                    stopAutoTrade("Target left the server")
+                    if autoTradeToggle and autoTradeToggle.Set then
+                        pcall(function() autoTradeToggle:Set(false) end)
+                    end
                 end
-            end
-            if mam.autoTradeItem then
-                stopAutoTradeItem("Target left the server")
-                if autoTradeItemToggle and autoTradeItemToggle.Set then
-                    pcall(function() autoTradeItemToggle:Set(false) end)
+                if mam.autoTradeItem then
+                    stopAutoTradeItem("Target left the server")
+                    if autoTradeItemToggle and autoTradeItemToggle.Set then
+                        pcall(function() autoTradeItemToggle:Set(false) end)
+                    end
                 end
             end
         end
