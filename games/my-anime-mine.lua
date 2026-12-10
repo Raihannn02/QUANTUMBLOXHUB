@@ -112,7 +112,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.9"
+    local HUB_VERSION = ctx.version or "v2.8.10"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -1384,6 +1384,26 @@ function M.init(ctx)
 
     -- Snapshot received items for History logging when running in passive receiver mode
     local lastSessionSnapshot = nil
+    local lastPartnerOfferSig = ""
+    local lastPartnerOfferChangeAt = 0
+
+    local function buildOfferSignature(tbl)
+        if type(tbl) ~= "table" then
+            return ""
+        end
+        local parts = {}
+        for k, cnt in pairs(tbl) do
+            local qty = math.floor(tonumber(cnt) or 0)
+            if qty > 0 then
+                table.insert(parts, tostring(k) .. "=" .. tostring(qty))
+            end
+        end
+        if #parts == 0 then
+            return ""
+        end
+        table.sort(parts)
+        return table.concat(parts, ";")
+    end
 
     bindGameEvent("MineTradeSync", function(session)
         if type(session) ~= "table" or type(session.SessionId) ~= "number" then
@@ -1399,6 +1419,8 @@ function M.init(ctx)
             table.clear(pendingRequestQueue)
             activeOutgoingRequestTargetId = nil
             lastSessionSnapshot = nil
+            lastPartnerOfferSig = ""
+            lastPartnerOfferChangeAt = 0
         else
             editSeq = math.max(editSeq, tonumber(session.LastEditId) or 0)
         end
@@ -1409,9 +1431,22 @@ function M.init(ctx)
             sessionReachedSaving = true
         end
 
+        local partnerSig = buildOfferSignature(session.Get)
+        local partnerOfferChanged = false
+        if partnerSig ~= lastPartnerOfferSig then
+            lastPartnerOfferSig = partnerSig
+            if partnerSig ~= "" then
+                lastPartnerOfferChangeAt = os.clock()
+                partnerOfferChanged = true
+            end
+        end
+
         -- Event-driven Auto Ready / Confirm trigger for immediate response
         if (mam.autoReady or mam.autoDetectPrivateServerPlayer) and type(tryAutoReadyStep) == "function" then
             local waitDelay = math.max(0.03, math.max(tonumber(session.ReadyAfter) or 0, tonumber(session.ConfirmAfter) or 0) + 0.04)
+            if partnerOfferChanged and not session.ThemReady then
+                waitDelay = math.max(waitDelay, 0.95)
+            end
             task.delay(waitDelay, function()
                 if STATE.alive() and (mam.autoReady or mam.autoDetectPrivateServerPlayer) then
                     pcall(tryAutoReadyStep)
@@ -1588,6 +1623,11 @@ function M.init(ctx)
             end
             -- If a sender mode is active, ensure server acknowledged our last added item
             if isSenderActive() and (tonumber(s.LastEditId) or 0) < lastBatchSentEditId then
+                return
+            end
+            -- Two-way staging guard: if partner is still actively staging slots (e.g. Redfinger/Android),
+            -- wait 0.9s after their last offer change (or until s.ThemReady) to avoid Ready spam & revision resets
+            if not s.ThemReady and countOfferStacks(s.Get) > 0 and (now - lastPartnerOfferChangeAt) < 0.9 then
                 return
             end
             -- In passive/receiver mode, wait until partner is Ready or at least 1 stack is offered
@@ -1864,7 +1904,7 @@ function M.init(ctx)
             sendGameEvent("MineTradeSetItem", unit.key, sendQty, activeSessionId, editSeq)
             updateLiveBatchStage(activeMode, string.format("Staging %d/%d slots", idx, #batch))
             setTradeStatus(string.format("[%s] Adding unit %d/%d: %s", batchLabel, idx, #batch, unit.display))
-            task.wait(0.2)
+            task.wait(0.26)
         end
 
         -- Wait for server LastEditId acknowledgment and ReadyAfter timer
@@ -1897,7 +1937,7 @@ function M.init(ctx)
             local stage = currentSession.Stage
             if stage == "negotiate" then
                 updateLiveBatchStage(activeMode, "Negotiating — Ready")
-                if mam.autoReady then
+                if mam.autoReady or mam.autoDetectPrivateServerPlayer then
                     tryAutoReadyStep()
                     setTradeStatus(string.format("[%s] Negotiate — Ready sent, waiting for partner...", batchLabel))
                 else
@@ -1905,7 +1945,7 @@ function M.init(ctx)
                 end
             elseif stage == "confirm" then
                 updateLiveBatchStage(activeMode, currentSession.MeConfirmed and "Confirmed — Waiting partner" or "Confirming trade")
-                if mam.autoReady then
+                if mam.autoReady or mam.autoDetectPrivateServerPlayer then
                     tryAutoReadyStep()
                     setTradeStatus(currentSession.MeConfirmed
                         and string.format("[%s] Confirmed — waiting for partner...", batchLabel)
@@ -2207,19 +2247,27 @@ function M.init(ctx)
                     else
                         consecutiveFails = consecutiveFails + 1
                         if consecutiveFails >= MAX_CONSECUTIVE_FAILS then
-                            local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
-                            STATE.notify("Auto Trade Index", stopMsg, 4)
-                            clearLiveBatch("AUTO_TRADE_INDEX")
-                            stopAutoTrade(stopMsg)
-                            if autoTradeToggle and autoTradeToggle.Set then
-                                pcall(function() autoTradeToggle:Set(false) end)
+                            if mam.wantAutoTradeIndex then
+                                consecutiveFails = 0
+                                updateLiveBatchStage("AUTO_TRADE_INDEX", "Cooldown 8.0s (retrying)")
+                                setTradeStatus("Transient trade failures — cooling down 8.0s before retrying...")
+                                task.wait(8.0)
+                            else
+                                local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
+                                STATE.notify("Auto Trade Index", stopMsg, 4)
+                                clearLiveBatch("AUTO_TRADE_INDEX")
+                                stopAutoTrade(stopMsg)
+                                if autoTradeToggle and autoTradeToggle.Set then
+                                    pcall(function() autoTradeToggle:Set(false) end)
+                                end
+                                break
                             end
-                            break
+                        else
+                            local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
+                            updateLiveBatchStage("AUTO_TRADE_INDEX", string.format("Cooldown %.1fs (%d/%d)", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
+                            setTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
+                            task.wait(backoff)
                         end
-                        local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
-                        updateLiveBatchStage("AUTO_TRADE_INDEX", string.format("Cooldown %.1fs (%d/%d)", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
-                        setTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
-                        task.wait(backoff)
                     end
                 end
             end
@@ -2637,7 +2685,7 @@ function M.init(ctx)
             sendGameEvent("MineTradeSetItem", item.key, item.count, activeSessionId, editSeq)
             updateLiveBatchStage("AUTO_TRADE_ITEM", string.format("Staging %d/%d slots", idx, #batch))
             setItemTradeStatus(string.format("[%s] Adding %d/%d: %s x%s", batchLabel, idx, #batch, item.display, formatNumber(item.count)))
-            task.wait(0.22)
+            task.wait(0.26)
         end
 
         -- Wait for server LastEditId acknowledgment & ReadyAfter timer
@@ -2670,7 +2718,7 @@ function M.init(ctx)
             local stage = currentSession.Stage
             if stage == "negotiate" then
                 updateLiveBatchStage("AUTO_TRADE_ITEM", "Negotiating — Ready")
-                if mam.autoReady then
+                if mam.autoReady or mam.autoDetectPrivateServerPlayer then
                     tryAutoReadyStep()
                     setItemTradeStatus(string.format("[%s] Negotiate — Ready sent, waiting for partner...", batchLabel))
                 else
@@ -2678,7 +2726,7 @@ function M.init(ctx)
                 end
             elseif stage == "confirm" then
                 updateLiveBatchStage("AUTO_TRADE_ITEM", currentSession.MeConfirmed and "Confirmed — Waiting partner" or "Confirming trade")
-                if mam.autoReady then
+                if mam.autoReady or mam.autoDetectPrivateServerPlayer then
                     tryAutoReadyStep()
                     setItemTradeStatus(currentSession.MeConfirmed
                         and string.format("[%s] Confirmed — waiting for partner...", batchLabel)
@@ -2859,17 +2907,24 @@ function M.init(ctx)
                     else
                         consecutiveFails = consecutiveFails + 1
                         if consecutiveFails >= MAX_CONSECUTIVE_FAILS then
-                            local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
-                            STATE.notify("Auto Trade Item", stopMsg, 4)
-                            stopAutoTradeItem(stopMsg)
-                            if autoTradeItemToggle and autoTradeItemToggle.Set then
-                                pcall(function() autoTradeItemToggle:Set(false) end)
+                            if mam.wantAutoTradeItem then
+                                consecutiveFails = 0
+                                setItemTradeStatus("Transient item trade failures — cooling down 8.0s before retrying...")
+                                task.wait(8.0)
+                            else
+                                local stopMsg = string.format("Stopped after %d consecutive failed/cancelled attempts.", consecutiveFails)
+                                STATE.notify("Auto Trade Item", stopMsg, 4)
+                                stopAutoTradeItem(stopMsg)
+                                if autoTradeItemToggle and autoTradeItemToggle.Set then
+                                    pcall(function() autoTradeItemToggle:Set(false) end)
+                                end
+                                break
                             end
-                            break
+                        else
+                            local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
+                            setItemTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
+                            task.wait(backoff)
                         end
-                        local backoff = math.min(12, DEFAULT_TRADE_DELAY + consecutiveFails * 1.5)
-                        setItemTradeStatus(string.format("Cooling down %.1fs before retry (%d/%d)...", backoff, consecutiveFails, MAX_CONSECUTIVE_FAILS))
-                        task.wait(backoff)
                     end
                 end
             end
@@ -6128,11 +6183,8 @@ function M.init(ctx)
             mam.targetLabel = "Not selected"
         end
 
-        -- 1b. Auto Detect Player (Private Server)
+        -- 1b. Auto Detect Player (Private Server) — target resolution runs after sections 4–7 so zones/rarities/toggles are ready
         mam.autoDetectPrivateServerPlayer = controls.autoDetectPrivateServerPlayer == true
-        if mam.autoDetectPrivateServerPlayer and not mam.targetUserId then
-            refreshPlayerList()
-        end
 
         -- 2. Auto Accept Trade
         local nextAccept = controls.autoAcceptTrade == true
@@ -6243,6 +6295,11 @@ function M.init(ctx)
             startAutoTradeItemLoop()
         elseif not nextItemTrade and mam.autoTradeItem then
             stopAutoTradeItem("Disabled via Web Remote Control")
+        end
+
+        -- Resolve Private Server Auto-Detect target AFTER rarities, zones, and trade toggles are applied
+        if mam.autoDetectPrivateServerPlayer then
+            refreshPlayerList()
         end
 
         -- 8. Mining Farm Controls
@@ -6602,6 +6659,9 @@ function M.init(ctx)
     end)
 
     STATE.connect(Players.PlayerRemoving, function(leaving)
+        if leaving and leaving.UserId then
+            targetTradedUnits[leaving.UserId] = nil
+        end
         if leaving and mam.targetUserId == leaving.UserId then
             if mam.autoDetectPrivateServerPlayer then
                 -- Private Server Auto-Detect: clear target and wait for next player without disabling toggles
