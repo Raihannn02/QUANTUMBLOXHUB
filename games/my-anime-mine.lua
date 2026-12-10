@@ -112,7 +112,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.10"
+    local HUB_VERSION = ctx.version or "v2.8.11"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -2958,54 +2958,88 @@ function M.init(ctx)
         return {}
     end
 
+    local function isPlayerTradeOpenForAutoDetect(p)
+        if not p or not p.Parent or p == LocalPlayer then
+            return false
+        end
+        if p:GetAttribute("MineTradeOpen") == false then
+            return false
+        end
+        if p:GetAttribute("MineTradeQuiet") == true then
+            return false
+        end
+        if p:GetAttribute("PolicyNoPaidTrading") == true then
+            return false
+        end
+        return true
+    end
+
     local function refreshPlayerList(joinedPlayer)
-        if mam.remoteTargetName and mam.remoteTargetName ~= "" and not mam.targetUserId then
-            local q = string.lower(mam.remoteTargetName)
+        -- 1. Manual Target Player ALWAYS has highest priority when present in the server
+        local manualTarget = nil
+        local rawManual = type(mam.remoteTargetName) == "string"
+            and mam.remoteTargetName:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@+", "")
+            or ""
+        if rawManual ~= "" then
+            local q = string.lower(rawManual)
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= LocalPlayer and (string.lower(p.Name) == q or string.lower(p.DisplayName) == q) then
-                    mam.targetUserId = p.UserId
-                    mam.targetLabel = formatPlayerOption(p)
+                    manualTarget = p
                     break
                 end
             end
+            if manualTarget then
+                mam.targetUserId = manualTarget.UserId
+                mam.targetLabel = formatPlayerOption(manualTarget)
+            elseif not mam.autoDetectPrivateServerPlayer then
+                mam.targetUserId = nil
+                mam.targetLabel = rawManual .. " (Not in server)"
+            end
         end
-        -- FIX 7: Auto Detect Player (Private Server) — integrate fully with Auto Trade Index & Auto Trade Item
+
+        -- 2. Auto Detect Player (Private Server) — only used when no manual target is present in server,
+        --    and skips locked-trade / trade-quiet accounts so harvesting never stalls on grey Trade buttons
         if mam.autoDetectPrivateServerPlayer then
             local currentTarget = mam.targetUserId and findPlayerByUserId(mam.targetUserId) or nil
-            -- If a new player just joined and we either have no target or current target has no pending Index work, switch to them
-            if joinedPlayer and joinedPlayer ~= LocalPlayer and joinedPlayer.Parent then
-                if not currentTarget or (mam.wantAutoTradeIndex and not hasPendingIndexWork(currentTarget.UserId)) then
-                    currentTarget = joinedPlayer
-                    mam.targetUserId = joinedPlayer.UserId
-                    mam.targetLabel = formatPlayerOption(joinedPlayer) .. " (Auto-Detected)"
+            if not manualTarget then
+                if currentTarget and not isPlayerTradeOpenForAutoDetect(currentTarget) then
+                    currentTarget = nil
+                    mam.targetUserId = nil
                 end
-            end
-            if not currentTarget then
-                local candidates = {}
-                for _, p in ipairs(Players:GetPlayers()) do
-                    if p ~= LocalPlayer then
-                        table.insert(candidates, p)
+                if joinedPlayer and joinedPlayer ~= LocalPlayer and joinedPlayer.Parent and isPlayerTradeOpenForAutoDetect(joinedPlayer) then
+                    if not currentTarget or (mam.wantAutoTradeIndex and not hasPendingIndexWork(currentTarget.UserId)) then
+                        currentTarget = joinedPlayer
+                        mam.targetUserId = joinedPlayer.UserId
+                        mam.targetLabel = formatPlayerOption(joinedPlayer) .. " (Auto-Detected)"
                     end
                 end
-                table.sort(candidates, function(a, b)
-                    return a.UserId < b.UserId
-                end)
-                local picked = nil
-                if mam.wantAutoTradeIndex then
-                    for _, cand in ipairs(candidates) do
-                        if hasPendingIndexWork(cand.UserId) then
-                            picked = cand
-                            break
+                if not currentTarget then
+                    local openCandidates = {}
+                    for _, p in ipairs(Players:GetPlayers()) do
+                        if isPlayerTradeOpenForAutoDetect(p) then
+                            table.insert(openCandidates, p)
                         end
                     end
-                end
-                picked = picked or candidates[1]
-                if picked then
-                    mam.targetUserId = picked.UserId
-                    mam.targetLabel = formatPlayerOption(picked) .. " (Auto-Detected)"
-                else
-                    mam.targetUserId = nil
-                    mam.targetLabel = "Waiting for player in Private Server..."
+                    table.sort(openCandidates, function(a, b)
+                        return a.UserId < b.UserId
+                    end)
+                    local picked = nil
+                    if mam.wantAutoTradeIndex then
+                        for _, cand in ipairs(openCandidates) do
+                            if hasPendingIndexWork(cand.UserId) then
+                                picked = cand
+                                break
+                            end
+                        end
+                    end
+                    picked = picked or openCandidates[1]
+                    if picked then
+                        mam.targetUserId = picked.UserId
+                        mam.targetLabel = formatPlayerOption(picked) .. " (Auto-Detected)"
+                    else
+                        mam.targetUserId = nil
+                        mam.targetLabel = "Waiting for trade-open player in server..."
+                    end
                 end
             end
             -- Automatically resume Auto Trade Index / Item loops whenever a valid target is detected
@@ -6159,8 +6193,10 @@ function M.init(ctx)
             return
         end
 
-        -- 1. Target Player
-        local targetName = type(controls.targetPlayer) == "string" and controls.targetPlayer:gsub("^%s+", ""):gsub("%s+$", "") or ""
+        -- 1. Target Player (trim spaces and optional leading '@')
+        local targetName = type(controls.targetPlayer) == "string"
+            and controls.targetPlayer:gsub("^%s+", ""):gsub("%s+$", ""):gsub("^@+", "")
+            or ""
         mam.remoteTargetName = targetName
         if targetName ~= "" then
             local q = string.lower(targetName)
@@ -6264,7 +6300,12 @@ function M.init(ctx)
         end
 
         local nextIndex = controls.autoTradeIndex == true
+        local prevWantIndex = mam.wantAutoTradeIndex == true
         mam.wantAutoTradeIndex = nextIndex
+        if nextIndex and not prevWantIndex then
+            -- Fresh harvest profile activation: clear cached traded-unit buckets so all selected zones run cleanly
+            table.clear(targetTradedUnits)
+        end
         if nextIndex and not mam.autoTradeIndex then
             mam.autoTradeIndex = true
             startAutoTradeLoop()

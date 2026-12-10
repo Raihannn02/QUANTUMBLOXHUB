@@ -17,11 +17,11 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 45
-local DEFAULT_IDLE_INTERVAL = 90
-local HEADLESS_ACTIVE_INTERVAL = 60
-local HEADLESS_IDLE_INTERVAL = 120
-local MIN_INTERVAL = 30
+local DEFAULT_ACTIVE_INTERVAL = 25
+local DEFAULT_IDLE_INTERVAL = 45
+local HEADLESS_ACTIVE_INTERVAL = 45
+local HEADLESS_IDLE_INTERVAL = 90
+local MIN_INTERVAL = 20
 local FULL_SNAPSHOT_MAX_AGE = 180
 
 local function createTelemetry(STATE, defaultGameId)
@@ -271,7 +271,7 @@ local function createTelemetry(STATE, defaultGameId)
             and (now - lastFullPushAt) < FULL_SNAPSHOT_MAX_AGE
 
         local serverPlayers = nil
-        if not sendHeartbeatOnly then
+        do
             local playerIds = {}
             local rawPlayers = {}
             local playerCount = 0
@@ -288,6 +288,7 @@ local function createTelemetry(STATE, defaultGameId)
                     end
                 end
             end
+            table.sort(playerIds)
             local playersHash = table.concat(playerIds, ",")
             if playersHash ~= lastPlayersHash or (now - playersForceSyncAt) >= 180 or telemetry.pushCount == 0 then
                 serverPlayers = rawPlayers
