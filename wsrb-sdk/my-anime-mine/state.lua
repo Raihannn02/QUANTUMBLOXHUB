@@ -61,9 +61,7 @@ M.oresSoldCount = 0
 M.eventsClaimedCount = 0
 M.healthStatus = "Starting"
 M.sellTravelActive = false
-M.currentTradeSession = nil
-M.pendingTradeRequests = {}
-M.activeOutgoingTradeTargetId = nil
+M.travelSettledAt = 0
 M.eventStateCache = {}
 M.cooldowns = {}
 M.nonces = {}
@@ -79,8 +77,6 @@ local evNextSlotAt = 0
 local CRITICAL_EVENTS = {
     MineSellItems = true,
     MineTeleport = true,
-    MineRespondGift = true,
-    RespondGift = true,
 }
 
 function M.trim(s)
@@ -499,56 +495,6 @@ function M.bindRemotes()
                 M.oresSoldCount = M.oresSoldCount + sold
                 M.setStat("OresSold", M.oresSoldCount)
             end
-        elseif evName == "MineTradeSync" then
-            local sess = ...
-            if type(sess) == "table" and sess.SessionId then
-                M.currentTradeSession = sess
-                M.activeOutgoingTradeTargetId = nil
-                table.clear(M.pendingTradeRequests)
-            elseif sess == nil or sess == false then
-                M.currentTradeSession = nil
-            end
-        elseif evName == "MineTradeShowRequest" then
-            local senderName, senderUid, reqId = ...
-            local entry = nil
-            if type(senderName) == "table" and senderName.RequestId then
-                entry = {
-                    SenderName = tostring(senderName.SenderName or ""),
-                    SenderUserId = tonumber(senderName.SenderUserId),
-                    RequestId = senderName.RequestId,
-                    ReceivedAt = api.now(),
-                }
-            elseif reqId ~= nil then
-                entry = {
-                    SenderName = tostring(senderName or ""),
-                    SenderUserId = tonumber(senderUid),
-                    RequestId = reqId,
-                    ReceivedAt = api.now(),
-                }
-            end
-            if entry and not M.currentTradeSession then
-                for i = #M.pendingTradeRequests, 1, -1 do
-                    local old = M.pendingTradeRequests[i]
-                    if old.RequestId == entry.RequestId or (entry.SenderUserId and old.SenderUserId == entry.SenderUserId) then
-                        table.remove(M.pendingTradeRequests, i)
-                    end
-                end
-                if #M.pendingTradeRequests >= 10 then
-                    table.remove(M.pendingTradeRequests, 1)
-                end
-                table.insert(M.pendingTradeRequests, entry)
-            end
-        elseif evName == "MineTradeCancelRequest" then
-            local reqId = ...
-            for i = #M.pendingTradeRequests, 1, -1 do
-                if reqId == nil or M.pendingTradeRequests[i].RequestId == reqId then
-                    table.remove(M.pendingTradeRequests, i)
-                end
-            end
-        elseif evName == "MineTradeClosed" then
-            M.currentTradeSession = nil
-            M.currentTradeUpdatedAt = nil
-            M.activeOutgoingTradeTargetId = nil
         end
     end)
 
@@ -560,7 +506,7 @@ function M.sendGameEvent(eventName, ...)
         return false, "GamestateEvent unavailable"
     end
     local evStr = tostring(eventName or "")
-    local isCrit = CRITICAL_EVENTS[evStr] or evStr:sub(1, 9) == "MineTrade"
+    local isCrit = CRITICAL_EVENTS[evStr] == true
     if not isCrit then
         if M.sellTravelActive then
             local deadline = api.now() + 2.5
@@ -568,9 +514,11 @@ function M.sendGameEvent(eventName, ...)
                 api.wait(0.15)
             end
         end
+        -- Server-safe global remote pacing (0.22s base + subtle jitter, zero burst spam)
         local now = api.now()
         local slotAt = math.max(now, evNextSlotAt)
-        evNextSlotAt = slotAt + 0.16
+        local jitter = ((now * 1000) % 4) * 0.01
+        evNextSlotAt = slotAt + 0.22 + jitter
         local waitDur = slotAt - now
         if waitDur > 0.01 then
             api.wait(waitDur)

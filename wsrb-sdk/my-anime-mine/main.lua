@@ -202,9 +202,6 @@ local function hasAnyActiveSetting()
         or config.AutoClaimIndexRewards == true
         or config.AutoEventClaim == true
         or config.SmartTrial == true
-        or config.AutoTradeIndex == true
-        or config.AutoTradeItems == true
-        or config.AutoAcceptTrade == true
 end
 
 local function updateWsrbTrackStats()
@@ -244,14 +241,14 @@ api.spawn(function()
     end
 end)
 
--- 5. Wait cleanly for initial PlayerData / Handshake before starting automation loops
+-- 5. Strict Join Handshake Gate: wait for PlayerData & ConfirmLoad before starting automation loops
 local waitReadyStart = api.now()
-while not (S.dataReady or S.handshakeDone) and (api.now() - waitReadyStart) < 25.0 do
+while not (S.dataReady and S.handshakeDone) and (api.now() - waitReadyStart) < 30.0 do
     api.wait(0.25)
 end
 pcall(updateWsrbTrackStats)
 
--- 6. Execution Loops (Fast Tap Loop + Slow Automation Coordinator)
+-- 6. Execution Loops (Fast Tap Loop with human-like jitter + Slow Automation Coordinator)
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
@@ -261,6 +258,7 @@ end)
 
 while true do
     pcall(F.stepFast)
-    local tapDelay = math.max(0.6, math.min(5, tonumber(config.TapInterval) or 0.6))
-    api.wait(tapDelay)
+    local tapDelay = math.max(0.55, math.min(5, tonumber(config.TapInterval) or 0.6))
+    local jitter = ((api.now() * 1000) % 7) * 0.01
+    api.wait(tapDelay + jitter)
 end

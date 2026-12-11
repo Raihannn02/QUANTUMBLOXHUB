@@ -12,7 +12,7 @@
     },
     {
       "title": "Mining Farm",
-      "help": "Rock tapping, plot chests, crew focus, tutorial completion, and Pickstorm tool."
+      "help": "Rock tapping (lowest/highest HP or special), plot chests, and automatic tutorial completion."
     },
     {
       "title": "Auto Sell",
@@ -32,11 +32,11 @@
     },
     {
       "title": "Progress & Trial",
-      "help": "Research tree, Tap Power, miner slots, zone unlocking, Colossus, Trials, Plot Annex, and Gear."
+      "help": "Research tree, Tap Power, miner slots, zone unlocking, Colossus, Daily Infinity Trial, and Gear."
     },
     {
-      "title": "Rewards & Trade",
-      "help": "Index/Daily/Mailbox/Event rewards, codes, Auto Trade Index, Auto Trade Items (0 = All), and Auto Accept Trade."
+      "title": "Rewards",
+      "help": "Index rewards, Daily Spin, Daily Quests, Mailbox, Event milestones, and promo codes."
     }
   ],
   "settings": [
@@ -402,156 +402,28 @@
       "label": "Auto Claim Rewards (Mail/Daily/Spin)",
       "kind": "toggle",
       "default": true,
-      "section": "Rewards & Trade"
+      "section": "Rewards"
     },
     {
       "key": "AutoClaimIndexRewards",
       "label": "Auto Claim Index Rewards",
       "kind": "toggle",
       "default": true,
-      "section": "Rewards & Trade"
+      "section": "Rewards"
     },
     {
       "key": "AutoEventClaim",
       "label": "Auto Event Claim",
       "kind": "toggle",
       "default": true,
-      "section": "Rewards & Trade"
+      "section": "Rewards"
     },
     {
       "key": "AutoRedeemCodes",
       "label": "Auto Redeem Codes",
       "kind": "toggle",
       "default": true,
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "TargetTradePlayer",
-      "label": "Target Trade Username",
-      "kind": "text",
-      "format": "username",
-      "default": "",
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "AutoAcceptTrade",
-      "label": "Auto Accept & Ready Trade",
-      "kind": "toggle",
-      "default": false,
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "AutoTradeIndex",
-      "label": "Auto Trade Index",
-      "kind": "toggle",
-      "default": false,
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "TradeIndexZones",
-      "label": "Trade Index Zones",
-      "kind": "set",
-      "options": [
-        "Z1",
-        "Z2",
-        "Z3",
-        "Z4",
-        "Z5",
-        "Z6",
-        "Z7",
-        "Z8",
-        "Z9",
-        "Z10",
-        "Z11",
-        "Z12",
-        "Z13",
-        "Z14",
-        "Z15",
-        "Z16"
-      ],
-      "default": [],
-      "section": "Rewards & Trade",
-      "help": "Leave empty to include all zones, or pick specific zones (Z1-Z16)."
-    },
-    {
-      "key": "TradeIndexRarities",
-      "label": "Trade Index Rarities",
-      "kind": "set",
-      "options": [
-        "Common",
-        "Uncommon",
-        "Rare",
-        "Epic",
-        "Legendary",
-        "Mythical",
-        "Exotic",
-        "Secret",
-        "Divine",
-        "Limited",
-        "Scaled"
-      ],
-      "default": [
-        "Mythical",
-        "Exotic",
-        "Limited"
-      ],
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "TradeIndexAmount",
-      "label": "Trade Index Quantity (Per Unit)",
-      "kind": "number",
-      "min": 0,
-      "max": 50,
-      "step": 1,
-      "default": 1,
-      "section": "Rewards & Trade",
-      "help": "Set 1 for safe index transfer, or 0 to send all eligible copies."
-    },
-    {
-      "key": "AutoTradeItems",
-      "label": "Auto Trade Items",
-      "kind": "toggle",
-      "default": false,
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "TradeItemsToSend",
-      "label": "Items To Trade",
-      "kind": "set",
-      "options": [
-        "Gems",
-        "Enchanted Dice",
-        "Summon Scroll",
-        "Character Luck Potion",
-        "Character Luck Potion II",
-        "Enchant Luck Potion",
-        "Mythic Luck Potion",
-        "Ore Elixir",
-        "Ore Elixir II",
-        "Unearth Elixir",
-        "Ace Key",
-        "Food Key",
-        "Gear Key",
-        "Godly Dice"
-      ],
-      "default": [
-        "Gems",
-        "Enchanted Dice",
-        "Summon Scroll"
-      ],
-      "section": "Rewards & Trade"
-    },
-    {
-      "key": "TradeItemAmount",
-      "label": "Trade Item Amount (0 = All)",
-      "kind": "number",
-      "min": 0,
-      "max": 10000000,
-      "step": 1,
-      "default": 0,
-      "section": "Rewards & Trade",
-      "help": "Default 0 sends ALL available stock of each selected item; enter a number > 0 to send an exact amount."
+      "section": "Rewards"
     }
   ],
   "stats": [
