@@ -23,6 +23,8 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
     end
     local body = api.json_encode(payload)
     local attempts = math.max(1, tonumber(maxAttempts) or 3)
+    local lastStatus = 0
+    local lastErr = nil
     for attempt = 1, attempts do
         local ok, reply = pcall(api.http, {
             url = url,
@@ -32,31 +34,35 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
         })
         if ok and type(reply) == "table" then
             local status = tonumber(reply.status) or 0
+            lastStatus = status
             if status >= 200 and status < 300 then
-                local okDec, data = pcall(api.json_decode, tostring(reply.body or "{}"))
+                local rawBody = type(reply.body) == "string" and reply.body or "{}"
+                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
                 return true, status, (okDec and type(data) == "table") and data or {}
             end
-            if status == 429 or status >= 500 then
+            if status == 0 or status == 429 or status >= 500 then
+                lastErr = tostring(reply.error or (status == 0 and "network/proxy error" or ("HTTP " .. tostring(status))))
                 if attempt < attempts then
                     local waitSec = tonumber(reply.headers and reply.headers["retry-after"]) or (attempt * 2)
-                    api.wait(math.min(10, math.max(1, waitSec)))
-                else
-                    return false, status, {}
+                    api.wait(math.min(10, math.max(1.5, waitSec)))
                 end
             else
-                local okDec, data = pcall(api.json_decode, tostring(reply.body or "{}"))
+                local rawBody = type(reply.body) == "string" and reply.body or "{}"
+                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
                 return false, status, (okDec and type(data) == "table") and data or {}
             end
         else
+            lastStatus = 0
+            lastErr = tostring(reply or "api.http failed")
             if attempt < attempts then
-                api.wait(attempt * 1.5)
+                api.wait(attempt * 2)
             end
         end
     end
-    return false, 0, {}
+    return false, lastStatus, { _netErr = lastErr }
 end
 
--- 2. One-Time Startup License Verification (with HMAC Proof fallback on server/quota spike)
+-- 2. Resilient Startup License Verification (staggered anti-thundering-herd + auto-retry on HTTP 0 / transient errors)
 local licenseKey = S.trim(config.LicenseKey):upper()
 if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     S.setStatus("Missing LicenseKey")
@@ -66,8 +72,22 @@ if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
     return
 end
 
-S.setStatus("Verifying license...")
 local username = S.lp and S.lp:name() or "Player"
+local okUidSeed, rawUidSeed = pcall(function()
+    return S.lp and S.lp:get("UserId")
+end)
+local accountSeed = (okUidSeed and tonumber(rawUidSeed)) or 0
+if accountSeed == 0 then
+    for i = 1, #username do
+        accountSeed = accountSeed + (string.byte(username, i) or 0)
+    end
+end
+accountSeed = math.abs(math.floor(accountSeed))
+
+-- Stagger initial verify by 0.5s-5.5s so 20+ restarting accounts never slam proxies simultaneously
+S.setStatus("Verifying license...")
+api.wait(0.5 + ((accountSeed % 11) * 0.5))
+
 local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
 local verifyHeaders = {
     ["x-license-key"] = licenseKey,
@@ -77,56 +97,87 @@ if savedProof ~= "" then
     verifyHeaders["x-qbh-proof"] = savedProof
 end
 
-local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-    key = licenseKey,
-    username = username,
-    proof = savedProof ~= "" and savedProof or nil,
-    clientType = "wsrb-sdk",
-    gameId = "my-anime-mine",
-}, verifyHeaders)
+local backoffSec = 4
+local retryCount = 0
+while true do
+    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
+        key = licenseKey,
+        username = username,
+        proof = savedProof ~= "" and savedProof or nil,
+        clientType = "wsrb-sdk",
+        gameId = "my-anime-mine",
+    }, verifyHeaders, 3)
 
-if not vOk or vData.valid ~= true then
+    if vOk and type(vData) == "table" and vData.valid == true then
+        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+            savedProof = vData.offlineProof
+            verifyHeaders["x-qbh-proof"] = savedProof
+            api.remember("qbx_proof_" .. licenseKey, savedProof)
+        end
+        break
+    end
+
+    local statusNum = tonumber(vStatus) or 0
     local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
-    local isTransient = (tonumber(vStatus) == 0 or tonumber(vStatus) == 429 or (tonumber(vStatus) or 0) >= 500 or reasonCode == "SERVICE_DEGRADED")
-    if isTransient and savedProof ~= "" then
-        warn("[QBX-SDK] License server busy/degraded (" .. tostring(reasonCode ~= "" and reasonCode or vStatus) .. ") — continuing with cached proof.")
-    else
+    local isDefinitiveReject = (statusNum == 400 or statusNum == 401 or statusNum == 403)
+        or reasonCode == "INVALID_KEY"
+        or reasonCode == "REVOKED"
+        or reasonCode == "UNREDEEMED"
+        or reasonCode == "MISSING_KEY"
+
+    if isDefinitiveReject then
         if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
             api.remember("qbx_proof_" .. licenseKey, "")
         end
-        local reason = tostring((vData and (vData.message or vData.reason)) or ("HTTP " .. tostring(vStatus)))
+        local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
         S.setStatus("License failed: " .. reason)
         S.setStat("License", "Invalid")
         S.setStat("HealthStatus", "License Invalid")
         warn("[QBX-SDK] License verification failed: " .. reason)
         return
     end
-elseif type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-    savedProof = vData.offlineProof
-    api.remember("qbx_proof_" .. licenseKey, savedProof)
+
+    -- Transient network/proxy/server error (HTTP 0 / 429 / 5xx / SERVICE_DEGRADED)
+    if savedProof ~= "" then
+        warn("[QBX-SDK] License server busy/network (" .. tostring(reasonCode ~= "" and reasonCode or ("HTTP " .. tostring(statusNum))) .. ") — continuing with cached proof.")
+        break
+    end
+
+    retryCount = retryCount + 1
+    local netDetail = (type(vData) == "table" and vData._netErr) or ("HTTP " .. tostring(statusNum))
+    S.setStatus("Retrying license (network)...")
+    S.setStat("License", "Retrying")
+    S.setStat("HealthStatus", "Retrying")
+    if retryCount == 1 or retryCount % 5 == 0 then
+        warn("[QBX-SDK] Transient license verify error (" .. tostring(netDetail) .. ") — retrying in " .. tostring(backoffSec) .. "s.")
+    end
+    local jitter = ((accountSeed + retryCount) % 5) * 0.5
+    api.wait(backoffSec + jitter)
+    backoffSec = math.min(30, math.floor(backoffSec * 1.8))
 end
 
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
 
--- Lightweight SDK Presence Ping (1x every 20m — keeps Global SDK Users active count accurate without telemetry bloat)
+-- Lightweight SDK Presence Ping (1x every 20m — keeps Global SDK Users active count accurate & refreshes proof)
 api.spawn(function()
-    local okUid, rawUid = pcall(function()
-        return S.lp and S.lp:get("UserId")
-    end)
-    local seed = (okUid and tonumber(rawUid)) or (string.byte(tostring(username or "A"), 1) or 0)
-    local jitter = math.abs(math.floor(seed)) % 60
+    local jitter = accountSeed % 60
     while true do
         api.wait(1200 + jitter)
         jitter = 0
-        pcall(httpJson, VERIFY_URL, {
+        local pOk, _, pData = httpJson(VERIFY_URL, {
             key = licenseKey,
             username = username,
             proof = savedProof ~= "" and savedProof or nil,
             clientType = "wsrb-sdk",
             gameId = "my-anime-mine",
-        }, verifyHeaders, 1)
+        }, verifyHeaders, 2)
+        if pOk and type(pData) == "table" and type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
+            savedProof = pData.offlineProof
+            verifyHeaders["x-qbh-proof"] = savedProof
+            api.remember("qbx_proof_" .. licenseKey, savedProof)
+        end
     end
 end)
 
