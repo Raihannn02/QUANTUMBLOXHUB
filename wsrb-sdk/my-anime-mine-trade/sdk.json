@@ -1,0 +1,406 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB My Anime Mine — Trade SDK",
+  "places": [
+    79389059854988
+  ],
+  "start": "player",
+  "sections": [
+    {
+      "title": "License & Server",
+      "help": "Redeem your QUANTUMBLOXHUB key first. Enter your Main Account Roblox username, optional Private Server link, and enable Auto Leave when all trades complete."
+    },
+    {
+      "title": "Auto Trade Index",
+      "help": "Priority 1 & 2: Accept trades from Target Username, return Index units immediately per session (ping-pong), then claim all unlocked Index Rewards before sending items."
+    },
+    {
+      "title": "Auto Trade Items",
+      "help": "Priority 3: After all Index units are returned and all Index Rewards are claimed, send selected items (0 = ALL stock)."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License & Server",
+      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "TargetUsername",
+      "label": "Target Roblox Username (Main Acc)",
+      "kind": "text",
+      "format": "username",
+      "default": "",
+      "section": "License & Server",
+      "help": "Bot will accept trades from and trade Index/Items to this Roblox username."
+    },
+    {
+      "key": "PrivateServerUrl",
+      "label": "Private Server Link",
+      "kind": "text",
+      "format": "https_url",
+      "default": "",
+      "section": "License & Server",
+      "help": "Optional Roblox Private Server HTTPS link (?privateServerLinkCode=... or /share?code=...). Bot auto-joins this server if not already inside."
+    },
+    {
+      "key": "AutoLeaveWhenDone",
+      "label": "Auto Leave & OFF When Done",
+      "kind": "toggle",
+      "default": true,
+      "section": "License & Server",
+      "help": "Automatically calls api.finish() to leave & stop this account once all Index trade-backs, Index Reward claims, and Item trades finish."
+    },
+    {
+      "key": "AutoAcceptTrade",
+      "label": "Auto Accept, Ready & Confirm Trade",
+      "kind": "toggle",
+      "default": true,
+      "section": "Auto Trade Index"
+    },
+    {
+      "key": "AutoTradeBackIndex",
+      "label": "Auto Trade Back Index (Immediate Per Session)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Auto Trade Index",
+      "help": "Returns received & eligible Index units back to Target Username immediately on the next trade without waiting for all zones to finish."
+    },
+    {
+      "key": "TradeIndexZones",
+      "label": "Trade Index Zones",
+      "kind": "set",
+      "options": [
+        "Z1",
+        "Z2",
+        "Z3",
+        "Z4",
+        "Z5",
+        "Z6",
+        "Z7",
+        "Z8",
+        "Z9",
+        "Z10",
+        "Z11",
+        "Z12",
+        "Z13",
+        "Z14",
+        "Z15",
+        "Z16"
+      ],
+      "default": [],
+      "section": "Auto Trade Index",
+      "help": "Leave empty to include all zones, or choose specific zones (Z1-Z16)."
+    },
+    {
+      "key": "TradeIndexRarities",
+      "label": "Filter Rarity Units",
+      "kind": "set",
+      "options": [
+        "Common",
+        "Uncommon",
+        "Rare",
+        "Epic",
+        "Legendary",
+        "Mythical",
+        "Exotic",
+        "Secret",
+        "Divine",
+        "Limited",
+        "Exclusive",
+        "Scaled"
+      ],
+      "default": [
+        "Mythical",
+        "Exotic",
+        "Limited"
+      ],
+      "section": "Auto Trade Index",
+      "help": "Only units matching these rarities are sent (received units from Target are always returned so zero units are left behind)."
+    },
+    {
+      "key": "TradeIndexQuantity",
+      "label": "Index Quantity Per Unit (1 = One, 0 = All)",
+      "kind": "number",
+      "min": 0,
+      "max": 50,
+      "step": 1,
+      "default": 0,
+      "section": "Auto Trade Index",
+      "help": "Set 1 to send 1 copy per unit, or 0 to send ALL eligible copies."
+    },
+    {
+      "key": "AutoClaimIndexRewards",
+      "label": "Auto Claim Index Rewards",
+      "kind": "toggle",
+      "default": true,
+      "section": "Auto Trade Index",
+      "help": "Priority 2: Claims all unlocked Index Rewards (Z1-Z16 + Limited/Exclusive/Scaled) before trading items."
+    },
+    {
+      "key": "AutoTradeItems",
+      "label": "Auto Trade Items",
+      "kind": "toggle",
+      "default": true,
+      "section": "Auto Trade Items",
+      "help": "Priority 3: Sends selected items after Index Trade Back and Index Reward Claims finish."
+    },
+    {
+      "key": "TradeItemsToSend",
+      "label": "Items To Trade",
+      "kind": "set",
+      "options": [
+        "Gems",
+        "Enchanted Dice",
+        "Summon Scroll",
+        "Character Luck Potion",
+        "Character Luck Potion II",
+        "Enchant Luck Potion",
+        "Mythic Luck Potion",
+        "Mutation Luck Potion I",
+        "Ore Elixir",
+        "Ore Elixir II",
+        "Unearth Elixir",
+        "Ace Key",
+        "Food Key",
+        "Gear Key",
+        "Godly Dice"
+      ],
+      "default": [
+        "Gems",
+        "Enchanted Dice",
+        "Summon Scroll"
+      ],
+      "section": "Auto Trade Items"
+    },
+    {
+      "key": "TradeItemAmount",
+      "label": "Item Amount (0 = ALL)",
+      "kind": "number",
+      "min": 0,
+      "max": 10000000,
+      "step": 1,
+      "default": 0,
+      "section": "Auto Trade Items",
+      "help": "0 sends ALL available stock of each selected item; enter > 0 for an exact amount."
+    }
+  ],
+  "stats": [
+    {
+      "name": "License",
+      "numeric": false
+    },
+    {
+      "name": "Phase",
+      "numeric": false
+    },
+    {
+      "name": "Target",
+      "numeric": false
+    },
+    {
+      "name": "UnitsReturned",
+      "numeric": true
+    },
+    {
+      "name": "ItemsSent",
+      "numeric": true
+    },
+    {
+      "name": "IndexClaimed",
+      "numeric": true
+    },
+    {
+      "name": "Gems",
+      "numeric": true
+    },
+    {
+      "name": "Dice",
+      "numeric": true
+    },
+    {
+      "name": "Scrolls",
+      "numeric": true
+    },
+    {
+      "name": "TradeComplete",
+      "numeric": true
+    }
+  ],
+  "retain": [
+    {
+      "keep": [
+        "LocalPlayer"
+      ],
+      "props": [
+        "UserId"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "Players",
+        "*"
+      ],
+      "class": "Player",
+      "props": [
+        "UserId"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "GamestateEvent"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSync"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSyncV2"
+      ]
+    },
+    {
+      "keep": [
+        "Workspace",
+        "CanLoad"
+      ],
+      "props": [
+        "Value"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ConfirmLoad"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "PlayerClientLoaded"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "RequestData"
+      ],
+      "attributes": true
+    }
+  ],
+  "track": {
+    "columns": [
+      "Phase",
+      "Target",
+      "UnitsReturned",
+      "Gems",
+      "Dice",
+      "Scrolls"
+    ],
+    "theme": {
+      "colors": {
+        "bg": "#070b14",
+        "card": "#0d1424",
+        "text": "#eef4ff",
+        "muted": "#8ea0bf",
+        "accent": "#38bdf8",
+        "line": "#1e293b",
+        "good": "#34d399",
+        "warn": "#fbbf24",
+        "bad": "#f87171",
+        "c1": "#38bdf8",
+        "c2": "#34d399",
+        "c3": "#a78bfa",
+        "c4": "#fbbf24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "dots",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "text",
+        "text": "Dedicated My Anime Mine Trade SDK — Priority: Index Trade Back -> Claim Index Rewards -> Trade Items -> Auto Leave.",
+        "style": {
+          "color": "muted",
+          "size": 13
+        }
+      },
+      {
+        "type": "grid",
+        "columns": 5,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Units Returned",
+            "value": "sum(UnitsReturned)",
+            "sub": "{sum(IndexClaimed)|int} index rewards claimed",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Items Sent",
+            "value": "sum(ItemsSent)",
+            "sub": "{count(TradeComplete >= 1)|int} / {accounts} completed",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Gems Remaining",
+            "value": "sum(Gems)",
+            "sub": "Across {accounts} accounts",
+            "format": "int",
+            "image": 99956136912605
+          },
+          {
+            "type": "stat",
+            "label": "Enchanted Dice",
+            "value": "sum(Dice)",
+            "sub": "Remaining stock",
+            "format": "int",
+            "image": 104216284772402
+          },
+          {
+            "type": "stat",
+            "label": "Summon Scrolls",
+            "value": "sum(Scrolls)",
+            "sub": "Remaining stock",
+            "format": "int",
+            "image": 112906605843584
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "title": "Live Trade Accounts",
+        "stats": [
+          "Phase",
+          "Target",
+          "UnitsReturned",
+          "ItemsSent",
+          "Gems",
+          "Scrolls"
+        ],
+        "sort": "UnitsReturned",
+        "order": "desc",
+        "limit": 50
+      }
+    ]
+  }
+}

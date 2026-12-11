@@ -1,0 +1,291 @@
+-- QUANTUMBLOXHUB — W Service Native SDK: My Anime Mine Dedicated Trade Runner
+-- Strict 4-Phase Priority: Index Trade Back (Ping-Pong) -> Claim Index Rewards -> Trade Items -> Auto Leave & OFF.
+
+local S = require("./state")
+local F = require("./features")
+
+-- 1. Bind Remotes Immediately Before Any Yield
+local remotes = S.bindRemotes()
+
+local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
+local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
+local PLACE_ID = 79389059854988
+
+local function httpJson(url, payload, extraHeaders, maxAttempts)
+    local headers = {
+        ["Content-Type"] = "application/json",
+        ["Accept"] = "application/json",
+    }
+    if type(extraHeaders) == "table" then
+        for k, v in pairs(extraHeaders) do
+            headers[k] = v
+        end
+    end
+    local body = api.json_encode(payload)
+    local attempts = math.max(1, tonumber(maxAttempts) or 3)
+    local lastStatus = 0
+    local lastErr = nil
+    for attempt = 1, attempts do
+        local ok, reply = pcall(api.http, {
+            url = url,
+            method = "POST",
+            headers = headers,
+            body = body,
+        })
+        if ok and type(reply) == "table" then
+            local status = tonumber(reply.status) or 0
+            lastStatus = status
+            if status >= 200 and status < 300 then
+                local rawBody = type(reply.body) == "string" and reply.body or "{}"
+                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
+                return true, status, (okDec and type(data) == "table") and data or {}
+            end
+            if status == 0 or status == 429 or status >= 500 then
+                lastErr = tostring(reply.error or ("HTTP " .. tostring(status)))
+                if attempt < attempts then
+                    local waitSec = tonumber(reply.headers and reply.headers["retry-after"]) or (attempt * 2)
+                    api.wait(math.min(10, math.max(1.5, waitSec)))
+                end
+            else
+                local rawBody = type(reply.body) == "string" and reply.body or "{}"
+                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
+                return false, status, (okDec and type(data) == "table") and data or {}
+            end
+        else
+            lastStatus = 0
+            lastErr = tostring(reply or "api.http failed")
+            if attempt < attempts then
+                api.wait(attempt * 2)
+            end
+        end
+    end
+    return false, lastStatus, { _netErr = lastErr }
+end
+
+-- 2. Resilient License Gate (Warm-Start 12h Proof Cache + Anti-HTTP-0 Retry)
+local licenseKey = S.trim(config.LicenseKey):upper()
+if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
+    S.setStatus("Missing LicenseKey")
+    S.setStat("License", "Missing")
+    S.setStat("Phase", "Missing License")
+    warn("[QBX-TRADE] Set LicenseKey (QBH-XXXX-XXXX-XXXX) in W Service Script Settings.")
+    return
+end
+
+local username = S.lp and S.lp:name() or "Player"
+local okUidSeed, rawUidSeed = pcall(function()
+    return S.lp and S.lp:get("UserId")
+end)
+local accountSeed = (okUidSeed and tonumber(rawUidSeed)) or 0
+if accountSeed == 0 then
+    for i = 1, #username do
+        accountSeed = accountSeed + (string.byte(username, i) or 0)
+    end
+end
+accountSeed = math.abs(math.floor(accountSeed))
+
+local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
+local savedProofTs = tonumber(api.recall("qbx_proof_ts_" .. licenseKey)) or 0
+local verifyHeaders = {
+    ["x-license-key"] = licenseKey,
+    ["x-qbh-client"] = "wsrb-sdk",
+}
+if savedProof ~= "" then
+    verifyHeaders["x-qbh-proof"] = savedProof
+end
+
+local function isDefinitiveReject(vStatus, vData)
+    local statusNum = tonumber(vStatus) or 0
+    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
+    return (statusNum == 400 or statusNum == 401 or statusNum == 403)
+        or reasonCode == "INVALID_KEY"
+        or reasonCode == "REVOKED"
+        or reasonCode == "UNREDEEMED"
+        or reasonCode == "MISSING_KEY"
+end
+
+local function applyRevoked(vStatus, vData)
+    local statusNum = tonumber(vStatus) or 0
+    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
+    if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
+        api.remember("qbx_proof_" .. licenseKey, "")
+        api.remember("qbx_proof_ts_" .. licenseKey, "0")
+    end
+    local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
+    S.licenseRevoked = true
+    S.setStatus("License failed: " .. reason)
+    S.setStat("License", "Invalid")
+    S.setStat("Phase", "License Invalid")
+    warn("[QBX-TRADE] License verification failed: " .. reason)
+end
+
+local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 43200)
+if not proofFresh then
+    S.setStatus("Verifying license...")
+    api.wait(0.5 + ((accountSeed % 11) * 0.5))
+    local backoffSec = 4
+    local retryCount = 0
+    while true do
+        local vOk, vStatus, vData = httpJson(VERIFY_URL, {
+            key = licenseKey,
+            username = username,
+            proof = savedProof ~= "" and savedProof or nil,
+            clientType = "wsrb-sdk",
+            gameId = "my-anime-mine",
+        }, verifyHeaders, 3)
+
+        if vOk and type(vData) == "table" and vData.valid == true then
+            if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+                savedProof = vData.offlineProof
+                verifyHeaders["x-qbh-proof"] = savedProof
+                api.remember("qbx_proof_" .. licenseKey, savedProof)
+            end
+            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+            break
+        end
+
+        if isDefinitiveReject(vStatus, vData) then
+            applyRevoked(vStatus, vData)
+            return
+        end
+
+        if savedProof ~= "" then
+            break
+        end
+
+        retryCount = retryCount + 1
+        S.setStatus("Retrying license (network)...")
+        S.setStat("License", "Retrying")
+        api.wait(backoffSec + ((accountSeed + retryCount) % 5) * 0.5)
+        backoffSec = math.min(30, math.floor(backoffSec * 1.8))
+    end
+end
+
+S.setStat("License", "Active")
+S.setStat("TradeComplete", 0)
+
+-- Background license refresh + 20m presence ping
+api.spawn(function()
+    local firstWait = proofFresh and (15 + (accountSeed % 31)) or (1200 + (accountSeed % 60))
+    while not S.licenseRevoked and not S.tradeComplete do
+        api.wait(firstWait)
+        firstWait = 1200
+        if S.licenseRevoked or S.tradeComplete then break end
+        local pOk, pStatus, pData = httpJson(VERIFY_URL, {
+            key = licenseKey,
+            username = username,
+            proof = savedProof ~= "" and savedProof or nil,
+            clientType = "wsrb-sdk",
+            gameId = "my-anime-mine",
+        }, verifyHeaders, 2)
+        if pOk and type(pData) == "table" and pData.valid == true then
+            if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
+                savedProof = pData.offlineProof
+                verifyHeaders["x-qbh-proof"] = savedProof
+                api.remember("qbx_proof_" .. licenseKey, savedProof)
+            end
+            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+        elseif isDefinitiveReject(pStatus, pData) then
+            applyRevoked(pStatus, pData)
+            break
+        end
+    end
+end)
+
+-- 3. Auto Join Private Server (if PrivateServerUrl is configured and not yet inside a private server)
+local function parsePrivateServerCode(raw)
+    local s = S.trim(tostring(raw or ""))
+    if s == "" then return "" end
+    local fromParam = s:match("[?&]privateServerLinkCode=([^&]+)") or s:match("[?&]code=([^&]+)")
+    if fromParam and fromParam ~= "" then
+        return fromParam
+    end
+    if not s:find("://", 1, true) and not s:find("/", 1, true) then
+        return s
+    end
+    return ""
+end
+
+local psCode = parsePrivateServerCode(config.PrivateServerUrl)
+if psCode ~= "" then
+    local okPs, inPs = pcall(api.private_server)
+    if not (okPs and inPs == true) then
+        S.setStatus("Joining Private Server...")
+        S.setStat("Phase", "Joining PS")
+        pcall(api.join_private_server, PLACE_ID, psCode)
+        api.wait(5)
+    end
+end
+
+-- 4. Strict Join Handshake (Workspace.CanLoad + RequestData.JoinHandlerReady + ConfirmLoad)
+api.spawn(function()
+    local sess = tostring(api.session())
+    local canLoad = S.workspace and (S.workspace:child("CanLoad") or S.workspace:wait_for_child("CanLoad", 15))
+    local reqData = remotes:child("RequestData") or remotes:wait_for_child("RequestData", 15)
+    local deadline = api.now() + 20.0
+    while api.now() < deadline do
+        if not canLoad and S.workspace then canLoad = S.workspace:child("CanLoad") end
+        if not reqData then reqData = remotes:child("RequestData") end
+        local loadOk = (canLoad ~= nil) and (canLoad:get("Value") == true)
+        local joinReady = (reqData ~= nil) and (reqData:get_attribute("JoinHandlerReady") == true)
+        if loadOk and joinReady then break end
+        api.wait(0.25)
+    end
+    if reqData then pcall(api.fire_server, reqData) end
+    local syncDeadline = api.now() + 10.0
+    local retriedReq = false
+    while api.now() < syncDeadline do
+        if S.serverLoaded or S.dataReady then break end
+        if not retriedReq and (syncDeadline - api.now()) < 5.0 and reqData then
+            retriedReq = true
+            pcall(api.fire_server, reqData)
+        end
+        api.wait(0.25)
+    end
+    if api.recall("qbx_mam_trade_loaded") ~= sess then
+        local confirmLoad = remotes:child("ConfirmLoad")
+        if confirmLoad then pcall(api.fire_server, confirmLoad) end
+        api.remember("qbx_mam_trade_loaded", sess)
+    end
+    S.handshakeDone = true
+end)
+
+-- 5. Track Stats Updater
+local function updateTrackStats()
+    local mg = S.getMineGame()
+    local gems = tonumber(mg.Gems) or 0
+    local dice = tonumber(mg.EnchantDice) or 0
+    local scrolls = tonumber(mg.SummonScrolls) or 0
+    local targetStr = S.trim(tostring(config.TargetUsername or ""))
+    if targetStr == "" then targetStr = "Any" end
+
+    S.setStat("Phase", S.phase)
+    S.setStat("Target", targetStr)
+    S.setStat("UnitsReturned", S.unitsReturnedCount)
+    S.setStat("ItemsSent", S.itemsSentCount)
+    S.setStat("IndexClaimed", S.indexClaimedCount)
+    S.setStat("Gems", gems)
+    S.setStat("Dice", dice)
+    S.setStat("Scrolls", scrolls)
+    S.setStat("TradeComplete", S.tradeComplete and 1 or 0)
+    S.setStatus(S.phase .. " (" .. targetStr .. ")")
+    S.setInfo(string.format("Returned %d | Items %d | Gems %d | Dice %d | Scr %d", S.unitsReturnedCount, S.itemsSentCount, gems, dice, scrolls))
+end
+
+local waitStart = api.now()
+while not (S.dataReady and S.handshakeDone) and (api.now() - waitStart) < 30.0 do
+    api.wait(0.25)
+end
+pcall(updateTrackStats)
+
+local lastStatsAt = 0
+while not S.licenseRevoked and not S.tradeComplete do
+    pcall(F.step)
+    local nowTs = api.now()
+    if (nowTs - lastStatsAt) >= 4.0 then
+        lastStatsAt = nowTs
+        pcall(updateTrackStats)
+    end
+    api.wait(1.0)
+end
+pcall(updateTrackStats)

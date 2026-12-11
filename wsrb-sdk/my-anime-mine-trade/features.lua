@@ -1,0 +1,385 @@
+-- QUANTUMBLOXHUB — My Anime Mine Dedicated Trade SDK Engine
+-- Strict 4-Phase Priority:
+--   Phase 1: INDEX_TRADE_BACK (Accept + Immediate Ping-Pong Return Per Session, Zero Leftover Units)
+--   Phase 2: CLAIM_INDEX_REWARDS (Claim All Unlocked Z1-Z16 + Limited/Exclusive/Scaled Index Rewards)
+--   Phase 3: TRADE_ITEMS (Send Selected Items, Default Gems/Dice/Scrolls, 0 = ALL)
+--   Phase 4: COMPLETED (Auto Leave & OFF via api.finish)
+
+local S = require("./state")
+local DATA = S.DATA
+
+local F = {}
+
+local function listContainsCI(list, val)
+    if type(list) ~= "table" or not val then
+        return false
+    end
+    local q = string.lower(tostring(val))
+    for _, v in ipairs(list) do
+        if string.lower(tostring(v)) == q then
+            return true
+        end
+    end
+    return false
+end
+
+local function resolveTargetPlayer()
+    local targetName = string.lower(S.trim(tostring(config.TargetUsername or "")))
+    if targetName == "" or not S.playersSvc then
+        return nil, nil
+    end
+    for _, p in ipairs(S.playersSvc:children()) do
+        if p ~= S.lp and string.lower(p:name()) == targetName then
+            local okUid, uid = pcall(function()
+                return p:get("UserId")
+            end)
+            if okUid and tonumber(uid) then
+                return tonumber(uid), p:name()
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function countMapKeys(tbl)
+    if type(tbl) ~= "table" then return 0 end
+    local c = 0
+    for _ in pairs(tbl) do c = c + 1 end
+    return c
+end
+
+-- Build exact list of Index units to return right now:
+-- Always includes any unit in S.receivedLedger (zero left behind!) + any bag unit matching TradeIndexZones & TradeIndexRarities.
+local function collectEligibleIndexUnits(mg)
+    if config.AutoTradeBackIndex ~= true or type(mg.Characters) ~= "table" then
+        return {}
+    end
+    local rarFilters = type(config.TradeIndexRarities) == "table" and config.TradeIndexRarities or {}
+    local hasRar = #rarFilters > 0
+    local zoneFilters = type(config.TradeIndexZones) == "table" and config.TradeIndexZones or {}
+    local hasZone = #zoneFilters > 0
+    local qtyMode = math.max(0, math.floor(tonumber(config.TradeIndexQuantity) or 0))
+
+    local list = {}
+    for rawKey, rawCnt in pairs(mg.Characters) do
+        local qty = math.floor(tonumber(rawCnt) or 0)
+        if type(rawKey) == "string" and qty > 0 then
+            local ledgerQty = tonumber(S.receivedLedger[rawKey]) or 0
+            local cname = S.parseCharStack(rawKey)
+            local rar, cZone = S.getCharMeta(cname)
+            local rarOk = (not hasRar) or listContainsCI(rarFilters, rar)
+            local zoneOk = (not hasZone) or (cZone ~= nil and listContainsCI(zoneFilters, cZone))
+            if ledgerQty > 0 then
+                -- Priority: return every received unit immediately (zero units left behind!)
+                local sendQty = math.min(qty, (qtyMode <= 0) and qty or math.max(ledgerQty, qtyMode))
+                if sendQty > 0 then
+                    table.insert(list, { key = rawKey, qty = sendQty, priority = 1 })
+                end
+            elseif rarOk and zoneOk then
+                local sendQty = (qtyMode <= 0) and qty or math.min(qty, qtyMode)
+                if sendQty > 0 then
+                    table.insert(list, { key = rawKey, qty = sendQty, priority = 2 })
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.priority ~= b.priority then return a.priority < b.priority end
+        return a.key < b.key
+    end)
+    return list
+end
+
+local function collectEligibleItems(mg)
+    if config.AutoTradeItems ~= true then
+        return {}
+    end
+    local itemsList = type(config.TradeItemsToSend) == "table" and config.TradeItemsToSend or {}
+    if #itemsList == 0 then
+        return {}
+    end
+    local reqAmt = math.max(0, math.floor(tonumber(config.TradeItemAmount) or 0))
+    local out = {}
+    for _, itemName in ipairs(itemsList) do
+        if type(itemName) == "string" and itemName ~= "" then
+            local have = (type(mg.Items) == "table" and tonumber(mg.Items[itemName]))
+                or (type(mg.Potions) == "table" and tonumber(mg.Potions[itemName]))
+                or (itemName == "Gems" and tonumber(mg.Gems))
+                or (itemName == "Enchanted Dice" and tonumber(mg.EnchantDice))
+                or (itemName == "Summon Scroll" and tonumber(mg.SummonScrolls))
+                or 0
+            local avail = math.floor(have)
+            local desired = 0
+            if reqAmt <= 0 then
+                desired = avail
+            else
+                local alreadySent = tonumber(S.sentItemsLedger[itemName]) or 0
+                local remainingGoal = math.max(0, reqAmt - alreadySent)
+                desired = math.min(avail, remainingGoal)
+            end
+            if desired > 0 then
+                table.insert(out, { name = itemName, qty = desired })
+            end
+        end
+    end
+    return out
+end
+
+-- Phase 2: Full Index Rewards Sweep (Z1..Z16 + Limited/Exclusive/Scaled, tiers "1" & "2", R1 & R2, 0.65s spacing)
+local function runIndexClaimSweep(mg)
+    if config.AutoClaimIndexRewards ~= true then
+        return false
+    end
+    local discMap = (type(mg.Found) == "table" and next(mg.Found) ~= nil and mg.Found)
+        or (type(mg.CharacterIndex) == "table" and next(mg.CharacterIndex) ~= nil and mg.CharacterIndex)
+        or (type(mg.Index) == "table" and next(mg.Index) ~= nil and mg.Index)
+        or nil
+    if type(discMap) ~= "table" then
+        return false
+    end
+    local totalFound = 0
+    for _, val in pairs(discMap) do
+        if val == true or (tonumber(val) or 0) > 0 then
+            totalFound = totalFound + 1
+        end
+    end
+    if S.lastIndexFoundCount ~= nil and totalFound > S.lastIndexFoundCount then
+        for ck in pairs(S.cooldowns) do
+            if type(ck) == "string" and ck:sub(1, 5) == "idxr:" then
+                S.cooldowns[ck] = nil
+            end
+        end
+    end
+    S.lastIndexFoundCount = totalFound
+
+    local claimedMap = type(mg.IndexRewards) == "table" and mg.IndexRewards
+        or (type(mg.IndexClaimed) == "table" and mg.IndexClaimed)
+        or {}
+
+    local categories = {}
+    for i = 1, 16 do
+        table.insert(categories, "Z" .. tostring(i))
+    end
+    table.insert(categories, "Limited")
+    table.insert(categories, "Exclusive")
+    table.insert(categories, "Scaled")
+
+    local sentAny = false
+    local sentCount = 0
+    local tierKeys = { "1", "2" }
+    for _, catKey in ipairs(categories) do
+        if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+            break
+        end
+        local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
+        for _, tKey in ipairs(tierKeys) do
+            if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+                break
+            end
+            local tierTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
+            if tierTbl ~= true then
+                for rIdx = 1, 2 do
+                    if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+                        break
+                    end
+                    local rKey = "R" .. tostring(rIdx)
+                    local already = type(tierTbl) == "table"
+                        and (tierTbl[rKey] == true or tierTbl[rIdx] == true or tierTbl[tostring(rIdx)] == true)
+                    local sig = catKey .. ":" .. tKey .. ":" .. tostring(rIdx)
+                    local cdKey = "idxr:" .. sig
+                    if not already and not S.indexSkipPermanent[sig] and not S.isCooling(cdKey) then
+                        S.setCooldown(cdKey, 180)
+                        S.sendGameEvent("MineIndexClaim", catKey, tKey, rIdx)
+                        sentAny = true
+                        sentCount = sentCount + 1
+                        api.wait(0.65)
+                    end
+                end
+            end
+        end
+    end
+    return sentAny
+end
+
+local function handleActiveTradeSession(mg, indexUnits, itemEntries, canTradeItems)
+    local s = S.currentTradeSession
+    if type(s) ~= "table" or not s.SessionId then
+        return
+    end
+    if S.currentTradeUpdatedAt and (api.now() - S.currentTradeUpdatedAt) > 90 then
+        S.currentTradeSession = nil
+        S.currentTradeUpdatedAt = nil
+        S.activeOutgoingTradeTargetId = nil
+        return
+    end
+
+    local stage = tostring(s.Stage or "negotiate")
+    local giveMap = type(s.Give) == "table" and s.Give or {}
+    local stagedNew = false
+
+    if stage == "negotiate" and not s.MeReady and not S.isCooling("trade_offer") then
+        -- Priority 1: Stage Index Units FIRST (up to 8 slots)
+        if #indexUnits > 0 and countMapKeys(giveMap) < 8 then
+            for _, u in ipairs(indexUnits) do
+                if not giveMap[u.key] then
+                    S.setCooldown("trade_offer", 0.55)
+                    S.sendGameEvent("MineTradeSetItem", u.key, u.qty, s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
+                    stagedNew = true
+                    break
+                end
+            end
+        -- Priority 3: Stage Items ONLY when Phase 1 & Phase 2 are complete (canTradeItems == true)
+        elseif canTradeItems and #itemEntries > 0 and countMapKeys(giveMap) < 8 then
+            for _, it in ipairs(itemEntries) do
+                if not giveMap[it.name] then
+                    S.setCooldown("trade_offer", 0.55)
+                    S.sendGameEvent("MineTradeSetItem", it.name, it.qty, s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
+                    stagedNew = true
+                    break
+                end
+            end
+        end
+    end
+
+    if stagedNew then
+        return
+    end
+
+    -- Partner offer-staging guard: wait 1.0s after partner finishes staging before Ready/Confirm
+    local partnerSettled = (api.now() - (S.partnerOfferChangedAt or 0)) >= 1.0
+    if config.AutoAcceptTrade == true or #indexUnits > 0 or (canTradeItems and #itemEntries > 0) then
+        if stage == "negotiate" and not s.MeReady and partnerSettled and not S.isCooling("trade_ready") then
+            S.setCooldown("trade_ready", 1.5)
+            S.sendGameEvent("MineTradeReady", true, s.SessionId, s.Revision)
+        elseif stage == "confirm" and not s.MeConfirmed and not S.isCooling("trade_confirm") then
+            S.setCooldown("trade_confirm", 1.5)
+            S.sendGameEvent("MineTradeConfirm", s.SessionId, s.Revision)
+        end
+    end
+end
+
+local doneCandidateSince = 0
+
+function F.step()
+    if S.licenseRevoked or S.tradeComplete or not (S.handshakeDone and S.dataReady) then
+        return
+    end
+
+    local mg = S.getMineGame()
+    local targetUid, targetLabel = resolveTargetPlayer()
+    local targetLower = string.lower(S.trim(tostring(config.TargetUsername or "")))
+
+    -- Prune expired pending requests (>25s)
+    local nowT = api.now()
+    for i = #S.pendingTradeRequests, 1, -1 do
+        if nowT - (S.pendingTradeRequests[i].ReceivedAt or 0) > 25 then
+            table.remove(S.pendingTradeRequests, i)
+        end
+    end
+
+    -- FIFO Accept incoming trade from TargetUsername (or any if TargetUsername is empty)
+    if config.AutoAcceptTrade == true and not S.currentTradeSession and #S.pendingTradeRequests > 0 then
+        local req = table.remove(S.pendingTradeRequests, 1)
+        local senderLower = string.lower(tostring(req.SenderName or ""))
+        if targetLower == "" or senderLower == targetLower then
+            doneCandidateSince = 0
+            S.lastTradeActivityAt = nowT
+            S.sendGameEvent("MineTradeRespond", true, req.RequestId)
+            return
+        end
+    end
+
+    local indexUnits = collectEligibleIndexUnits(mg)
+    local itemEntries = collectEligibleItems(mg)
+    local indexQuietFor = nowT - (S.lastIndexActivityAt or 0)
+    local indexDone = (#indexUnits == 0) and (indexQuietFor >= 12)
+
+    -- If currently inside a trade session, handle it immediately
+    if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
+        doneCandidateSince = 0
+        if #indexUnits > 0 then
+            S.phase = "Index Trade Back"
+        elseif indexDone and S.indexRewardsSweepDone and #itemEntries > 0 then
+            S.phase = "Trading Items"
+        else
+            S.phase = "Accepting Trade"
+        end
+        handleActiveTradeSession(mg, indexUnits, itemEntries, indexDone and S.indexRewardsSweepDone == true)
+        return
+    end
+
+    -- PHASE 1: INDEX TRADE BACK (Immediate Ping-Pong Per Session — never wait for all zones!)
+    if #indexUnits > 0 then
+        doneCandidateSince = 0
+        S.indexRewardsSweepDone = false
+        S.phase = "Index Trade Back"
+        if targetUid and not S.isCooling("trade_req") then
+            S.setCooldown("trade_req", 5)
+            S.activeOutgoingTradeTargetId = targetUid
+            S.sendGameEvent("MineTradeRequest", targetUid)
+        end
+        return
+    end
+
+    -- Wait for TargetUsername to be in server before declaring completion
+    if targetLower ~= "" and not targetUid then
+        doneCandidateSince = 0
+        S.phase = "Waiting Target"
+        return
+    end
+
+    -- Wait brief settle window after last Index trade so Main Acc can send next Index batch without interruption
+    if not indexDone then
+        doneCandidateSince = 0
+        S.phase = "Waiting Next Batch"
+        return
+    end
+
+    -- PHASE 2: CLAIM ALL INDEX REWARDS BEFORE TRADING ITEMS
+    if config.AutoClaimIndexRewards == true and not S.indexRewardsSweepDone then
+        doneCandidateSince = 0
+        S.phase = "Claiming Index"
+        local claimedMore = runIndexClaimSweep(mg)
+        if not claimedMore then
+            S.indexRewardsSweepDone = true
+        end
+        return
+    end
+    if config.AutoClaimIndexRewards ~= true then
+        S.indexRewardsSweepDone = true
+    end
+
+    -- PHASE 3: TRADE ITEMS (0 = ALL)
+    if #itemEntries > 0 then
+        doneCandidateSince = 0
+        S.phase = "Trading Items"
+        if targetUid and not S.isCooling("trade_req") then
+            S.setCooldown("trade_req", 5)
+            S.activeOutgoingTradeTargetId = targetUid
+            S.sendGameEvent("MineTradeRequest", targetUid)
+        end
+        return
+    end
+
+    -- PHASE 4: COMPLETED -> Double-verify 8s with 0 units, 0 claims, 0 items -> Auto Leave & OFF
+    if doneCandidateSince == 0 then
+        doneCandidateSince = nowT
+        S.phase = "Verifying Done"
+        return
+    end
+    if (nowT - doneCandidateSince) < 8 then
+        S.phase = "Verifying Done"
+        return
+    end
+
+    S.phase = "Completed"
+    S.tradeComplete = true
+    S.setStat("Phase", "Completed")
+    S.setStat("TradeComplete", 1)
+    S.setStatus("All Trades Complete")
+    if config.AutoLeaveWhenDone == true then
+        pcall(api.finish, "All trades complete")
+    end
+end
+
+return F

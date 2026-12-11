@@ -1,0 +1,483 @@
+-- QUANTUMBLOXHUB — My Anime Mine Trade SDK Runtime State & Wire Sync
+
+local DATA = require("./data")
+
+local M = {}
+
+local rs = api.service("ReplicatedStorage")
+local workspace = api.service("Workspace")
+local playersSvc = api.service("Players")
+local lp = api.local_player()
+
+M.rs = rs
+M.workspace = workspace
+M.playersSvc = playersSvc
+M.lp = lp
+M.DATA = DATA
+
+M.d2 = {
+    Money = 0,
+    MineGame = {
+        CurrentZone = 1,
+        UnlockedZones = { Z1 = true },
+        Characters = {},
+        Items = {},
+        Potions = {},
+        Found = {},
+        IndexRewards = {},
+    },
+}
+
+M.dataReady = false
+M.serverLoaded = false
+M.handshakeDone = false
+M.licenseRevoked = false
+
+M.currentTradeSession = nil
+M.currentTradeUpdatedAt = nil
+M.partnerOfferSig = ""
+M.partnerOfferChangedAt = 0
+M.pendingTradeRequests = {}
+M.activeOutgoingTradeTargetId = nil
+
+-- Anti-Unit-Left-Behind Ledger: tracks every character stack received from TargetUsername
+M.receivedLedger = {}
+M.sentItemsLedger = {}
+M.indexSkipPermanent = {}
+M.cooldowns = {}
+
+M.unitsReturnedCount = 0
+M.itemsSentCount = 0
+M.indexClaimedCount = 0
+M.lastTradeActivityAt = api.now()
+M.lastIndexActivityAt = api.now()
+M.phase = "Waiting Target"
+M.tradeComplete = false
+
+local statCache = {}
+local lastStatus = ""
+local lastInfo = ""
+local evNextSlotAt = 0
+
+function M.trim(s)
+    if type(s) ~= "string" then
+        return ""
+    end
+    return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+function M.setStat(name, val)
+    if statCache[name] == val then
+        return
+    end
+    statCache[name] = val
+    pcall(api.set_stat, name, val)
+end
+
+function M.setStatus(text)
+    local clean = tostring(text or ""):sub(1, 80)
+    if clean == "" or clean == lastStatus then
+        return
+    end
+    lastStatus = clean
+    pcall(api.set_status, clean)
+end
+
+function M.setInfo(text)
+    local clean = tostring(text or ""):sub(1, 100)
+    if clean == lastInfo then
+        return
+    end
+    lastInfo = clean
+    pcall(api.set_info, clean)
+end
+
+function M.isCooling(key)
+    return (M.cooldowns[key] or 0) > api.now()
+end
+
+function M.setCooldown(key, sec)
+    M.cooldowns[key] = api.now() + (tonumber(sec) or 5)
+end
+
+function M.getMineGame()
+    if type(M.d2) ~= "table" then
+        M.d2 = {}
+    end
+    if type(M.d2.MineGame) ~= "table" then
+        M.d2.MineGame = {}
+    end
+    return M.d2.MineGame
+end
+
+function M.getZoneNum(mg)
+    local g = mg or M.getMineGame()
+    local cur = g.CurrentZone
+    if type(cur) == "number" then
+        return math.max(1, math.floor(cur))
+    end
+    local parsed = tonumber(tostring(cur or ""):match("(%d+)"))
+    return parsed and math.max(1, math.floor(parsed)) or 1
+end
+
+function M.parseCharStack(key)
+    if type(key) ~= "string" then
+        return "", 1, nil, 1, 1
+    end
+    local parts = {}
+    for seg in (key .. "|"):gmatch("([^|]*)|") do
+        table.insert(parts, seg)
+    end
+    local name = parts[1] or key
+    local lv = tonumber(parts[2]) or 1
+    local var = (parts[3] ~= nil and parts[3] ~= "" and parts[3] ~= "Normal") and parts[3] or nil
+    local spd = tonumber(parts[4]) or 1
+    local mspd = tonumber(parts[5]) or 1
+    return name, lv, var, spd, mspd
+end
+
+function M.getCharMeta(name)
+    local meta = DATA.CHARS and DATA.CHARS[name]
+    if type(meta) == "table" then
+        local z = meta.z
+        if not z and tonumber(meta.t) and tonumber(meta.t) > 1 then
+            local zNum = math.max(1, math.min(16, math.floor((tonumber(meta.t) - 1) / 8) + 1))
+            z = "Z" .. tostring(zNum)
+        end
+        return meta.r or "Common", z
+    end
+    return "Common", nil
+end
+
+local function deepMerge(dst, src)
+    if type(dst) ~= "table" or type(src) ~= "table" then
+        return src
+    end
+    for k, v in pairs(src) do
+        if type(v) == "table" and type(dst[k]) == "table" then
+            deepMerge(dst[k], v)
+        else
+            dst[k] = v
+        end
+    end
+    return dst
+end
+
+local function resolveFromRoot(pathArr)
+    if type(pathArr) ~= "table" then
+        return nil, true
+    end
+    local cur = M.d2
+    local startIdx = 1
+    if pathArr[1] == "Players" then
+        local okUid, myUid = pcall(api.get, lp, "UserId")
+        if okUid and myUid ~= nil and pathArr[2] ~= nil and tostring(pathArr[2]) ~= tostring(myUid) then
+            return nil, true
+        end
+        startIdx = 3
+        if pathArr[3] == "Data" then
+            startIdx = 4
+        end
+    elseif pathArr[1] == "Data" then
+        startIdx = 2
+    else
+        return nil, true
+    end
+    for i = startIdx, #pathArr do
+        local k = pathArr[i]
+        if type(cur[k]) ~= "table" then
+            cur[k] = {}
+        end
+        cur = cur[k]
+    end
+    return cur, false
+end
+
+local function unwrapWireRefs(val, depth)
+    if (depth or 0) > 6 or type(val) ~= "table" then
+        return val
+    end
+    if type(val.ServerLocalReference) == "table" then
+        local resolved = resolveFromRoot(val.ServerLocalReference)
+        if type(resolved) == "table" then
+            return resolved
+        end
+        return {}
+    end
+    for k, v in pairs(val) do
+        if type(v) == "table" then
+            val[k] = unwrapWireRefs(v, (depth or 0) + 1)
+        end
+    end
+    return val
+end
+
+local function computeOfferSig(tbl)
+    if type(tbl) ~= "table" then
+        return ""
+    end
+    local parts = {}
+    for k, v in pairs(tbl) do
+        table.insert(parts, tostring(k) .. "=" .. tostring(v))
+    end
+    table.sort(parts)
+    return table.concat(parts, ";")
+end
+
+local function recordSessionCompletion(prevSess)
+    if type(prevSess) ~= "table" then
+        return
+    end
+    -- Record any character stacks received from partner into anti-leftover ledger
+    local getMap = type(prevSess.Get) == "table" and prevSess.Get or (type(prevSess.Receive) == "table" and prevSess.Receive or nil)
+    if type(getMap) == "table" then
+        for k, qty in pairs(getMap) do
+            local n = math.floor(tonumber(qty) or 0)
+            if type(k) == "string" and n > 0 then
+                local cname = M.parseCharStack(k)
+                if (DATA.CHARS and DATA.CHARS[cname]) or k:find("|", 1, true) then
+                    M.receivedLedger[k] = (M.receivedLedger[k] or 0) + n
+                    M.lastIndexActivityAt = api.now()
+                end
+            end
+        end
+    end
+    -- Record units & items we gave in this completed trade
+    local giveMap = type(prevSess.Give) == "table" and prevSess.Give or nil
+    if type(giveMap) == "table" and (prevSess.Stage == "confirm" or prevSess.MeConfirmed == true) then
+        for k, qty in pairs(giveMap) do
+            local n = math.floor(tonumber(qty) or 0)
+            if type(k) == "string" and n > 0 then
+                local cname = M.parseCharStack(k)
+                if (DATA.CHARS and DATA.CHARS[cname]) or k:find("|", 1, true) then
+                    M.unitsReturnedCount = M.unitsReturnedCount + n
+                    if M.receivedLedger[k] then
+                        M.receivedLedger[k] = math.max(0, M.receivedLedger[k] - n)
+                        if M.receivedLedger[k] <= 0 then
+                            M.receivedLedger[k] = nil
+                        end
+                    end
+                    M.lastIndexActivityAt = api.now()
+                else
+                    M.itemsSentCount = M.itemsSentCount + n
+                    M.sentItemsLedger[k] = (M.sentItemsLedger[k] or 0) + n
+                end
+            end
+        end
+    end
+end
+
+function M.bindRemotes()
+    local remotes = rs and rs:wait_for_child("Remotes", 60)
+    if not remotes then
+        error("[QBX-TRADE] ReplicatedStorage.Remotes not found")
+    end
+    M.remotes = remotes
+    M.gsEvent = remotes:wait_for_child("GamestateEvent", 60)
+    if not M.gsEvent then
+        error("[QBX-TRADE] ReplicatedStorage.Remotes.GamestateEvent not found")
+    end
+
+    local function onSyncPayload(a1, a2, a3)
+        if type(a1) == "table" and type(a1.ServerLocalReference) == "table" then
+            local ref = a1.ServerLocalReference
+            if ref[1] == "Players" and #ref == 1 then
+                local okUid, myUid = pcall(api.get, lp, "UserId")
+                if a2 == nil or (okUid and myUid ~= nil and tostring(a2) ~= tostring(myUid)) then
+                    return
+                end
+                local cleanVal = unwrapWireRefs(a3, 0)
+                if type(cleanVal) == "table" then
+                    local payload = (type(cleanVal.Data) == "table") and cleanVal.Data or cleanVal
+                    if payload.ServerLoaded == true then
+                        M.serverLoaded = true
+                        M.dataReady = true
+                    end
+                    if type(payload.MineGame) == "table" or payload.Gems ~= nil then
+                        M.dataReady = true
+                    end
+                    deepMerge(M.d2, payload)
+                end
+                return
+            end
+            local targetTbl, otherPlayer = resolveFromRoot(ref)
+            if otherPlayer or type(targetTbl) ~= "table" then
+                return
+            end
+            local cleanVal = unwrapWireRefs(a3, 0)
+            if #ref == 2 and ref[1] == "Players" and a2 == "Data" and type(cleanVal) == "table" then
+                if cleanVal.ServerLoaded == true then
+                    M.serverLoaded = true
+                    M.dataReady = true
+                end
+                if type(cleanVal.MineGame) == "table" or cleanVal.Gems ~= nil then
+                    M.dataReady = true
+                end
+                deepMerge(M.d2, cleanVal)
+                return
+            end
+            if a2 ~= nil then
+                if a2 == "ServerLoaded" and cleanVal == true then
+                    M.serverLoaded = true
+                    M.dataReady = true
+                elseif a2 == "MineGame" or a2 == "Gems" or a2 == "Characters" then
+                    M.dataReady = true
+                end
+                if type(cleanVal) == "table" and type(targetTbl[a2]) == "table" then
+                    deepMerge(targetTbl[a2], cleanVal)
+                else
+                    targetTbl[a2] = cleanVal
+                end
+            elseif type(cleanVal) == "table" then
+                deepMerge(targetTbl, cleanVal)
+            end
+            return
+        end
+        if type(a1) == "table" and (a1.MineGame ~= nil or a1.Money ~= nil) then
+            deepMerge(M.d2, unwrapWireRefs(a1, 0))
+            M.dataReady = true
+        end
+    end
+
+    local sync1 = remotes:wait_for_child("ClientStateSync", 20)
+    if sync1 then
+        sync1:on(function(...)
+            pcall(onSyncPayload, ...)
+        end)
+    end
+    local sync2 = remotes:child("ClientStateSyncV2")
+    if sync2 then
+        sync2:on(function(...)
+            pcall(onSyncPayload, ...)
+        end)
+    end
+
+    M.gsEvent:on(function(evName, ...)
+        if evName == "PlayerDataReloaded" then
+            local snap, keyList = ...
+            if type(snap) == "table" then
+                if type(keyList) == "table" then
+                    for _, k in ipairs(keyList) do
+                        if snap[k] ~= nil then
+                            M.d2[k] = unwrapWireRefs(snap[k], 0)
+                        end
+                    end
+                else
+                    deepMerge(M.d2, unwrapWireRefs(snap, 0))
+                end
+                M.dataReady = true
+            end
+        elseif evName == "MineTradeSync" then
+            local sess = ...
+            if type(sess) == "table" and sess.SessionId then
+                local getSig = computeOfferSig(sess.Get or sess.Receive)
+                if getSig ~= M.partnerOfferSig then
+                    M.partnerOfferSig = getSig
+                    M.partnerOfferChangedAt = api.now()
+                end
+                M.currentTradeSession = sess
+                M.currentTradeUpdatedAt = api.now()
+                M.lastTradeActivityAt = api.now()
+                M.activeOutgoingTradeTargetId = nil
+                table.clear(M.pendingTradeRequests)
+            elseif sess == nil or sess == false then
+                if M.currentTradeSession then
+                    recordSessionCompletion(M.currentTradeSession)
+                end
+                M.currentTradeSession = nil
+                M.currentTradeUpdatedAt = nil
+                M.partnerOfferSig = ""
+                M.lastTradeActivityAt = api.now()
+            end
+        elseif evName == "MineTradeShowRequest" then
+            local senderName, senderUid, reqId = ...
+            local entry = nil
+            if type(senderName) == "table" and senderName.RequestId then
+                entry = {
+                    SenderName = tostring(senderName.SenderName or ""),
+                    SenderUserId = tonumber(senderName.SenderUserId),
+                    RequestId = senderName.RequestId,
+                    ReceivedAt = api.now(),
+                }
+            elseif reqId ~= nil then
+                entry = {
+                    SenderName = tostring(senderName or ""),
+                    SenderUserId = tonumber(senderUid),
+                    RequestId = reqId,
+                    ReceivedAt = api.now(),
+                }
+            end
+            if entry and not M.currentTradeSession then
+                for i = #M.pendingTradeRequests, 1, -1 do
+                    local old = M.pendingTradeRequests[i]
+                    if old.RequestId == entry.RequestId or (entry.SenderUserId and old.SenderUserId == entry.SenderUserId) then
+                        table.remove(M.pendingTradeRequests, i)
+                    end
+                end
+                if #M.pendingTradeRequests >= 10 then
+                    table.remove(M.pendingTradeRequests, 1)
+                end
+                table.insert(M.pendingTradeRequests, entry)
+                M.lastTradeActivityAt = api.now()
+            end
+        elseif evName == "MineTradeCancelRequest" then
+            local reqId = ...
+            for i = #M.pendingTradeRequests, 1, -1 do
+                if reqId == nil or M.pendingTradeRequests[i].RequestId == reqId then
+                    table.remove(M.pendingTradeRequests, i)
+                end
+            end
+        elseif evName == "MineTradeClosed" then
+            if M.currentTradeSession then
+                recordSessionCompletion(M.currentTradeSession)
+            end
+            M.currentTradeSession = nil
+            M.currentTradeUpdatedAt = nil
+            M.partnerOfferSig = ""
+            M.activeOutgoingTradeTargetId = nil
+            M.lastTradeActivityAt = api.now()
+        elseif evName == "MineIndexRewardView" then
+            local res = ...
+            if type(res) == "table" and res.t == "claim" and res.category and res.key and res.reward then
+                local sig = tostring(res.category) .. ":" .. tostring(res.key) .. ":" .. tostring(res.reward)
+                if res.ok == true then
+                    local mg = M.getMineGame()
+                    mg.IndexRewards = type(mg.IndexRewards) == "table" and mg.IndexRewards or {}
+                    mg.IndexRewards[res.category] = type(mg.IndexRewards[res.category]) == "table" and mg.IndexRewards[res.category] or {}
+                    mg.IndexRewards[res.category][tostring(res.key)] = type(mg.IndexRewards[res.category][tostring(res.key)]) == "table" and mg.IndexRewards[res.category][tostring(res.key)] or {}
+                    mg.IndexRewards[res.category][tostring(res.key)]["R" .. tostring(res.reward)] = true
+                    M.indexClaimedCount = M.indexClaimedCount + 1
+                elseif res.wait == true then
+                    M.setCooldown("idxr:" .. sig, 3)
+                else
+                    local rsn = string.lower(tostring(res.reason or ""))
+                    if rsn:find("does not exist", 1, true) then
+                        M.indexSkipPermanent[sig] = true
+                    else
+                        M.setCooldown("idxr:" .. sig, 120)
+                    end
+                end
+            end
+        end
+    end)
+
+    return remotes
+end
+
+function M.sendGameEvent(eventName, ...)
+    if not M.gsEvent then
+        return false, "GamestateEvent unavailable"
+    end
+    local now = api.now()
+    local slotAt = math.max(now, evNextSlotAt)
+    local spacing = (tostring(eventName):sub(1, 9) == "MineTrade") and 0.18 or 0.22
+    evNextSlotAt = slotAt + spacing
+    local waitDur = slotAt - now
+    if waitDur > 0.01 then
+        api.wait(waitDur)
+    end
+    local ok, err = pcall(api.fire_server, M.gsEvent, eventName, ...)
+    return ok, ok and nil or tostring(err)
+end
+
+return M
