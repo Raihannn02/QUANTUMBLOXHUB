@@ -8,7 +8,7 @@
   "sections": [
     {
       "title": "License & Server",
-      "help": "Redeem your QUANTUMBLOXHUB key first. Enter your Main Account Roblox username, optional Private Server link, and enable Auto Leave when all trades complete."
+      "help": "Redeem your QUANTUMBLOXHUB key first. Enter your target Roblox username, optional Private Server link, and enable Auto Leave when all trades complete."
     },
     {
       "title": "Auto Trade Index",
@@ -29,7 +29,7 @@
     },
     {
       "key": "TargetUsername",
-      "label": "Target Roblox Username (Main Acc)",
+      "label": "Target Roblox Username",
       "kind": "text",
       "format": "username",
       "default": "",
