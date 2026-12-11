@@ -623,16 +623,20 @@ local function runRewardsPass()
         local dq = type(mg.DailyQuests) == "table" and mg.DailyQuests or nil
         local claimedDq = false
         if dq then
-            local slots = type(dq.Slots) == "table" and dq.Slots or dq
+            local slots = type(dq.Slots) == "table" and dq.Slots
+                or (type(dq.Quests) == "table" and dq.Quests)
+                or (type(dq.Tasks) == "table" and dq.Tasks)
+                or dq
             for slotKey, entry in pairs(slots) do
-                if type(entry) == "table" and entry.Claimed ~= true then
-                    local prog = tonumber(entry.Progress or entry.Current or entry.Count) or 0
-                    local goal = tonumber(entry.Goal or entry.Target or entry.Required) or 0
-                    if goal > 0 and prog >= goal and not S.isCooling("dq:" .. tostring(slotKey)) then
+                if type(entry) == "table" and entry.Claimed ~= true and entry.C ~= true then
+                    local prog = tonumber(entry.Progress or entry.P or entry.Current or entry.Count) or 0
+                    local goal = tonumber(entry.Goal or entry.G or entry.Target or entry.Required) or 0
+                    local isDone = entry.Done == true or entry.Completed == true or (goal > 0 and prog >= goal)
+                    if isDone and not S.isCooling("dq:" .. tostring(slotKey)) then
                         S.setCooldown("dq:" .. tostring(slotKey), 30)
                         S.sendGameEvent("MineDailyQuestClaim", slotKey)
                         claimedDq = true
-                        api.wait(0.28)
+                        api.wait(0.35)
                     end
                 end
             end
@@ -640,16 +644,18 @@ local function runRewardsPass()
         S.setCooldown("claim_dq", claimedDq and 10 or 45)
     end
     if S.isControlEnabled("autoDailySpin", config.AutoClaimRewards) and not S.isCooling("daily_spin") then
-        local nextAt = type(mg.DailySpin) == "table" and tonumber(mg.DailySpin.NextAt) or 0
+        local ds = type(mg.DailySpin) == "table" and mg.DailySpin or {}
+        local nextAt = tonumber(ds.NextAt) or 0
+        local extraSpins = tonumber(ds.Spins or ds.FreeSpins or ds.Count) or 0
         local nowUnix = api.time()
-        if nextAt <= nowUnix then
+        if nextAt <= nowUnix or extraSpins > 0 then
             S.sendGameEvent("MineDailySpin")
-            S.setCooldown("daily_spin", 90)
+            S.setCooldown("daily_spin", extraSpins > 1 and 5 or 90)
         else
             S.setCooldown("daily_spin", math.min(300, math.max(30, nextAt - nowUnix)))
         end
     end
-    -- 2. Auto Claim Index Rewards (all unlocked tiers 1..5 & all reward slots 1..3 per category; auto-retries when new units are discovered)
+    -- 2. Auto Claim Index Rewards (Z1..highestUnlocked + Limited/Exclusive/Scaled, tiers "1" & "2", R1 & R2, 0.65s spacing)
     if S.isControlEnabled("autoClaimIndexRewards", config.AutoClaimIndexRewards) and not S.isCooling("claim_index") then
         local discMap = (type(mg.Found) == "table" and next(mg.Found) ~= nil and mg.Found)
             or (type(mg.CharacterIndex) == "table" and next(mg.CharacterIndex) ~= nil and mg.CharacterIndex)
@@ -660,40 +666,13 @@ local function runRewardsPass()
             or {}
         local sentIdx = 0
         if type(discMap) == "table" then
-            -- Precompute total known characters per category once
-            if not S.indexCatTotals then
-                local tots = {}
-                if type(DATA.CHARS) == "table" then
-                    for _, info in pairs(DATA.CHARS) do
-                        if type(info) == "table" then
-                            if type(info.z) == "string" and info.z ~= "" then
-                                tots[info.z] = (tots[info.z] or 0) + 1
-                            end
-                            if info.r == "Limited" or info.r == "Exclusive" or info.r == "Scaled" then
-                                tots[info.r] = (tots[info.r] or 0) + 1
-                            end
-                        end
-                    end
-                end
-                S.indexCatTotals = tots
-            end
-            local catCounts = {}
             local totalFound = 0
-            for charName, val in pairs(discMap) do
+            for _, val in pairs(discMap) do
                 if val == true or (tonumber(val) or 0) > 0 then
                     totalFound = totalFound + 1
-                    local info = DATA.CHARS and DATA.CHARS[charName]
-                    if info then
-                        if type(info.z) == "string" and info.z ~= "" then
-                            catCounts[info.z] = (catCounts[info.z] or 0) + 1
-                        end
-                        if info.r == "Limited" or info.r == "Exclusive" or info.r == "Scaled" then
-                            catCounts[info.r] = (catCounts[info.r] or 0) + 1
-                        end
-                    end
                 end
             end
-            -- If new characters were discovered since last pass, clear index claim cooldowns immediately
+            -- Clear non-permanent index cooldowns immediately whenever a new character is discovered
             if S.lastIndexFoundCount ~= nil and totalFound > S.lastIndexFoundCount then
                 for ck in pairs(S.cooldowns) do
                     if type(ck) == "string" and ck:sub(1, 5) == "idxr:" then
@@ -703,44 +682,50 @@ local function runRewardsPass()
             end
             S.lastIndexFoundCount = totalFound
 
-            local tierThresholds = {
-                { key = "1", minPct = 0.01 },
-                { key = "2", minPct = 0.25 },
-                { key = "3", minPct = 0.50 },
-                { key = "4", minPct = 0.75 },
-                { key = "5", minPct = 0.95 },
-            }
-            for catKey, cnt in pairs(catCounts) do
-                if sentIdx >= 6 then break end
-                if cnt >= 1 then
-                    local totalCat = (S.indexCatTotals and S.indexCatTotals[catKey]) or 0
-                    local pct = (totalCat > 0) and (cnt / totalCat) or 0.5
-                    local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
-                    for _, tInfo in ipairs(tierThresholds) do
-                        if sentIdx >= 6 then break end
-                        if pct >= tInfo.minPct then
-                            local tKey = tInfo.key
-                            local tierClaimedTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
-                            local tierFullyDone = (tierClaimedTbl == true)
-                            if not tierFullyDone then
-                                for rIdx = 1, 3 do
-                                    if sentIdx >= 6 then break end
-                                    local already = (type(tierClaimedTbl) == "table" and (tierClaimedTbl[rIdx] == true or tierClaimedTbl[tostring(rIdx)] == true))
-                                    local cdKey = "idxr:" .. tostring(catKey) .. ":" .. tKey .. ":" .. tostring(rIdx)
-                                    if not already and not S.isCooling(cdKey) then
-                                        S.setCooldown(cdKey, 180)
-                                        S.sendGameEvent("MineIndexClaim", catKey, tKey, rIdx)
-                                        sentIdx = sentIdx + 1
-                                        api.wait(0.28)
-                                    end
-                                end
+            local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
+            local highestZ = S.getZoneNum(mg)
+            for i = 1, #DATA.ZONE_KEYS do
+                local zk = DATA.ZONE_KEYS[i]
+                if unlocked[zk] == true or unlocked[i] == true then
+                    if i > highestZ then highestZ = i end
+                end
+            end
+            local categories = {}
+            for i = 1, math.min(16, math.max(1, highestZ)) do
+                table.insert(categories, "Z" .. tostring(i))
+            end
+            table.insert(categories, "Limited")
+            table.insert(categories, "Exclusive")
+            table.insert(categories, "Scaled")
+
+            local tierKeys = { "1", "2" }
+            for _, catKey in ipairs(categories) do
+                if sentIdx >= 4 then break end
+                local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
+                for _, tKey in ipairs(tierKeys) do
+                    if sentIdx >= 4 then break end
+                    local tierTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
+                    if tierTbl ~= true then
+                        for rIdx = 1, 2 do
+                            if sentIdx >= 4 then break end
+                            local rKey = "R" .. tostring(rIdx)
+                            local already = type(tierTbl) == "table"
+                                and (tierTbl[rKey] == true or tierTbl[rIdx] == true or tierTbl[tostring(rIdx)] == true)
+                            local sig = catKey .. ":" .. tKey .. ":" .. tostring(rIdx)
+                            local cdKey = "idxr:" .. sig
+                            if not already and not (S.indexSkipPermanent and S.indexSkipPermanent[sig]) and not S.isCooling(cdKey) then
+                                S.setCooldown(cdKey, 180)
+                                S.sendGameEvent("MineIndexClaim", catKey, tKey, rIdx)
+                                sentIdx = sentIdx + 1
+                                -- Server enforces "One claim at a time." -> wait 0.65s so every claim succeeds cleanly
+                                api.wait(0.65)
                             end
                         end
                     end
                 end
             end
         end
-        S.setCooldown("claim_index", sentIdx > 0 and 8 or 60)
+        S.setCooldown("claim_index", sentIdx > 0 and 4 or 60)
     end
     if S.isControlEnabled("autoEventClaim", config.AutoEventClaim) and not S.isCooling("event_claim") then
         local did = runEventsClaimPass(mg)
@@ -832,7 +817,7 @@ local function runRewardsPass()
 end
 
 function F.stepFast()
-    if not (S.handshakeDone and S.dataReady) then
+    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
         return
     end
     if S.isControlEnabled("autoTapRock", config.AutoTapRocks) and not S.sellTravelActive then
@@ -861,7 +846,7 @@ function F.stepFast()
 end
 
 function F.stepSlow()
-    if not (S.handshakeDone and S.dataReady) then
+    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
         return
     end
     local mg = S.getMineGame()

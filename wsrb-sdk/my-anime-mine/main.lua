@@ -84,11 +84,8 @@ if accountSeed == 0 then
 end
 accountSeed = math.abs(math.floor(accountSeed))
 
--- Stagger initial verify by 0.5s-5.5s so 20+ restarting accounts never slam proxies simultaneously
-S.setStatus("Verifying license...")
-api.wait(0.5 + ((accountSeed % 11) * 0.5))
-
 local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
+local savedProofTs = tonumber(api.recall("qbx_proof_ts_" .. licenseKey)) or 0
 local verifyHeaders = {
     ["x-license-key"] = licenseKey,
     ["x-qbh-client"] = "wsrb-sdk",
@@ -97,86 +94,112 @@ if savedProof ~= "" then
     verifyHeaders["x-qbh-proof"] = savedProof
 end
 
-local backoffSec = 4
-local retryCount = 0
-while true do
-    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-        key = licenseKey,
-        username = username,
-        proof = savedProof ~= "" and savedProof or nil,
-        clientType = "wsrb-sdk",
-        gameId = "my-anime-mine",
-    }, verifyHeaders, 3)
-
-    if vOk and type(vData) == "table" and vData.valid == true then
-        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-            savedProof = vData.offlineProof
-            verifyHeaders["x-qbh-proof"] = savedProof
-            api.remember("qbx_proof_" .. licenseKey, savedProof)
-        end
-        break
-    end
-
+local function isDefinitiveLicenseReject(vStatus, vData)
     local statusNum = tonumber(vStatus) or 0
     local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
-    local isDefinitiveReject = (statusNum == 400 or statusNum == 401 or statusNum == 403)
+    return (statusNum == 400 or statusNum == 401 or statusNum == 403)
         or reasonCode == "INVALID_KEY"
         or reasonCode == "REVOKED"
         or reasonCode == "UNREDEEMED"
         or reasonCode == "MISSING_KEY"
+end
 
-    if isDefinitiveReject then
-        if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
-            api.remember("qbx_proof_" .. licenseKey, "")
+local function applyLicenseRevoked(vStatus, vData)
+    local statusNum = tonumber(vStatus) or 0
+    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
+    if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
+        api.remember("qbx_proof_" .. licenseKey, "")
+        api.remember("qbx_proof_ts_" .. licenseKey, "0")
+    end
+    local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
+    S.licenseRevoked = true
+    S.setStatus("License failed: " .. reason)
+    S.setStat("License", "Invalid")
+    S.setStat("HealthStatus", "License Invalid")
+    warn("[QBX-SDK] License verification failed: " .. reason)
+end
+
+local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 43200)
+
+if not proofFresh then
+    -- First-time or expired cache: staggered blocking verify with auto-retry on HTTP 0 / transient errors
+    S.setStatus("Verifying license...")
+    api.wait(0.5 + ((accountSeed % 11) * 0.5))
+
+    local backoffSec = 4
+    local retryCount = 0
+    while true do
+        local vOk, vStatus, vData = httpJson(VERIFY_URL, {
+            key = licenseKey,
+            username = username,
+            proof = savedProof ~= "" and savedProof or nil,
+            clientType = "wsrb-sdk",
+            gameId = "my-anime-mine",
+        }, verifyHeaders, 3)
+
+        if vOk and type(vData) == "table" and vData.valid == true then
+            if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+                savedProof = vData.offlineProof
+                verifyHeaders["x-qbh-proof"] = savedProof
+                api.remember("qbx_proof_" .. licenseKey, savedProof)
+            end
+            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+            break
         end
-        local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
-        S.setStatus("License failed: " .. reason)
-        S.setStat("License", "Invalid")
-        S.setStat("HealthStatus", "License Invalid")
-        warn("[QBX-SDK] License verification failed: " .. reason)
-        return
-    end
 
-    -- Transient network/proxy/server error (HTTP 0 / 429 / 5xx / SERVICE_DEGRADED)
-    if savedProof ~= "" then
-        warn("[QBX-SDK] License server busy/network (" .. tostring(reasonCode ~= "" and reasonCode or ("HTTP " .. tostring(statusNum))) .. ") — continuing with cached proof.")
-        break
-    end
+        if isDefinitiveLicenseReject(vStatus, vData) then
+            applyLicenseRevoked(vStatus, vData)
+            return
+        end
 
-    retryCount = retryCount + 1
-    local netDetail = (type(vData) == "table" and vData._netErr) or ("HTTP " .. tostring(statusNum))
-    S.setStatus("Retrying license (network)...")
-    S.setStat("License", "Retrying")
-    S.setStat("HealthStatus", "Retrying")
-    if retryCount == 1 or retryCount % 5 == 0 then
-        warn("[QBX-SDK] Transient license verify error (" .. tostring(netDetail) .. ") — retrying in " .. tostring(backoffSec) .. "s.")
+        -- Transient network/proxy/server error (HTTP 0 / 429 / 5xx / SERVICE_DEGRADED)
+        if savedProof ~= "" then
+            warn("[QBX-SDK] License server busy/network (HTTP " .. tostring(tonumber(vStatus) or 0) .. ") — continuing with cached proof.")
+            break
+        end
+
+        retryCount = retryCount + 1
+        local netDetail = (type(vData) == "table" and vData._netErr) or ("HTTP " .. tostring(tonumber(vStatus) or 0))
+        S.setStatus("Retrying license (network)...")
+        S.setStat("License", "Retrying")
+        S.setStat("HealthStatus", "Retrying")
+        if retryCount == 1 or retryCount % 5 == 0 then
+            warn("[QBX-SDK] Transient license verify error (" .. tostring(netDetail) .. ") — retrying in " .. tostring(backoffSec) .. "s.")
+        end
+        local jitter = ((accountSeed + retryCount) % 5) * 0.5
+        api.wait(backoffSec + jitter)
+        backoffSec = math.min(30, math.floor(backoffSec * 1.8))
     end
-    local jitter = ((accountSeed + retryCount) % 5) * 0.5
-    api.wait(backoffSec + jitter)
-    backoffSec = math.min(30, math.floor(backoffSec * 1.8))
 end
 
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
 
--- Lightweight SDK Presence Ping (1x every 20m — keeps Global SDK Users active count accurate & refreshes proof)
+-- Background License Refresh (async on warm-start after 15-45s jitter, then 1x every 20m for Global SDK Users)
 api.spawn(function()
-    local jitter = accountSeed % 60
-    while true do
-        api.wait(1200 + jitter)
-        jitter = 0
-        local pOk, _, pData = httpJson(VERIFY_URL, {
+    local firstWait = proofFresh and (15 + (accountSeed % 31)) or (1200 + (accountSeed % 60))
+    while not S.licenseRevoked do
+        api.wait(firstWait)
+        firstWait = 1200
+        if S.licenseRevoked then break end
+        local pOk, pStatus, pData = httpJson(VERIFY_URL, {
             key = licenseKey,
             username = username,
             proof = savedProof ~= "" and savedProof or nil,
             clientType = "wsrb-sdk",
             gameId = "my-anime-mine",
         }, verifyHeaders, 2)
-        if pOk and type(pData) == "table" and type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
-            savedProof = pData.offlineProof
-            verifyHeaders["x-qbh-proof"] = savedProof
-            api.remember("qbx_proof_" .. licenseKey, savedProof)
+        if pOk and type(pData) == "table" and pData.valid == true then
+            if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
+                savedProof = pData.offlineProof
+                verifyHeaders["x-qbh-proof"] = savedProof
+                api.remember("qbx_proof_" .. licenseKey, savedProof)
+            end
+            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+        elseif isDefinitiveLicenseReject(pStatus, pData) then
+            applyLicenseRevoked(pStatus, pData)
+            break
         end
     end
 end)

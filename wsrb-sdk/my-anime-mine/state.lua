@@ -63,6 +63,8 @@ M.eventsClaimedCount = 0
 M.healthStatus = "Starting"
 M.sellTravelActive = false
 M.travelSettledAt = 0
+M.licenseRevoked = false
+M.indexSkipPermanent = {}
 M.eventStateCache = {}
 M.cooldowns = {}
 M.nonces = {}
@@ -495,6 +497,29 @@ function M.bindRemotes()
                 local sold = tonumber(res.SoldCount or res.Count) or 1
                 M.oresSoldCount = M.oresSoldCount + sold
                 M.setStat("OresSold", M.oresSoldCount)
+            end
+        elseif evName == "MineIndexRewardView" then
+            local res = ...
+            if type(res) == "table" and res.t == "claim" and res.category and res.key and res.reward then
+                local sig = tostring(res.category) .. ":" .. tostring(res.key) .. ":" .. tostring(res.reward)
+                if res.ok == true then
+                    local mg = M.getMineGame()
+                    mg.IndexRewards = type(mg.IndexRewards) == "table" and mg.IndexRewards or {}
+                    mg.IndexRewards[res.category] = type(mg.IndexRewards[res.category]) == "table" and mg.IndexRewards[res.category] or {}
+                    mg.IndexRewards[res.category][tostring(res.key)] = type(mg.IndexRewards[res.category][tostring(res.key)]) == "table" and mg.IndexRewards[res.category][tostring(res.key)] or {}
+                    mg.IndexRewards[res.category][tostring(res.key)]["R" .. tostring(res.reward)] = true
+                elseif res.wait == true then
+                    -- Server busy ("One claim at a time."): retry shortly
+                    M.setCooldown("idxr:" .. sig, 4)
+                else
+                    local rsn = string.lower(tostring(res.reason or ""))
+                    if rsn:find("does not exist", 1, true) then
+                        M.indexSkipPermanent[sig] = true
+                    else
+                        -- Not enough characters yet: cool down until new character is discovered
+                        M.setCooldown("idxr:" .. sig, 300)
+                    end
+                end
             end
         end
     end)
