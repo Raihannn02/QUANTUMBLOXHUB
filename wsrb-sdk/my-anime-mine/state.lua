@@ -17,6 +17,7 @@ M.DATA = DATA
 
 M.d2 = {
     Money = 0,
+    Mailbox = {},
     MineGame = {
         MinerSlots = 5,
         CurrentZone = 1,
