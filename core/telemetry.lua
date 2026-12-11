@@ -17,12 +17,13 @@ local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
-local DEFAULT_ACTIVE_INTERVAL = 25
-local DEFAULT_IDLE_INTERVAL = 45
-local HEADLESS_ACTIVE_INTERVAL = 45
-local HEADLESS_IDLE_INTERVAL = 90
-local MIN_INTERVAL = 20
-local FULL_SNAPSHOT_MAX_AGE = 180
+local DEFAULT_FALLBACK_ENDPOINTS = {}
+local DEFAULT_ACTIVE_INTERVAL = 35
+local DEFAULT_IDLE_INTERVAL = 75
+local HEADLESS_ACTIVE_INTERVAL = 60
+local HEADLESS_IDLE_INTERVAL = 120
+local MIN_INTERVAL = 25
+local FULL_SNAPSHOT_MAX_AGE = 240
 
 local function createTelemetry(STATE, defaultGameId)
     local genv = type(getgenv) == "function" and getgenv() or _G
@@ -354,19 +355,43 @@ local function createTelemetry(STATE, defaultGameId)
             headers["x-qbh-proof"] = cfg.offlineProof
         end
 
+        local endpoints = { cfg.endpoint }
+        local seenEp = { [cfg.endpoint] = true }
+        local rawConf = type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG or nil
+        if rawConf and type(rawConf.FallbackEndpoints) == "table" then
+            for _, ep in ipairs(rawConf.FallbackEndpoints) do
+                if type(ep) == "string" and ep ~= "" and not seenEp[ep] then
+                    seenEp[ep] = true
+                    table.insert(endpoints, ep)
+                end
+            end
+        end
+        for _, ep in ipairs(DEFAULT_FALLBACK_ENDPOINTS) do
+            if type(ep) == "string" and ep ~= "" and not seenEp[ep] then
+                seenEp[ep] = true
+                table.insert(endpoints, ep)
+            end
+        end
+
         httpInFlight = true
-        local okReq, res = pcall(requestFn, {
-            Url = cfg.endpoint,
-            Method = "POST",
-            Headers = headers,
-            Body = body,
-        })
+        local okReq, res, statusCode, rawBody, isHtmlProxyErr = false, nil, 0, nil, false
+        for _, epUrl in ipairs(endpoints) do
+            okReq, res = pcall(requestFn, {
+                Url = epUrl,
+                Method = "POST",
+                Headers = headers,
+                Body = body,
+            })
+            statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
+            rawBody = (okReq and type(res) == "table") and (res.Body or res.body) or nil
+            local headLow = type(rawBody) == "string" and rawBody:sub(1, 256):lower() or ""
+            isHtmlProxyErr = headLow:find("<html", 1, true) ~= nil or headLow:find("temporarily paused", 1, true) ~= nil
+            if okReq and statusCode >= 200 and statusCode < 300 and not isHtmlProxyErr then
+                break
+            end
+        end
         httpInFlight = false
         body = nil
-
-        local statusCode = (okReq and type(res) == "table") and (tonumber(res.StatusCode) or tonumber(res.status_code) or 200) or 0
-        local rawBody = (okReq and type(res) == "table") and (res.Body or res.body) or nil
-        local isHtmlProxyErr = type(rawBody) == "string" and rawBody:sub(1, 256):lower():find("<html", 1, true) ~= nil
         if okReq and statusCode >= 200 and statusCode < 300 and not isHtmlProxyErr then
             consecutiveErrors = 0
             telemetry.lastPushAt = os.clock()
