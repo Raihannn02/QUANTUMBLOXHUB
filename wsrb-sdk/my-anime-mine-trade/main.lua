@@ -216,17 +216,37 @@ local function parsePrivateServerCode(raw)
     return ""
 end
 
+local function isTargetInServer()
+    local want = string.lower(S.trim(tostring(config.TargetUsername or "")))
+    if want == "" or not S.playersSvc then
+        return false
+    end
+    for _, p in ipairs(S.playersSvc:children()) do
+        if p ~= S.lp and string.lower(p:name()) == want then
+            return true
+        end
+    end
+    return false
+end
+
 local psCode = parsePrivateServerCode(config.PrivateServerUrl)
 if psCode ~= "" then
-    local okPs, inPs = pcall(api.private_server)
-    if not (okPs and inPs == true) then
-        S.setStatus("Joining Private Server...")
-        S.setStat("Phase", "Joining PS")
-        local okJoin, joinErr = pcall(api.join_private_server, PLACE_ID, psCode)
-        if not okJoin then
-            warn("[QBX-TRADE] Private Server join failed: " .. tostring(joinErr))
+    -- Brief wait so Players list replicates before checking whether TargetUsername is already here
+    api.wait(1.5)
+    if not isTargetInServer() then
+        local lastTryTs = tonumber(api.recall("qbx_ps_join_ts_" .. psCode)) or 0
+        local nowTs = math.floor(api.time())
+        -- Always join if we have not joined this PS code in the last 60s (works even when folder has own_private_server=true!)
+        if (nowTs - lastTryTs) >= 60 then
+            api.remember("qbx_ps_join_ts_" .. psCode, tostring(nowTs))
+            S.setStatus("Joining Private Server...")
+            S.setStat("Phase", "Joining PS")
+            local okJoin, joinErr = pcall(api.join_private_server, PLACE_ID, psCode)
+            if not okJoin then
+                warn("[QBX-TRADE] Private Server join failed: " .. tostring(joinErr))
+            end
+            api.wait(6)
         end
-        api.wait(5)
     end
 end
 

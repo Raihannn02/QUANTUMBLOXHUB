@@ -330,6 +330,13 @@ function F.step()
         return
     end
 
+    -- Wait for TargetUsername to be in server before starting Phase 1 / Phase 2 / Phase 3 / Phase 4
+    if targetLower ~= "" and not targetUid then
+        doneCandidateSince = 0
+        S.phase = "Waiting Target"
+        return
+    end
+
     -- PHASE 1: INDEX TRADE BACK (Immediate Ping-Pong Per Session — never wait for all zones!)
     if #indexUnits > 0 then
         doneCandidateSince = 0
@@ -340,13 +347,6 @@ function F.step()
             S.activeOutgoingTradeTargetId = targetUid
             S.sendGameEvent("MineTradeRequest", targetUid)
         end
-        return
-    end
-
-    -- Wait for TargetUsername to be in server before proceeding or declaring completion
-    if targetLower ~= "" and not targetUid then
-        doneCandidateSince = 0
-        S.phase = "Waiting Target"
         return
     end
 
