@@ -51,8 +51,9 @@
       "key": "AutoTapRocks",
       "label": "Auto Tap Rocks",
       "kind": "toggle",
-      "default": true,
-      "section": "Mining Farm"
+      "default": false,
+      "section": "Mining Farm",
+      "help": "Optional: keep OFF for lowest tab cost (~1.0-1.2 tabs); miners break rocks automatically without Plot/Node replication."
     },
     {
       "key": "TapTarget",
@@ -73,7 +74,7 @@
       "min": 0.5,
       "max": 5,
       "step": 0.5,
-      "default": 1,
+      "default": 2,
       "section": "Mining Farm"
     },
     {
@@ -94,31 +95,32 @@
       "key": "AutoSellOres",
       "label": "Auto Sell Ores",
       "kind": "toggle",
-      "default": false,
+      "default": true,
       "section": "Auto Sell"
     },
     {
       "key": "SellInterval",
       "label": "Sell Interval (sec)",
       "kind": "number",
-      "min": 5,
-      "max": 120,
-      "step": 5,
-      "default": 60,
-      "section": "Auto Sell"
+      "min": 15,
+      "max": 300,
+      "step": 15,
+      "default": 90,
+      "section": "Auto Sell",
+      "help": "Higher interval (90-180s) minimizes Hub teleports and keeps tab cost lowest."
     },
     {
       "key": "AutoSellJunk",
       "label": "Also Sell Crate Junk",
       "kind": "toggle",
-      "default": false,
+      "default": true,
       "section": "Auto Sell"
     },
     {
       "key": "AutoSellUnits",
       "label": "Also Sell Bag Characters",
       "kind": "toggle",
-      "default": false,
+      "default": true,
       "section": "Auto Sell"
     },
     {
@@ -386,7 +388,7 @@
       "key": "AutoResearch",
       "label": "Auto Research (Cheapest Node First)",
       "kind": "toggle",
-      "default": false,
+      "default": true,
       "section": "Progress & Trial"
     },
     {
@@ -407,7 +409,7 @@
       "key": "AutoUnlockBestZone",
       "label": "Auto Unlock & Move To Best Zone",
       "kind": "toggle",
-      "default": false,
+      "default": true,
       "section": "Progress & Trial"
     },
     {

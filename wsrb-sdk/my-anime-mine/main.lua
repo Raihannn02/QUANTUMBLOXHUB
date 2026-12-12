@@ -122,61 +122,41 @@ end
 local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 604800)
 
 if not proofFresh then
-    -- 1x License Verification (staggered anti-thundering-herd; never stalls in "Retrying license (network)...")
-    S.setStatus("Verifying license...")
-    api.wait(0.5 + ((accountSeed % 11) * 0.4))
-
-    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-        key = licenseKey,
-        username = username,
-        proof = savedProof ~= "" and savedProof or nil,
-        clientType = "wsrb-sdk",
-        gameId = "my-anime-mine",
-    }, verifyHeaders, 3)
-
-    if vOk and type(vData) == "table" and vData.valid == true then
-        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-            savedProof = vData.offlineProof
-            verifyHeaders["x-qbh-proof"] = savedProof
-            api.remember("qbx_proof_" .. licenseKey, savedProof)
-        end
-        api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-    elseif isDefinitiveLicenseReject(vStatus, vData) then
-        applyLicenseRevoked(vStatus, vData)
-        return
-    else
-        -- Transient network/proxy blip on initial verify: do not stall farming; silently finalize 1x verify in background
-        api.spawn(function()
-            local delays = { 12, 30, 60 }
-            for _, waitSec in ipairs(delays) do
-                api.wait(waitSec + (accountSeed % 7))
-                if S.licenseRevoked then return end
-                local rOk, rStatus, rData = httpJson(VERIFY_URL, {
-                    key = licenseKey,
-                    username = username,
-                    proof = savedProof ~= "" and savedProof or nil,
-                    clientType = "wsrb-sdk",
-                    gameId = "my-anime-mine",
-                }, verifyHeaders, 2)
-                if rOk and type(rData) == "table" and rData.valid == true then
-                    if type(rData.offlineProof) == "string" and rData.offlineProof ~= "" then
-                        savedProof = rData.offlineProof
-                        verifyHeaders["x-qbh-proof"] = savedProof
-                        api.remember("qbx_proof_" .. licenseKey, savedProof)
-                    end
-                    api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-                    return
-                elseif isDefinitiveLicenseReject(rStatus, rData) then
-                    applyLicenseRevoked(rStatus, rData)
-                    return
-                end
-            end
-        end)
-    end
-else
-    -- Already verified 1x: instant warm-start + 1 single silent presence ping in background (zero 20m spam loop)
+    -- 1x License Verification (wide 1-25s stagger for 60-100+ bot fleets; runs asynchronously so farming never stalls on "Verifying license...")
     api.spawn(function()
-        api.wait(15 + (accountSeed % 31))
+        api.wait(1 + (accountSeed % 25))
+        if S.licenseRevoked then return end
+        local delays = { 0, 20, 45 }
+        for _, waitSec in ipairs(delays) do
+            if waitSec > 0 then
+                api.wait(waitSec + (accountSeed % 11))
+            end
+            if S.licenseRevoked then return end
+            local rOk, rStatus, rData = httpJson(VERIFY_URL, {
+                key = licenseKey,
+                username = username,
+                proof = savedProof ~= "" and savedProof or nil,
+                clientType = "wsrb-sdk",
+                gameId = "my-anime-mine",
+            }, verifyHeaders, 2)
+            if rOk and type(rData) == "table" and rData.valid == true then
+                if type(rData.offlineProof) == "string" and rData.offlineProof ~= "" then
+                    savedProof = rData.offlineProof
+                    verifyHeaders["x-qbh-proof"] = savedProof
+                    api.remember("qbx_proof_" .. licenseKey, savedProof)
+                end
+                api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+                return
+            elseif isDefinitiveLicenseReject(rStatus, rData) then
+                applyLicenseRevoked(rStatus, rData)
+                return
+            end
+        end
+    end)
+else
+    -- Already verified 1x: instant warm-start + 1 single silent presence ping spread over 30-180s (zero thundering herd on 100+ bots)
+    api.spawn(function()
+        api.wait(30 + (accountSeed % 151))
         if S.licenseRevoked then return end
         local pOk, pStatus, pData = httpJson(VERIFY_URL, {
             key = licenseKey,
@@ -350,8 +330,12 @@ api.spawn(function()
 end)
 
 while true do
-    pcall(F.stepFast)
-    local tapDelay = math.max(0.85, math.min(5, tonumber(config.TapInterval) or 1.0))
-    local jitter = ((api.now() * 1000) % 7) * 0.01
-    api.wait(tapDelay + jitter)
+    if config.AutoTapRocks == true then
+        pcall(F.stepFast)
+        local tapDelay = math.max(0.85, math.min(5, tonumber(config.TapInterval) or 2.0))
+        local jitter = ((api.now() * 1000) % 7) * 0.01
+        api.wait(tapDelay + jitter)
+    else
+        api.wait(15.0)
+    end
 end
