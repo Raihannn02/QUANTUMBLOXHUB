@@ -141,63 +141,23 @@ function M.init(ctx)
         end
         launched = true
 
-        if not WindUI then
-            WindUI = UI.loadWindUI()
-        end
-        UI.attachNotify(STATE, WindUI)
-
     -- =========================================================================
-    -- Pure-Executor UI Bridge (Avoids Luau Identity 2 Capability Errors)
+    -- Pure-Executor HUD Bridge (Avoids Luau Identity 2 Capability Errors)
     -- =========================================================================
-    local pendingUI = {}
-    local appliedUI = {}
-    local uiTargets = {}
-    local pendingNotifies = {}
+    local hudDirty = true
+    local hudToastQueue = {}
 
-    local function queueUI(key, text)
-        if type(text) == "string" then
-            pendingUI[key] = text
-        end
+    local function queueUI()
+        hudDirty = true
     end
 
     local function queueNotify(title, content, duration)
-        table.insert(pendingNotifies, {
+        table.insert(hudToastQueue, {
             title = tostring(title or "QUANTUMBLOXHUB"),
             content = tostring(content or ""),
             duration = tonumber(duration) or 3,
         })
     end
-
-    local function flushPendingUI()
-        for key, text in pairs(pendingUI) do
-            local target = uiTargets[key]
-            if target and target.SetDesc then
-                if appliedUI[key] ~= text then
-                    local ok = pcall(function()
-                        target:SetDesc(text)
-                    end)
-                    if ok then
-                        appliedUI[key] = text
-                    end
-                end
-                pendingUI[key] = nil
-            end
-        end
-        if #pendingNotifies > 0 then
-            local batch = pendingNotifies
-            pendingNotifies = {}
-            for _, n in ipairs(batch) do
-                STATE.notify(n.title, n.content, n.duration)
-            end
-        end
-    end
-
-    STATE.connect(RunService.RenderStepped, function()
-        if not STATE.alive() then
-            return
-        end
-        flushPendingUI()
-    end)
 
     -- =========================================================================
     -- Safe Game Module Pre-Loader (Official Modules Only — Zero Hooks)
@@ -486,39 +446,7 @@ function M.init(ctx)
     end
 
     local function updateLiveStatusCard()
-        local bots = getOtherPlayersInServer()
-        local batchStr = stats.totalBatches > 0
-            and string.format("%d / %d", stats.currentBatch, stats.totalBatches)
-            or "-"
-        local zonesSel = getOrderedSelectedZones()
-        local zListStr = "None"
-        if #zonesSel > 0 then
-            local keys = {}
-            for _, z in ipairs(zonesSel) do
-                table.insert(keys, z.key)
-            end
-            if #keys <= 6 then
-                zListStr = table.concat(keys, ", ")
-            else
-                zListStr = string.format("%s ... %s (%d zones)", keys[1], keys[#keys], #keys)
-            end
-        end
-        local stateBadge = cfg.running and "RUNNING" or "IDLE"
-
-        queueUI("liveStatus", string.format(
-            "SESSION\n  State  :  %s\n  Stage  :  %s\n\nBOT & QUEUE (PS)\n  Active Bot  :  %s   |   Bots in PS: %d\n  Zone / Batch  :  %s   |   Batch: %s\n  Zones Queue  :  %s\n\nCOUNTERS\n  Sent: %d   •   Returned: %d   •   Items: %d   •   Bots Done: %d",
-            stateBadge,
-            tostring(stats.statusText),
-            tostring(stats.activeBotName),
-            #bots,
-            tostring(stats.currentZoneLabel),
-            batchStr,
-            zListStr,
-            stats.unitsSent,
-            stats.unitsReturned,
-            stats.itemsReceived,
-            stats.botsCompleted
-        ))
+        queueUI()
     end
 
     local function setStatus(msg)
@@ -1501,357 +1429,922 @@ function M.init(ctx)
     end)
 
     -- =========================================================================
-    -- Responsive In-Game WindUI (Windows & Mobile — QuantumBlue Theme)
+    -- Native QUANTUMBLOXHUB HUD UI (100% Aligned with core/hud.lua — Full & Pill)
     -- =========================================================================
-    local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
-    local isMobile = vp.X < 760
-    local winSize = isMobile and UDim2.fromOffset(480, 350) or UDim2.fromOffset(580, 440)
+    local UserInputService = nil
+    pcall(function() UserInputService = game:GetService("UserInputService") end)
 
-    local Window = UI.createWindow(STATE, WindUI, {
-        title = "QUANTUMBLOXHUB",
-        author = "My Anime Mine — Main Trade (PS)",
-        version = MODULE_VERSION,
-        size = winSize,
-        toggleKey = Enum.KeyCode.RightShift,
-    })
+    local COLORS = {
+        Bg = Color3.fromHex("#080D1A"),
+        Header = Color3.fromHex("#0A1020"),
+        Surface = Color3.fromHex("#0F172A"),
+        Card = Color3.fromHex("#0D1528"),
+        Inset = Color3.fromHex("#0B1324"),
+        Border = Color3.fromHex("#1E293B"),
+        AccentCyan = Color3.fromHex("#38BDF8"),
+        PrimaryBlue = Color3.fromHex("#2563EB"),
+        PrimaryHover = Color3.fromHex("#1D4ED8"),
+        TextPrimary = Color3.fromHex("#F8FAFC"),
+        TextSecondary = Color3.fromHex("#CBD5E1"),
+        TextMuted = Color3.fromHex("#94A3B8"),
+        TextDim = Color3.fromHex("#64748B"),
+        Success = Color3.fromHex("#34D399"),
+        SuccessBg = Color3.fromHex("#064E3B"),
+        Warn = Color3.fromHex("#FBBF24"),
+        Danger = Color3.fromHex("#FB7185"),
+    }
 
-    local TabTrade = Window:Tab({
-        Title = "Main Trade (PS)",
-        Icon = "repeat",
-    })
+    local FONT_FAMILY = "rbxasset://fonts/families/GothamSSm.json"
+    local FONTS = {
+        Bold = Font.new(FONT_FAMILY, Enum.FontWeight.Bold),
+        SemiBold = Font.new(FONT_FAMILY, Enum.FontWeight.SemiBold),
+        Medium = Font.new(FONT_FAMILY, Enum.FontWeight.Medium),
+        Regular = Font.new(FONT_FAMILY, Enum.FontWeight.Regular),
+    }
 
-    TabTrade:Section({ Title = "Live Status (Auto Detect PS)", Icon = "activity" })
-    uiTargets.liveStatus = TabTrade:Paragraph({
-        Title = "PS Auto-Trade Monitor",
-        Desc = stats.statusText,
-    })
-    updateLiveStatusCard()
+    local function addCorner(inst, r)
+        local c = Instance.new("UICorner")
+        c.CornerRadius = UDim.new(0, r or 10)
+        c.Parent = inst
+        return c
+    end
 
-    TabTrade:Section({ Title = "Controls", Icon = "play" })
-    TabTrade:Toggle({
-        Title = "Start Auto Trade Index (PS)",
-        Desc = "Automatically detects bots in your Private Server, sends Index units in batches, and receives returns & bot items.",
-        Value = false,
-        Flag = "mam_main_trade_run",
-        Callback = function(state)
-            cfg.running = (state == true)
+    local function addStroke(inst, color, thickness, trans)
+        local s = Instance.new("UIStroke")
+        s.Color = color or COLORS.Border
+        s.Thickness = thickness or 1
+        s.Transparency = trans or 0
+        s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+        s.Parent = inst
+        return s
+    end
+
+    local function styleLabel(lbl, fontFace, size, color, xAlign)
+        lbl.BackgroundTransparency = 1
+        lbl.FontFace = fontFace or FONTS.Medium
+        lbl.TextSize = size or 12
+        lbl.TextColor3 = color or COLORS.TextPrimary
+        lbl.TextXAlignment = xAlign or Enum.TextXAlignment.Left
+    end
+
+    local guiParent = game:GetService("CoreGui")
+    if type(gethui) == "function" then
+        local okH, hui = pcall(gethui)
+        if okH and hui then guiParent = hui end
+    end
+
+    -- Tear down any stale HUD from prior run
+    local oldHud = guiParent:FindFirstChild("QBX_MainTrade_HUD")
+    if oldHud then pcall(function() oldHud:Destroy() end) end
+
+    local hudGui = Instance.new("ScreenGui")
+    hudGui.Name = "QBX_MainTrade_HUD"
+    hudGui.ResetOnSpawn = false
+    hudGui.IgnoreGuiInset = true
+    hudGui.DisplayOrder = 950
+    hudGui.Parent = guiParent
+
+    local logoAsset, isCustomLogo = UI.loadHubLogo()
+    local function createLogoIcon(parent, px)
+        local holder = Instance.new("Frame")
+        holder.Size = UDim2.fromOffset(px, px)
+        holder.BackgroundColor3 = COLORS.PrimaryBlue
+        holder.BackgroundTransparency = (isCustomLogo and logoAsset) and 1 or 0
+        holder.BorderSizePixel = 0
+        holder.Parent = parent
+        addCorner(holder, math.floor(px * 0.28))
+        if isCustomLogo and type(logoAsset) == "string" and logoAsset ~= "" then
+            local img = Instance.new("ImageLabel")
+            img.Size = UDim2.fromScale(1, 1)
+            img.BackgroundTransparency = 1
+            img.Image = logoAsset
+            img.ScaleType = Enum.ScaleType.Fit
+            img.Parent = holder
+        else
+            local t = Instance.new("TextLabel")
+            t.Size = UDim2.fromScale(1, 1)
+            styleLabel(t, FONTS.Bold, math.max(10, math.floor(px * 0.45)), COLORS.TextPrimary, Enum.TextXAlignment.Center)
+            t.Text = "QB"
+            t.Parent = holder
+        end
+        return holder
+    end
+
+    -- =========================================================================
+    -- 1. Top-Center Minimalist Pill (Identical to core/hud.lua Runtime Pill)
+    -- =========================================================================
+    local pillBtn = Instance.new("TextButton")
+    pillBtn.Name = "MinimalistPill"
+    pillBtn.AnchorPoint = Vector2.new(0.5, 0)
+    pillBtn.Position = UDim2.new(0.5, 0, 0, 10)
+    pillBtn.Size = UDim2.fromOffset(330, 38)
+    pillBtn.BackgroundColor3 = COLORS.Bg
+    pillBtn.BackgroundTransparency = 0.06
+    pillBtn.AutoButtonColor = false
+    pillBtn.Text = ""
+    pillBtn.Visible = false
+    pillBtn.Parent = hudGui
+    addCorner(pillBtn, 999)
+    addStroke(pillBtn, COLORS.AccentCyan, 1.2, 0.25)
+
+    local pillScale = Instance.new("UIScale")
+    pillScale.Scale = 1
+    pillScale.Parent = pillBtn
+
+    local pillPad = Instance.new("UIPadding")
+    pillPad.PaddingLeft = UDim.new(0, 10)
+    pillPad.PaddingRight = UDim.new(0, 10)
+    pillPad.Parent = pillBtn
+
+    local pillLayout = Instance.new("UIListLayout")
+    pillLayout.FillDirection = Enum.FillDirection.Horizontal
+    pillLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    pillLayout.Padding = UDim.new(0, 8)
+    pillLayout.Parent = pillBtn
+
+    local pillLogo = createLogoIcon(pillBtn, 22)
+    pillLogo.LayoutOrder = 1
+
+    local pillDot = Instance.new("Frame")
+    pillDot.Size = UDim2.fromOffset(8, 8)
+    pillDot.BackgroundColor3 = COLORS.AccentCyan
+    pillDot.BorderSizePixel = 0
+    pillDot.LayoutOrder = 2
+    pillDot.Parent = pillBtn
+    addCorner(pillDot, 999)
+
+    local pillText = Instance.new("TextLabel")
+    pillText.Size = UDim2.new(1, -104, 1, 0)
+    styleLabel(pillText, FONTS.SemiBold, 11, COLORS.TextPrimary, Enum.TextXAlignment.Left)
+    pillText.TextTruncate = Enum.TextTruncate.AtEnd
+    pillText.Text = "Main Trade (PS)  •  IDLE"
+    pillText.LayoutOrder = 3
+    pillText.Parent = pillBtn
+
+    local pillOpenBadge = Instance.new("TextLabel")
+    pillOpenBadge.Size = UDim2.fromOffset(48, 22)
+    pillOpenBadge.BackgroundColor3 = COLORS.PrimaryBlue
+    pillOpenBadge.FontFace = FONTS.Bold
+    pillOpenBadge.TextSize = 10
+    pillOpenBadge.TextColor3 = COLORS.TextPrimary
+    pillOpenBadge.Text = "FULL"
+    pillOpenBadge.LayoutOrder = 4
+    pillOpenBadge.Parent = pillBtn
+    addCorner(pillOpenBadge, 999)
+
+    -- =========================================================================
+    -- 2. Full Mode Workspace HUD Panel (Midnight Navy + Sky Cyan)
+    -- =========================================================================
+    local BASE_W, BASE_H = 660, 520
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Name = "FullHudWindow"
+    mainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+    mainFrame.Position = UDim2.fromScale(0.5, 0.5)
+    mainFrame.Size = UDim2.fromOffset(BASE_W, BASE_H)
+    mainFrame.BackgroundColor3 = COLORS.Bg
+    mainFrame.BackgroundTransparency = 0.04
+    mainFrame.BorderSizePixel = 0
+    mainFrame.ClipsDescendants = true
+    mainFrame.Parent = hudGui
+    addCorner(mainFrame, 14)
+    addStroke(mainFrame, COLORS.Border, 1.3, 0)
+
+    local mainScale = Instance.new("UIScale")
+    mainScale.Scale = 1
+    mainScale.Parent = mainFrame
+
+    -- Adaptive responsive scaling (Windows & Mobile)
+    local function updateResponsiveScale()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        local sx = (vp.X - 24) / BASE_W
+        local sy = (vp.Y - 36) / BASE_H
+        mainScale.Scale = math.clamp(math.min(sx, sy), 0.45, 1.0)
+        pillScale.Scale = math.clamp((vp.X - 32) / 360, 0.72, 1.0)
+    end
+    updateResponsiveScale()
+
+    -- Header Bar (Draggable)
+    local header = Instance.new("Frame")
+    header.Name = "Header"
+    header.Size = UDim2.new(1, 0, 0, 50)
+    header.BackgroundColor3 = COLORS.Header
+    header.BorderSizePixel = 0
+    header.Parent = mainFrame
+
+    local headerDivider = Instance.new("Frame")
+    headerDivider.Size = UDim2.new(1, 0, 0, 1)
+    headerDivider.Position = UDim2.new(0, 0, 1, -1)
+    headerDivider.BackgroundColor3 = COLORS.Border
+    headerDivider.BorderSizePixel = 0
+    headerDivider.Parent = header
+
+    local hLogo = createLogoIcon(header, 28)
+    hLogo.Position = UDim2.new(0, 14, 0.5, -14)
+
+    local hTitle = Instance.new("TextLabel")
+    hTitle.Position = UDim2.new(0, 50, 0, 8)
+    hTitle.Size = UDim2.new(0, 220, 0, 18)
+    styleLabel(hTitle, FONTS.Bold, 14, COLORS.TextPrimary)
+    hTitle.Text = "QUANTUMBLOXHUB"
+    hTitle.Parent = header
+
+    local hSub = Instance.new("TextLabel")
+    hSub.Position = UDim2.new(0, 50, 0, 26)
+    hSub.Size = UDim2.new(0, 250, 0, 15)
+    styleLabel(hSub, FONTS.Medium, 10, COLORS.TextMuted)
+    hSub.Text = "My Anime Mine  •  Main Trade (PS)  •  " .. MODULE_VERSION
+    hSub.Parent = header
+
+    -- Live Status Pill Badge inside Header
+    local hdrStatusBadge = Instance.new("Frame")
+    hdrStatusBadge.AnchorPoint = Vector2.new(1, 0.5)
+    hdrStatusBadge.Position = UDim2.new(1, -86, 0.5, 0)
+    hdrStatusBadge.Size = UDim2.fromOffset(82, 24)
+    hdrStatusBadge.BackgroundColor3 = COLORS.Inset
+    hdrStatusBadge.BorderSizePixel = 0
+    hdrStatusBadge.Parent = header
+    addCorner(hdrStatusBadge, 999)
+    local hdrBadgeStroke = addStroke(hdrStatusBadge, COLORS.AccentCyan, 1, 0.35)
+
+    local hdrBadgeDot = Instance.new("Frame")
+    hdrBadgeDot.AnchorPoint = Vector2.new(0, 0.5)
+    hdrBadgeDot.Position = UDim2.new(0, 9, 0.5, 0)
+    hdrBadgeDot.Size = UDim2.fromOffset(7, 7)
+    hdrBadgeDot.BackgroundColor3 = COLORS.AccentCyan
+    hdrBadgeDot.BorderSizePixel = 0
+    hdrBadgeDot.Parent = hdrStatusBadge
+    addCorner(hdrBadgeDot, 999)
+
+    local hdrBadgeText = Instance.new("TextLabel")
+    hdrBadgeText.Position = UDim2.new(0, 22, 0, 0)
+    hdrBadgeText.Size = UDim2.new(1, -26, 1, 0)
+    styleLabel(hdrBadgeText, FONTS.Bold, 10, COLORS.AccentCyan, Enum.TextXAlignment.Left)
+    hdrBadgeText.Text = "IDLE"
+    hdrBadgeText.Parent = hdrStatusBadge
+
+    -- Minimize Button (Switches cleanly to Top-Center Minimalist Pill)
+    local minBtn = Instance.new("TextButton")
+    minBtn.AnchorPoint = Vector2.new(1, 0.5)
+    minBtn.Position = UDim2.new(1, -46, 0.5, 0)
+    minBtn.Size = UDim2.fromOffset(28, 28)
+    minBtn.BackgroundColor3 = COLORS.Card
+    minBtn.FontFace = FONTS.Bold
+    minBtn.TextSize = 15
+    minBtn.TextColor3 = COLORS.TextSecondary
+    minBtn.Text = "-"
+    minBtn.Parent = header
+    addCorner(minBtn, 8)
+    addStroke(minBtn, COLORS.Border, 1, 0)
+
+    -- Close Button (Stops & cleans up HUD)
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.AnchorPoint = Vector2.new(1, 0.5)
+    closeBtn.Position = UDim2.new(1, -12, 0.5, 0)
+    closeBtn.Size = UDim2.fromOffset(28, 28)
+    closeBtn.BackgroundColor3 = COLORS.Card
+    closeBtn.FontFace = FONTS.Bold
+    closeBtn.TextSize = 13
+    closeBtn.TextColor3 = COLORS.Danger
+    closeBtn.Text = "X"
+    closeBtn.Parent = header
+    addCorner(closeBtn, 8)
+    addStroke(closeBtn, COLORS.Border, 1, 0)
+
+    local isMinimized = false
+    local function setMinimized(state)
+        isMinimized = (state == true)
+        mainFrame.Visible = not isMinimized
+        pillBtn.Visible = isMinimized
+        hudDirty = true
+    end
+
+    STATE.connect(minBtn.Activated, function()
+        setMinimized(true)
+    end)
+    STATE.connect(pillBtn.Activated, function()
+        setMinimized(false)
+    end)
+    STATE.connect(closeBtn.Activated, function()
+        STATE.cleanup()
+    end)
+
+    -- Optional RightShift shortcut also toggles Full <-> Minimalist Pill
+    if UserInputService then
+        STATE.connect(UserInputService.InputBegan, function(input, gpe)
+            if gpe or not STATE.alive() then return end
+            if input.KeyCode == Enum.KeyCode.RightShift then
+                setMinimized(not isMinimized)
+            end
+        end)
+    end
+
+    -- Smooth Header Dragging
+    if UserInputService then
+        local dragging = false
+        local dragStart, startPos
+        STATE.connect(header.InputBegan, function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = mainFrame.Position
+            end
+        end)
+        STATE.connect(UserInputService.InputChanged, function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                mainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+            end
+        end)
+        STATE.connect(UserInputService.InputEnded, function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end)
+    end
+
+    -- Compact HUD Tab Bar
+    local tabBar = Instance.new("Frame")
+    tabBar.Position = UDim2.new(0, 14, 0, 58)
+    tabBar.Size = UDim2.new(1, -28, 0, 32)
+    tabBar.BackgroundColor3 = COLORS.Inset
+    tabBar.BorderSizePixel = 0
+    tabBar.Parent = mainFrame
+    addCorner(tabBar, 9)
+    addStroke(tabBar, COLORS.Border, 1, 0)
+
+    local tabPad = Instance.new("UIPadding")
+    tabPad.PaddingLeft = UDim.new(0, 4)
+    tabPad.PaddingRight = UDim.new(0, 4)
+    tabPad.PaddingTop = UDim.new(0, 4)
+    tabPad.PaddingBottom = UDim.new(0, 4)
+    tabPad.Parent = tabBar
+
+    local tabLayout = Instance.new("UIListLayout")
+    tabLayout.FillDirection = Enum.FillDirection.Horizontal
+    tabLayout.Padding = UDim.new(0, 6)
+    tabLayout.Parent = tabBar
+
+    local function makeTabBtn(text, order)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0.5, -3, 1, 0)
+        b.BackgroundColor3 = COLORS.PrimaryBlue
+        b.AutoButtonColor = false
+        b.FontFace = FONTS.Bold
+        b.TextSize = 11
+        b.TextColor3 = COLORS.TextPrimary
+        b.Text = text
+        b.LayoutOrder = order
+        b.Parent = tabBar
+        addCorner(b, 7)
+        return b
+    end
+
+    local tabTradeBtn = makeTabBtn("MAIN TRADE (PS)", 1)
+    local tabSettingsBtn = makeTabBtn("SETTINGS", 2)
+
+    -- Scrollable Content Area
+    local function makeScrollPage(name)
+        local sf = Instance.new("ScrollingFrame")
+        sf.Name = name
+        sf.Position = UDim2.new(0, 14, 0, 98)
+        sf.Size = UDim2.new(1, -28, 1, -112)
+        sf.BackgroundTransparency = 1
+        sf.BorderSizePixel = 0
+        sf.ScrollBarThickness = 4
+        sf.ScrollBarImageColor3 = COLORS.AccentCyan
+        sf.CanvasSize = UDim2.new(0, 0, 0, 0)
+        sf.AutomaticCanvasSize = Enum.AutomaticSize.Y
+        sf.Parent = mainFrame
+
+        local lay = Instance.new("UIListLayout")
+        lay.Padding = UDim.new(0, 10)
+        lay.SortOrder = Enum.SortOrder.LayoutOrder
+        lay.Parent = sf
+
+        local p = Instance.new("UIPadding")
+        p.PaddingBottom = UDim.new(0, 10)
+        p.PaddingRight = UDim.new(0, 6)
+        p.Parent = sf
+        return sf
+    end
+
+    local pageTrade = makeScrollPage("PageTrade")
+    local pageSettings = makeScrollPage("PageSettings")
+    pageSettings.Visible = false
+
+    local function setActiveTab(which)
+        local isTrade = (which == "trade")
+        pageTrade.Visible = isTrade
+        pageSettings.Visible = not isTrade
+        tabTradeBtn.BackgroundColor3 = isTrade and COLORS.PrimaryBlue or COLORS.Inset
+        tabTradeBtn.TextColor3 = isTrade and COLORS.TextPrimary or COLORS.TextMuted
+        tabSettingsBtn.BackgroundColor3 = (not isTrade) and COLORS.PrimaryBlue or COLORS.Inset
+        tabSettingsBtn.TextColor3 = (not isTrade) and COLORS.TextPrimary or COLORS.TextMuted
+    end
+    setActiveTab("trade")
+    STATE.connect(tabTradeBtn.Activated, function() setActiveTab("trade") end)
+    STATE.connect(tabSettingsBtn.Activated, function() setActiveTab("settings") end)
+
+    -- =========================================================================
+    -- HUD Card & Toggle Builders
+    -- =========================================================================
+    local function createCard(parent, titleText, order)
+        local card = Instance.new("Frame")
+        card.Size = UDim2.new(1, 0, 0, 0)
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        card.BackgroundColor3 = COLORS.Card
+        card.BorderSizePixel = 0
+        card.LayoutOrder = order
+        card.Parent = parent
+        addCorner(card, 11)
+        addStroke(card, COLORS.Border, 1, 0)
+
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft = UDim.new(0, 12)
+        pad.PaddingRight = UDim.new(0, 12)
+        pad.PaddingTop = UDim.new(0, 10)
+        pad.PaddingBottom = UDim.new(0, 12)
+        pad.Parent = card
+
+        local lay = Instance.new("UIListLayout")
+        lay.Padding = UDim.new(0, 8)
+        lay.SortOrder = Enum.SortOrder.LayoutOrder
+        lay.Parent = card
+
+        if titleText then
+            local hdr = Instance.new("TextLabel")
+            hdr.Size = UDim2.new(1, 0, 0, 16)
+            styleLabel(hdr, FONTS.Bold, 10, COLORS.AccentCyan)
+            hdr.Text = string.upper(titleText)
+            hdr.LayoutOrder = 0
+            hdr.Parent = card
+        end
+        return card
+    end
+
+    local function createToggleRow(parent, title, desc, initialVal, order, onChange)
+        local row = Instance.new("Frame")
+        row.Size = UDim2.new(1, 0, 0, 46)
+        row.BackgroundColor3 = COLORS.Inset
+        row.BorderSizePixel = 0
+        row.LayoutOrder = order
+        row.Parent = parent
+        addCorner(row, 9)
+        addStroke(row, COLORS.Border, 1, 0.35)
+
+        local lblT = Instance.new("TextLabel")
+        lblT.Position = UDim2.new(0, 12, 0, 7)
+        lblT.Size = UDim2.new(1, -74, 0, 16)
+        styleLabel(lblT, FONTS.SemiBold, 12, COLORS.TextPrimary)
+        lblT.Text = title
+        lblT.Parent = row
+
+        local lblD = Instance.new("TextLabel")
+        lblD.Position = UDim2.new(0, 12, 0, 24)
+        lblD.Size = UDim2.new(1, -74, 0, 14)
+        styleLabel(lblD, FONTS.Regular, 10, COLORS.TextMuted)
+        lblD.TextTruncate = Enum.TextTruncate.AtEnd
+        lblD.Text = desc
+        lblD.Parent = row
+
+        local switchBtn = Instance.new("TextButton")
+        switchBtn.AnchorPoint = Vector2.new(1, 0.5)
+        switchBtn.Position = UDim2.new(1, -12, 0.5, 0)
+        switchBtn.Size = UDim2.fromOffset(44, 24)
+        switchBtn.AutoButtonColor = false
+        switchBtn.Text = ""
+        switchBtn.Parent = row
+        addCorner(switchBtn, 999)
+
+        local knob = Instance.new("Frame")
+        knob.Size = UDim2.fromOffset(18, 18)
+        knob.BackgroundColor3 = COLORS.TextPrimary
+        knob.BorderSizePixel = 0
+        knob.Parent = switchBtn
+        addCorner(knob, 999)
+
+        local curVal = (initialVal == true)
+        local function renderSwitch()
+            switchBtn.BackgroundColor3 = curVal and COLORS.PrimaryBlue or COLORS.Border
+            knob.Position = curVal and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+        end
+        renderSwitch()
+
+        STATE.connect(switchBtn.Activated, function()
+            curVal = not curVal
+            renderSwitch()
+            if type(onChange) == "function" then
+                onChange(curVal)
+            end
+        end)
+        return row
+    end
+
+    -- =========================================================================
+    -- PAGE 1: MAIN TRADE (PS)
+    -- =========================================================================
+    -- A. Live Status Card (Stage Banner + 4 KPI Cards + Active Bot & Queue Grid)
+    local statusCard = createCard(pageTrade, "Live Status  •  Auto Detect (PS)", 1)
+
+    local stageBanner = Instance.new("Frame")
+    stageBanner.Size = UDim2.new(1, 0, 0, 32)
+    stageBanner.BackgroundColor3 = COLORS.Inset
+    stageBanner.BorderSizePixel = 0
+    stageBanner.LayoutOrder = 1
+    stageBanner.Parent = statusCard
+    addCorner(stageBanner, 8)
+    addStroke(stageBanner, COLORS.AccentCyan, 1, 0.55)
+
+    local stageText = Instance.new("TextLabel")
+    stageText.Position = UDim2.new(0, 10, 0, 0)
+    stageText.Size = UDim2.new(1, -20, 1, 0)
+    styleLabel(stageText, FONTS.Medium, 11, COLORS.TextPrimary)
+    stageText.TextTruncate = Enum.TextTruncate.AtEnd
+    stageText.Text = stats.statusText
+    stageText.Parent = stageBanner
+
+    -- 4 KPI Cards Row
+    local kpiRow = Instance.new("Frame")
+    kpiRow.Size = UDim2.new(1, 0, 0, 52)
+    kpiRow.BackgroundTransparency = 1
+    kpiRow.LayoutOrder = 2
+    kpiRow.Parent = statusCard
+
+    local kpiGrid = Instance.new("UIGridLayout")
+    kpiGrid.CellSize = UDim2.new(0.25, -6, 1, 0)
+    kpiGrid.CellPadding = UDim2.fromOffset(8, 0)
+    kpiGrid.Parent = kpiRow
+
+    local function makeKpiBox(labelStr, accentColor)
+        local box = Instance.new("Frame")
+        box.BackgroundColor3 = COLORS.Inset
+        box.BorderSizePixel = 0
+        box.Parent = kpiRow
+        addCorner(box, 9)
+        addStroke(box, COLORS.Border, 1, 0.25)
+
+        local l = Instance.new("TextLabel")
+        l.Position = UDim2.new(0, 10, 0, 7)
+        l.Size = UDim2.new(1, -16, 0, 12)
+        styleLabel(l, FONTS.Bold, 9, COLORS.TextMuted)
+        l.Text = labelStr
+        l.Parent = box
+
+        local v = Instance.new("TextLabel")
+        v.Position = UDim2.new(0, 10, 0, 22)
+        v.Size = UDim2.new(1, -16, 0, 22)
+        styleLabel(v, FONTS.Bold, 16, accentColor or COLORS.TextPrimary)
+        v.Text = "0"
+        v.Parent = box
+        return v
+    end
+
+    local kpiSent = makeKpiBox("UNITS SENT", COLORS.AccentCyan)
+    local kpiRet = makeKpiBox("RETURNED", COLORS.Success)
+    local kpiItems = makeKpiBox("ITEMS RECV", COLORS.Warn)
+    local kpiBots = makeKpiBox("BOTS DONE", COLORS.TextPrimary)
+
+    -- Active Bot & Queue Info Row (2 columns)
+    local infoRow = Instance.new("Frame")
+    infoRow.Size = UDim2.new(1, 0, 0, 44)
+    infoRow.BackgroundTransparency = 1
+    infoRow.LayoutOrder = 3
+    infoRow.Parent = statusCard
+
+    local infoGrid = Instance.new("UIGridLayout")
+    infoGrid.CellSize = UDim2.new(0.5, -4, 1, 0)
+    infoGrid.CellPadding = UDim2.fromOffset(8, 0)
+    infoGrid.Parent = infoRow
+
+    local function makeInfoBox(labelStr)
+        local box = Instance.new("Frame")
+        box.BackgroundColor3 = COLORS.Inset
+        box.BorderSizePixel = 0
+        box.Parent = infoRow
+        addCorner(box, 8)
+        addStroke(box, COLORS.Border, 1, 0.35)
+
+        local l = Instance.new("TextLabel")
+        l.Position = UDim2.new(0, 10, 0, 5)
+        l.Size = UDim2.new(1, -16, 0, 12)
+        styleLabel(l, FONTS.Bold, 9, COLORS.TextMuted)
+        l.Text = labelStr
+        l.Parent = box
+
+        local v = Instance.new("TextLabel")
+        v.Position = UDim2.new(0, 10, 0, 20)
+        v.Size = UDim2.new(1, -16, 0, 18)
+        styleLabel(v, FONTS.SemiBold, 11, COLORS.TextPrimary)
+        v.TextTruncate = Enum.TextTruncate.AtEnd
+        v.Text = "-"
+        v.Parent = box
+        return v
+    end
+
+    local infoBotVal = makeInfoBox("ACTIVE BOT  •  BOTS IN PS")
+    local infoZoneVal = makeInfoBox("CURRENT ZONE  •  BATCH  •  QUEUE")
+
+    -- B. Controls Card
+    local ctrlCard = createCard(pageTrade, "Controls", 2)
+
+    createToggleRow(
+        ctrlCard,
+        "Start Auto Trade Index (PS)",
+        "Auto-detects bots in Private Server, sends Index batches, receives returns & items.",
+        false,
+        1,
+        function(val)
+            cfg.running = val
             if cfg.running then
                 startMainTradeLoop()
             else
                 stopMainTradeLoop()
             end
-        end,
-    })
-
-    TabTrade:Toggle({
-        Title = "Auto Accept, Ready & Confirm",
-        Desc = "Automatically accepts ping-pong Index returns and incoming Gems / Dice / Scrolls from bots in PS.",
-        Value = true,
-        Flag = "mam_main_trade_accept",
-        Callback = function(state)
-            cfg.autoAccept = (state == true)
-        end,
-    })
-
-    TabTrade:Button({
-        Title = "Reset Session Tracking",
-        Desc = "Clears per-bot sent Index tracking and session counters so all bots can be traded fresh.",
-        Callback = function()
-            table.clear(sentIndexByBot)
-            table.clear(finishedBotIds)
-            stats.unitsSent = 0
-            stats.unitsReturned = 0
-            stats.itemsReceived = 0
-            stats.botsCompleted = 0
-            setStatus("Session tracking reset.")
-            queueNotify("Main Trade (PS)", "Session tracking cleared.", 2.5)
-        end,
-    })
-
-    TabTrade:Section({ Title = "Index Configuration (No Items Sent)", Icon = "sliders" })
-
-    local zoneLabels = getZoneDropdownLabels()
-    local zoneDropdown = TabTrade:Dropdown({
-        Title = "Trade Index Zones (Z1-Z16)",
-        Desc = "Pick which zones to send to bots (processed in ascending order). Zero items are ever sent from Main Acc.",
-        Values = zoneLabels,
-        Multi = true,
-        AllowNone = true,
-        Value = {},
-        Flag = "mam_main_trade_zones",
-        Callback = function(selected)
-            table.clear(cfg.selectedZones)
-            if type(selected) == "table" then
-                for _, lbl in ipairs(selected) do
-                    local info = zoneByLabel[lbl]
-                    if info then
-                        cfg.selectedZones[info.key] = true
-                    end
-                end
-            end
-            updateLiveStatusCard()
-        end,
-    })
-
-    TabTrade:Button({
-        Title = "Clear Zones",
-        Desc = "Unselects all zones.",
-        Callback = function()
-            table.clear(cfg.selectedZones)
-            if zoneDropdown then
-                if type(zoneDropdown.Select) == "function" then
-                    pcall(function() zoneDropdown:Select({}) end)
-                elseif type(zoneDropdown.Set) == "function" then
-                    pcall(function() zoneDropdown:Set({}) end)
-                end
-            end
-            updateLiveStatusCard()
-        end,
-    })
-
-    TabTrade:Dropdown({
-        Title = "Filter Rarity Units",
-        Desc = "Only units matching the selected rarities will be sent to bots.",
-        Values = ALL_RARITIES,
-        Multi = true,
-        AllowNone = true,
-        Value = { "Mythical", "Exotic", "Limited" },
-        Flag = "mam_main_trade_rarities",
-        Callback = function(selected)
-            table.clear(cfg.selectedRarities)
-            if type(selected) == "table" then
-                for _, r in ipairs(selected) do
-                    local low = string.lower(tostring(r))
-                    if low == "mythic" then low = "mythical" end
-                    cfg.selectedRarities[low] = true
-                end
-            end
-        end,
-    })
-
-    TabTrade:Dropdown({
-        Title = "Unit Send Quantity",
-        Desc = "Choose how many copies of each unique unit to send per batch (1 is safest for Index).",
-        Values = { "1 (Safe Index)", "All" },
-        Multi = false,
-        Value = "1 (Safe Index)",
-        Flag = "mam_main_trade_qty_mode",
-        Callback = function(val)
-            local s = string.lower(tostring(val or "1"))
-            if s:find("all", 1, true) then
-                cfg.qtyMode = "all"
-            else
-                cfg.qtyMode = "1"
-            end
-        end,
-    })
-
-    local TabSettings = Window:Tab({
-        Title = "Settings",
-        Icon = "settings",
-    })
-
-    TabSettings:Section({ Title = "Session Safety", Icon = "shield" })
-    TabSettings:Toggle({
-        Title = "Anti-AFK",
-        Desc = "Prevents 20-minute idle disconnect while waiting for bots in your Private Server.",
-        Value = true,
-        Flag = "mam_main_trade_antiafk",
-        Callback = function(state)
-            cfg.antiAfk = (state == true)
-        end,
-    })
-
-    pcall(function()
-        if TabTrade and TabTrade.Select then
-            TabTrade:Select()
+            hudDirty = true
         end
+    )
+
+    createToggleRow(
+        ctrlCard,
+        "Auto Accept, Ready & Confirm",
+        "Accepts ping-pong Index returns & Gems / Dice / Scrolls from bots in PS.",
+        true,
+        2,
+        function(val)
+            cfg.autoAccept = val
+            hudDirty = true
+        end
+    )
+
+    local resetBtn = Instance.new("TextButton")
+    resetBtn.Size = UDim2.new(1, 0, 0, 32)
+    resetBtn.BackgroundColor3 = COLORS.Surface
+    resetBtn.FontFace = FONTS.Bold
+    resetBtn.TextSize = 11
+    resetBtn.TextColor3 = COLORS.TextSecondary
+    resetBtn.Text = "RESET SESSION TRACKING"
+    resetBtn.LayoutOrder = 3
+    resetBtn.Parent = ctrlCard
+    addCorner(resetBtn, 8)
+    addStroke(resetBtn, COLORS.Border, 1, 0)
+    STATE.connect(resetBtn.Activated, function()
+        table.clear(sentIndexByBot)
+        table.clear(finishedBotIds)
+        stats.unitsSent = 0
+        stats.unitsReturned = 0
+        stats.itemsReceived = 0
+        stats.botsCompleted = 0
+        setStatus("Session tracking reset.")
     end)
 
-    -- Disable default WindUI OpenButton and provide a clean Top-Center Minimize Pill
-    pcall(function()
-        if Window.EditOpenButton then
-            Window:EditOpenButton({ Enabled = false })
+    -- C. Index Configuration Card (Zones Z1-Z16 Chips + Clear Zones, Rarity Chips, Qty 1 / All)
+    local cfgCard = createCard(pageTrade, "Index Configuration  (Zero Items Sent From Main Acc)", 3)
+
+    -- Zones Header + Clear Zones Button
+    local zTop = Instance.new("Frame")
+    zTop.Size = UDim2.new(1, 0, 0, 22)
+    zTop.BackgroundTransparency = 1
+    zTop.LayoutOrder = 1
+    zTop.Parent = cfgCard
+
+    local zLbl = Instance.new("TextLabel")
+    zLbl.Size = UDim2.new(1, -96, 1, 0)
+    styleLabel(zLbl, FONTS.SemiBold, 11, COLORS.TextSecondary)
+    zLbl.Text = "Trade Index Zones (Z1 - Z16)"
+    zLbl.Parent = zTop
+
+    local clearZBtn = Instance.new("TextButton")
+    clearZBtn.AnchorPoint = Vector2.new(1, 0.5)
+    clearZBtn.Position = UDim2.new(1, 0, 0.5, 0)
+    clearZBtn.Size = UDim2.fromOffset(86, 22)
+    clearZBtn.BackgroundColor3 = COLORS.Inset
+    clearZBtn.FontFace = FONTS.Bold
+    clearZBtn.TextSize = 10
+    clearZBtn.TextColor3 = COLORS.Danger
+    clearZBtn.Text = "CLEAR ZONES"
+    clearZBtn.Parent = zTop
+    addCorner(clearZBtn, 6)
+    addStroke(clearZBtn, COLORS.Border, 1, 0)
+
+    local zoneGridFrame = Instance.new("Frame")
+    zoneGridFrame.Size = UDim2.new(1, 0, 0, 62)
+    zoneGridFrame.BackgroundTransparency = 1
+    zoneGridFrame.LayoutOrder = 2
+    zoneGridFrame.Parent = cfgCard
+
+    local zGrid = Instance.new("UIGridLayout")
+    zGrid.CellSize = UDim2.new(0.125, -5, 0, 28)
+    zGrid.CellPadding = UDim2.fromOffset(5, 5)
+    zGrid.Parent = zoneGridFrame
+
+    local zoneChipRefs = {}
+    local function styleChip(btn, strokeRef, active)
+        btn.BackgroundColor3 = active and COLORS.PrimaryBlue or COLORS.Inset
+        btn.TextColor3 = active and COLORS.TextPrimary or COLORS.TextMuted
+        if strokeRef then
+            strokeRef.Color = active and COLORS.AccentCyan or COLORS.Border
         end
-    end)
-
-    local pillGui = nil
-    local pillBtn = nil
-    local pillDot = nil
-    local pillTitle = nil
-    pcall(function()
-        local guiParent = game:GetService("CoreGui")
-        if type(gethui) == "function" then
-            local okH, hui = pcall(gethui)
-            if okH and hui then guiParent = hui end
-        end
-
-        pillGui = Instance.new("ScreenGui")
-        pillGui.Name = "QBX_MainTrade_TopPill"
-        pillGui.ResetOnSpawn = false
-        pillGui.IgnoreGuiInset = true
-        pillGui.DisplayOrder = 999
-        pillGui.Parent = guiParent
-
-        pillBtn = Instance.new("TextButton")
-        pillBtn.Name = "TopCenterPill"
-        pillBtn.AnchorPoint = Vector2.new(0.5, 0)
-        pillBtn.Position = UDim2.new(0.5, 0, 0, 10)
-        pillBtn.Size = UDim2.fromOffset(276, 36)
-        pillBtn.BackgroundColor3 = Color3.fromHex("#090E1A")
-        pillBtn.BackgroundTransparency = 0.08
-        pillBtn.AutoButtonColor = false
-        pillBtn.Text = ""
-        pillBtn.Visible = false
-        pillBtn.Parent = pillGui
-
-        local corner = Instance.new("UICorner")
-        corner.CornerRadius = UDim.new(1, 0)
-        corner.Parent = pillBtn
-
-        local stroke = Instance.new("UIStroke")
-        stroke.Color = Color3.fromHex("#38BDF8")
-        stroke.Thickness = 1.25
-        stroke.Transparency = 0.25
-        stroke.Parent = pillBtn
-
-        local pad = Instance.new("UIPadding")
-        pad.PaddingLeft = UDim.new(0, 10)
-        pad.PaddingRight = UDim.new(0, 12)
-        pad.Parent = pillBtn
-
-        local layout = Instance.new("UIListLayout")
-        layout.FillDirection = Enum.FillDirection.Horizontal
-        layout.VerticalAlignment = Enum.VerticalAlignment.Center
-        layout.Padding = UDim.new(0, 8)
-        layout.Parent = pillBtn
-
-        local logoAsset, isCustomLogo = UI.loadHubLogo()
-        if isCustomLogo and type(logoAsset) == "string" and logoAsset ~= "" then
-            local logoImg = Instance.new("ImageLabel")
-            logoImg.Name = "Logo"
-            logoImg.Size = UDim2.fromOffset(20, 20)
-            logoImg.BackgroundTransparency = 1
-            logoImg.Image = logoAsset
-            logoImg.ScaleType = Enum.ScaleType.Fit
-            logoImg.LayoutOrder = 1
-            logoImg.Parent = pillBtn
-        end
-
-        pillDot = Instance.new("Frame")
-        pillDot.Name = "StatusDot"
-        pillDot.Size = UDim2.fromOffset(8, 8)
-        pillDot.BackgroundColor3 = Color3.fromHex("#38BDF8")
-        pillDot.BorderSizePixel = 0
-        pillDot.LayoutOrder = 2
-        pillDot.Parent = pillBtn
-        local dotCorner = Instance.new("UICorner")
-        dotCorner.CornerRadius = UDim.new(1, 0)
-        dotCorner.Parent = pillDot
-
-        pillTitle = Instance.new("TextLabel")
-        pillTitle.Name = "Title"
-        pillTitle.Size = UDim2.new(1, -92, 1, 0)
-        pillTitle.BackgroundTransparency = 1
-        pillTitle.Font = Enum.Font.GothamBold
-        pillTitle.TextSize = 12
-        pillTitle.TextColor3 = Color3.fromHex("#F8FAFC")
-        pillTitle.TextXAlignment = Enum.TextXAlignment.Left
-        pillTitle.TextTruncate = Enum.TextTruncate.AtEnd
-        pillTitle.Text = "QUANTUMBLOXHUB • Main Trade"
-        pillTitle.LayoutOrder = 3
-        pillTitle.Parent = pillBtn
-
-        local openBadge = Instance.new("TextLabel")
-        openBadge.Name = "OpenBadge"
-        openBadge.Size = UDim2.fromOffset(44, 20)
-        openBadge.BackgroundColor3 = Color3.fromHex("#1D4ED8")
-        openBadge.Font = Enum.Font.GothamBold
-        openBadge.TextSize = 10
-        openBadge.TextColor3 = Color3.fromHex("#FFFFFF")
-        openBadge.Text = "OPEN"
-        openBadge.LayoutOrder = 4
-        openBadge.Parent = pillBtn
-        local badgeCorner = Instance.new("UICorner")
-        badgeCorner.CornerRadius = UDim.new(1, 0)
-        badgeCorner.Parent = openBadge
-
-        STATE.connect(pillBtn.Activated, function()
-            if not STATE.alive() then return end
-            pcall(function()
-                if type(Window.Open) == "function" then
-                    Window:Open()
-                elseif type(Window.Toggle) == "function" then
-                    Window:Toggle()
-                end
-            end)
-        end)
-    end)
-
-    -- Sync Top-Center Pill visibility cleanly with WindUI minimized state (Pure-Executor RenderStepped)
-    local guiRootRef = game:GetService("CoreGui")
-    if type(gethui) == "function" then
-        local okH, hui = pcall(gethui)
-        if okH and hui then guiRootRef = hui end
     end
+
+    for _, z in ipairs(zoneList) do
+        local zb = Instance.new("TextButton")
+        zb.AutoButtonColor = false
+        zb.FontFace = FONTS.Bold
+        zb.TextSize = 11
+        zb.Text = z.key
+        zb.Parent = zoneGridFrame
+        addCorner(zb, 7)
+        local zStr = addStroke(zb, COLORS.Border, 1, 0)
+        styleChip(zb, zStr, cfg.selectedZones[z.key] == true)
+        zoneChipRefs[z.key] = { btn = zb, stroke = zStr }
+
+        STATE.connect(zb.Activated, function()
+            cfg.selectedZones[z.key] = not (cfg.selectedZones[z.key] == true)
+            if not cfg.selectedZones[z.key] then cfg.selectedZones[z.key] = nil end
+            styleChip(zb, zStr, cfg.selectedZones[z.key] == true)
+            hudDirty = true
+        end)
+    end
+
+    STATE.connect(clearZBtn.Activated, function()
+        table.clear(cfg.selectedZones)
+        for _, ref in pairs(zoneChipRefs) do
+            styleChip(ref.btn, ref.stroke, false)
+        end
+        hudDirty = true
+    end)
+
+    -- Filter Rarity Units Chips
+    local rLbl = Instance.new("TextLabel")
+    rLbl.Size = UDim2.new(1, 0, 0, 18)
+    styleLabel(rLbl, FONTS.SemiBold, 11, COLORS.TextSecondary)
+    rLbl.Text = "Filter Rarity Units"
+    rLbl.LayoutOrder = 3
+    rLbl.Parent = cfgCard
+
+    local rarGridFrame = Instance.new("Frame")
+    rarGridFrame.Size = UDim2.new(1, 0, 0, 62)
+    rarGridFrame.BackgroundTransparency = 1
+    rarGridFrame.LayoutOrder = 4
+    rarGridFrame.Parent = cfgCard
+
+    local rGrid = Instance.new("UIGridLayout")
+    rGrid.CellSize = UDim2.new(0.1666, -5, 0, 28)
+    rGrid.CellPadding = UDim2.fromOffset(5, 5)
+    rGrid.Parent = rarGridFrame
+
+    for _, rName in ipairs(ALL_RARITIES) do
+        local rLow = string.lower(rName)
+        local rb = Instance.new("TextButton")
+        rb.AutoButtonColor = false
+        rb.FontFace = FONTS.SemiBold
+        rb.TextSize = 10
+        rb.Text = rName
+        rb.Parent = rarGridFrame
+        addCorner(rb, 7)
+        local rStr = addStroke(rb, COLORS.Border, 1, 0)
+        styleChip(rb, rStr, cfg.selectedRarities[rLow] == true)
+
+        STATE.connect(rb.Activated, function()
+            cfg.selectedRarities[rLow] = not (cfg.selectedRarities[rLow] == true)
+            if not cfg.selectedRarities[rLow] then cfg.selectedRarities[rLow] = nil end
+            styleChip(rb, rStr, cfg.selectedRarities[rLow] == true)
+        end)
+    end
+
+    -- Unit Send Quantity (2-option segmented toggle: 1 (Safe Index) | All)
+    local qLbl = Instance.new("TextLabel")
+    qLbl.Size = UDim2.new(1, 0, 0, 18)
+    styleLabel(qLbl, FONTS.SemiBold, 11, COLORS.TextSecondary)
+    qLbl.Text = "Unit Send Quantity"
+    qLbl.LayoutOrder = 5
+    qLbl.Parent = cfgCard
+
+    local qtyRow = Instance.new("Frame")
+    qtyRow.Size = UDim2.new(1, 0, 0, 32)
+    qtyRow.BackgroundTransparency = 1
+    qtyRow.LayoutOrder = 6
+    qtyRow.Parent = cfgCard
+
+    local qGrid = Instance.new("UIGridLayout")
+    qGrid.CellSize = UDim2.new(0.5, -4, 1, 0)
+    qGrid.CellPadding = UDim2.fromOffset(8, 0)
+    qGrid.Parent = qtyRow
+
+    local qtyOneBtn = Instance.new("TextButton")
+    qtyOneBtn.AutoButtonColor = false
+    qtyOneBtn.FontFace = FONTS.Bold
+    qtyOneBtn.TextSize = 11
+    qtyOneBtn.Text = "1 (Safe Index)"
+    qtyOneBtn.Parent = qtyRow
+    addCorner(qtyOneBtn, 8)
+    local qtyOneStroke = addStroke(qtyOneBtn, COLORS.AccentCyan, 1, 0)
+
+    local qtyAllBtn = Instance.new("TextButton")
+    qtyAllBtn.AutoButtonColor = false
+    qtyAllBtn.FontFace = FONTS.Bold
+    qtyAllBtn.TextSize = 11
+    qtyAllBtn.Text = "All Eligible Copies"
+    qtyAllBtn.Parent = qtyRow
+    addCorner(qtyAllBtn, 8)
+    local qtyAllStroke = addStroke(qtyAllBtn, COLORS.Border, 1, 0)
+
+    local function renderQtyButtons()
+        styleChip(qtyOneBtn, qtyOneStroke, cfg.qtyMode ~= "all")
+        styleChip(qtyAllBtn, qtyAllStroke, cfg.qtyMode == "all")
+    end
+    renderQtyButtons()
+    STATE.connect(qtyOneBtn.Activated, function()
+        cfg.qtyMode = "1"
+        renderQtyButtons()
+    end)
+    STATE.connect(qtyAllBtn.Activated, function()
+        cfg.qtyMode = "all"
+        renderQtyButtons()
+    end)
+
+    -- =========================================================================
+    -- PAGE 2: SETTINGS (Session Safety -> Anti-AFK ONLY)
+    -- =========================================================================
+    local safetyCard = createCard(pageSettings, "Session Safety", 1)
+    createToggleRow(
+        safetyCard,
+        "Anti-AFK",
+        "Prevents 20-minute idle disconnect while waiting for bots in your Private Server.",
+        true,
+        1,
+        function(val)
+            cfg.antiAfk = val
+        end
+    )
+
+    task.defer(function()
+        if pageTrade and pageTrade.Parent then
+            pageTrade.CanvasPosition = Vector2.new(0, 0)
+        end
+        if pageSettings and pageSettings.Parent then
+            pageSettings.CanvasPosition = Vector2.new(0, 0)
+        end
+    end)
+
+    -- =========================================================================
+    -- Pure-Executor RenderStepped HUD Sync (Zero Thread-Identity Errors)
+    -- =========================================================================
+    local lastHudFlush = 0
     STATE.connect(RunService.RenderStepped, function()
-        if not STATE.alive() or not pillBtn then
+        if not STATE.alive() then return end
+        local now = os.clock()
+        if not hudDirty and (now - lastHudFlush) < 0.5 then
             return
         end
-        local isMinimized = false
-        pcall(function()
-            if Window.Closed == true then
-                isMinimized = true
-            elseif type(Window.UIElements) == "table" and Window.UIElements.Main and Window.UIElements.Main.Visible == false then
-                isMinimized = true
-            else
-                local wGui = guiRootRef and guiRootRef:FindFirstChild("WindUI")
-                local wFolder = wGui and wGui:FindFirstChild("Window")
-                if wFolder then
-                    local anyVisibleFrame = false
-                    local foundFrame = false
-                    for _, ch in ipairs(wFolder:GetChildren()) do
-                        if ch:IsA("Frame") then
-                            foundFrame = true
-                            if ch.Visible then
-                                anyVisibleFrame = true
-                                break
-                            end
-                        end
-                    end
-                    if foundFrame and not anyVisibleFrame then
-                        isMinimized = true
-                    end
-                end
-            end
-        end)
-        if pillBtn.Visible ~= isMinimized then
-            pillBtn.Visible = isMinimized
-        end
-        if isMinimized and pillDot and pillTitle then
-            local targetColor = cfg.running and Color3.fromHex("#34D399") or Color3.fromHex("#38BDF8")
-            if pillDot.BackgroundColor3 ~= targetColor then
-                pillDot.BackgroundColor3 = targetColor
-            end
-            local labelText = cfg.running
-                and string.format("Main Trade • Sent %d | Ret %d", stats.unitsSent, stats.unitsReturned)
-                or "QUANTUMBLOXHUB • Main Trade"
-            if pillTitle.Text ~= labelText then
-                pillTitle.Text = labelText
-            end
+        hudDirty = false
+        lastHudFlush = now
+        updateResponsiveScale()
+
+        local bots = getOtherPlayersInServer()
+        local zonesSel = getOrderedSelectedZones()
+        local zSummary = #zonesSel > 0 and (tostring(#zonesSel) .. "z") or "0z"
+        local batchStr = stats.totalBatches > 0
+            and string.format("%d/%d", stats.currentBatch, stats.totalBatches)
+            or "-"
+
+        local isRun = cfg.running == true
+        local badgeCol = isRun and COLORS.Success or COLORS.AccentCyan
+        hdrBadgeDot.BackgroundColor3 = badgeCol
+        hdrBadgeText.TextColor3 = badgeCol
+        hdrBadgeText.Text = isRun and "RUNNING" or "IDLE"
+        hdrBadgeStroke.Color = badgeCol
+
+        stageText.Text = tostring(stats.statusText)
+        kpiSent.Text = tostring(stats.unitsSent)
+        kpiRet.Text = tostring(stats.unitsReturned)
+        kpiItems.Text = tostring(stats.itemsReceived)
+        kpiBots.Text = tostring(stats.botsCompleted)
+
+        infoBotVal.Text = string.format("%s  •  %d in PS", tostring(stats.activeBotName), #bots)
+        infoZoneVal.Text = string.format("%s  •  %s  •  %s", tostring(stats.currentZoneLabel), batchStr, zSummary)
+
+        -- Sync Top-Center Minimalist Pill
+        pillDot.BackgroundColor3 = badgeCol
+        if isRun then
+            pillText.Text = string.format("Main Trade  •  %s  •  S:%d R:%d", tostring(stats.activeBotName), stats.unitsSent, stats.unitsReturned)
+        else
+            pillText.Text = string.format("Main Trade (PS)  •  IDLE  •  %d in PS", #bots)
         end
     end)
 
-    -- Cleanup handler (zero zombie threads, zero duplicate listeners, destroys Top-Center Pill)
+    -- Cleanup handler (zero zombie threads, zero duplicate HUD/Pill)
     STATE.onCleanup(function()
         runToken = runToken + 1
         autoReadyToken = autoReadyToken + 1
         cfg.running = false
         isSendingBatch = false
         isAddingBatchItems = false
-        if pillGui then
-            pcall(function() pillGui:Destroy() end)
-            pillGui = nil
+        if hudGui then
+            pcall(function() hudGui:Destroy() end)
+            hudGui = nil
         end
         for _, unsub in ipairs(eventUnsubscribes) do
             if type(unsub) == "function" then
@@ -1864,8 +2357,6 @@ function M.init(ctx)
         end
         table.clear(eventUnsubscribes)
     end)
-
-    queueNotify("QUANTUMBLOXHUB", "My Anime Mine — Main Trade (PS) loaded!", 3)
     end -- end launchMainTrade
 
     -- Mandatory License Gate (exact 5-arg signature: STATE, UI, WindUI, gameEntry, onSuccess)
