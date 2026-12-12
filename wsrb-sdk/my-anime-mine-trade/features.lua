@@ -440,11 +440,16 @@ function F.step()
 
     S.phase = "Completed"
     S.tradeComplete = true
+    api.remember("qbx_trade_finished_sess", tostring(api.session()))
     S.setStat("Phase", "Completed")
     S.setStat("TradeComplete", 1)
-    S.setStatus("All Trades Complete")
     if config.AutoLeaveWhenDone == true then
-        pcall(api.finish, "All trades complete")
+        S.setStatus("Done — Moving to Finished Pool")
+        if type(api.finish) == "function" then
+            pcall(api.finish, "All trades complete")
+        end
+    else
+        S.setStatus("All Trades Complete (Standby)")
     end
 end
 

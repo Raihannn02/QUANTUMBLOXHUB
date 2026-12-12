@@ -313,6 +313,12 @@ end
 pcall(updateTrackStats)
 
 local lastStatsAt = 0
+local thisSess = tostring(api.session())
+if api.recall("qbx_trade_finished_sess") == thisSess then
+    S.phase = "Completed"
+    S.tradeComplete = true
+end
+
 while not S.licenseRevoked and not S.tradeComplete do
     pcall(F.step)
     local nowTs = api.now()
@@ -323,3 +329,21 @@ while not S.licenseRevoked and not S.tradeComplete do
     api.wait(1.0)
 end
 pcall(updateTrackStats)
+
+-- Safe post-finish standby: never accept/send trades again; notify clearly if Folder Setup lacks 'Finished accounts go to'
+if S.tradeComplete and not S.licenseRevoked then
+    S.setStat("Phase", "Completed")
+    S.setStat("TradeComplete", 1)
+    if config.AutoLeaveWhenDone == true then
+        S.setStatus("Done — Moving to Finished Pool")
+        api.wait(15)
+        if not S.licenseRevoked then
+            S.setStatus("Done — Set 'Finished accounts go to' in Folder Setup")
+        end
+    else
+        S.setStatus("All Trades Complete (Standby)")
+    end
+    while not S.licenseRevoked do
+        api.wait(30)
+    end
+end

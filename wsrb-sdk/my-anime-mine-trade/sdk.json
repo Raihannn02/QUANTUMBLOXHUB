@@ -8,7 +8,7 @@
   "sections": [
     {
       "title": "License & Server",
-      "help": "Redeem your QUANTUMBLOXHUB key first. Enter your target Roblox username, optional Private Server link, and enable Auto Leave when all trades complete."
+      "help": "Redeem your QUANTUMBLOXHUB key first. Set Target Roblox Username, optional Private Server Link, and in Folder Setup pick your 'Finished accounts go to' pool (e.g. Acc AM Selesai Panen) so Auto Leave & OFF moves finished bots automatically."
     },
     {
       "title": "Auto Trade Index",
@@ -51,7 +51,7 @@
       "kind": "toggle",
       "default": true,
       "section": "License & Server",
-      "help": "Calls api.finish() to leave & move this account to your folder's 'Finished accounts go to' pool (e.g. Acc AM Selesai Panen) once all trades finish."
+      "help": "Calls api.finish() once all trades finish. Requires 'Folder setup -> Finished accounts go to' pool (e.g. Acc AM Selesai Panen) so W Service leaves & stops the account safely."
     },
     {
       "key": "AutoAcceptTrade",
