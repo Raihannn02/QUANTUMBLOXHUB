@@ -49,6 +49,8 @@ M.cooldowns = {}
 M.unitsReturnedCount = 0
 M.itemsSentCount = 0
 M.indexClaimedCount = 0
+M.receivedAnyIndexCount = 0
+M.everMetTarget = false
 M.lastTradeActivityAt = api.now()
 M.lastIndexActivityAt = api.now()
 M.phase = "Waiting Target"
@@ -224,8 +226,19 @@ local function computeOfferSig(tbl)
     return table.concat(parts, ";")
 end
 
-local function recordSessionCompletion(prevSess)
+local function recordSessionCompletion(prevSess, closeReason)
     if type(prevSess) ~= "table" then
+        return
+    end
+    local rLow = string.lower(tostring(closeReason or ""))
+    local reachedFinal = prevSess.Stage == "confirm"
+        or prevSess.Stage == "countdown"
+        or prevSess.Stage == "saving"
+        or prevSess.MeConfirmed == true
+        or rLow:find("complete", 1, true) ~= nil
+        or rLow:find("success", 1, true) ~= nil
+        or rLow:find("done", 1, true) ~= nil
+    if not reachedFinal then
         return
     end
     -- Record any character stacks received from partner into anti-leftover ledger
@@ -237,6 +250,7 @@ local function recordSessionCompletion(prevSess)
                 local cname = M.parseCharStack(k)
                 if (DATA.CHARS and DATA.CHARS[cname]) or k:find("|", 1, true) then
                     M.receivedLedger[k] = (M.receivedLedger[k] or 0) + n
+                    M.receivedAnyIndexCount = M.receivedAnyIndexCount + n
                     M.lastIndexActivityAt = api.now()
                 end
             end
@@ -244,7 +258,7 @@ local function recordSessionCompletion(prevSess)
     end
     -- Record units & items we gave in this completed trade
     local giveMap = type(prevSess.Give) == "table" and prevSess.Give or nil
-    if type(giveMap) == "table" and (prevSess.Stage == "confirm" or prevSess.MeConfirmed == true) then
+    if type(giveMap) == "table" then
         for k, qty in pairs(giveMap) do
             local n = math.floor(tonumber(qty) or 0)
             if type(k) == "string" and n > 0 then
@@ -428,8 +442,9 @@ function M.bindRemotes()
                 end
             end
         elseif evName == "MineTradeClosed" then
+            local closeReason = ...
             if M.currentTradeSession then
-                recordSessionCompletion(M.currentTradeSession)
+                recordSessionCompletion(M.currentTradeSession, closeReason)
             end
             M.currentTradeSession = nil
             M.currentTradeUpdatedAt = nil
@@ -440,22 +455,23 @@ function M.bindRemotes()
             local res = ...
             if type(res) == "table" and res.t == "claim" and res.category and res.key and res.reward then
                 local sig = tostring(res.category) .. ":" .. tostring(res.key) .. ":" .. tostring(res.reward)
-                if res.ok == true then
+                local rsn = string.lower(tostring(res.reason or ""))
+                if res.ok == true or rsn:find("already claimed", 1, true) then
                     local mg = M.getMineGame()
                     mg.IndexRewards = type(mg.IndexRewards) == "table" and mg.IndexRewards or {}
                     mg.IndexRewards[res.category] = type(mg.IndexRewards[res.category]) == "table" and mg.IndexRewards[res.category] or {}
                     mg.IndexRewards[res.category][tostring(res.key)] = type(mg.IndexRewards[res.category][tostring(res.key)]) == "table" and mg.IndexRewards[res.category][tostring(res.key)] or {}
                     mg.IndexRewards[res.category][tostring(res.key)]["R" .. tostring(res.reward)] = true
-                    M.indexClaimedCount = M.indexClaimedCount + 1
-                elseif res.wait == true then
-                    M.setCooldown("idxr:" .. sig, 3)
-                else
-                    local rsn = string.lower(tostring(res.reason or ""))
-                    if rsn:find("does not exist", 1, true) then
-                        M.indexSkipPermanent[sig] = true
-                    else
-                        M.setCooldown("idxr:" .. sig, 120)
+                    M.indexSkipPermanent[sig] = true
+                    if res.ok == true then
+                        M.indexClaimedCount = M.indexClaimedCount + 1
                     end
+                elseif res.wait == true then
+                    M.setCooldown("idxr:" .. sig, 4)
+                elseif rsn:find("does not exist", 1, true) or rsn:find("unknown index", 1, true) then
+                    M.indexSkipPermanent[sig] = true
+                else
+                    M.setCooldown("idxr:" .. sig, 120)
                 end
             end
         end

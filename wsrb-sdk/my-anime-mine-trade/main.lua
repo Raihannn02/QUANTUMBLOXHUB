@@ -195,13 +195,20 @@ end
 S.setStat("License", "Active")
 S.setStat("TradeComplete", 0)
 
--- 3. Auto Join Private Server (if PrivateServerUrl is configured and not yet inside a private server)
+-- 3. Auto Join Private Server (official W Service format: "share:<code>" for /share?code=..., raw code for ?privateServerLinkCode=...)
 local function parsePrivateServerCode(raw)
     local s = S.trim(tostring(raw or ""))
     if s == "" then return "" end
-    local fromParam = s:match("[?&]privateServerLinkCode=([^&]+)") or s:match("[?&]code=([^&]+)")
-    if fromParam and fromParam ~= "" then
-        return fromParam
+    if s:sub(1, 6) == "share:" then
+        return s
+    end
+    local shareCode = s:match("[?&]code=([^&]+)")
+    if shareCode and shareCode ~= "" then
+        return "share:" .. shareCode
+    end
+    local linkCode = s:match("[?&]privateServerLinkCode=([^&]+)")
+    if linkCode and linkCode ~= "" then
+        return linkCode
     end
     if not s:find("://", 1, true) and not s:find("/", 1, true) then
         return s
@@ -215,7 +222,10 @@ if psCode ~= "" then
     if not (okPs and inPs == true) then
         S.setStatus("Joining Private Server...")
         S.setStat("Phase", "Joining PS")
-        pcall(api.join_private_server, PLACE_ID, psCode)
+        local okJoin, joinErr = pcall(api.join_private_server, PLACE_ID, psCode)
+        if not okJoin then
+            warn("[QBX-TRADE] Private Server join failed: " .. tostring(joinErr))
+        end
         api.wait(5)
     end
 end
@@ -275,6 +285,7 @@ local function updateTrackStats()
     S.setInfo(string.format("Returned %d | Items %d | Gems %d | Dice %d | Scr %d", S.unitsReturnedCount, S.itemsSentCount, gems, dice, scrolls))
 end
 
+pcall(updateTrackStats)
 local waitStart = api.now()
 while not (S.dataReady and S.handshakeDone) and (api.now() - waitStart) < 30.0 do
     api.wait(0.25)

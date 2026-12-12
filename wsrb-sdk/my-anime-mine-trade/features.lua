@@ -158,28 +158,39 @@ local function runIndexClaimSweep(mg)
 
     local categories = {}
     for i = 1, 16 do
-        table.insert(categories, "Z" .. tostring(i))
+        local zTiers, maxR
+        if i <= 3 then
+            zTiers, maxR = { "1" }, 2
+        elseif i <= 6 then
+            zTiers, maxR = { "0.75", "1" }, 2
+        elseif i <= 9 then
+            zTiers, maxR = { "0.6", "0.85", "1" }, 2
+        else
+            zTiers, maxR = { "0.5", "0.7", "0.85", "1" }, 4
+        end
+        table.insert(categories, { key = "Z" .. tostring(i), tiers = zTiers, maxR = maxR })
     end
-    table.insert(categories, "Limited")
-    table.insert(categories, "Exclusive")
-    table.insert(categories, "Scaled")
+    table.insert(categories, { key = "Limited", tiers = { "1" }, maxR = 2 })
+    table.insert(categories, { key = "Exclusive", tiers = { "1" }, maxR = 2 })
+    table.insert(categories, { key = "Scaled", tiers = { "1" }, maxR = 2 })
 
     local sentAny = false
     local sentCount = 0
-    local tierKeys = { "1", "2" }
-    for _, catKey in ipairs(categories) do
-        if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+    for _, cat in ipairs(categories) do
+        if sentCount >= 6 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
             break
         end
+        local catKey = cat.key
         local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
-        for _, tKey in ipairs(tierKeys) do
-            if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+        for _, tKey in ipairs(cat.tiers) do
+            if sentCount >= 6 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
                 break
             end
             local tierTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
             if tierTbl ~= true then
-                for rIdx = 1, 2 do
-                    if sentCount >= 4 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
+                local rLimit = (tKey == "1") and cat.maxR or 2
+                for rIdx = 1, rLimit do
+                    if sentCount >= 6 or S.currentTradeSession ~= nil or #S.pendingTradeRequests > 0 then
                         break
                     end
                     local rKey = "R" .. tostring(rIdx)
@@ -192,7 +203,7 @@ local function runIndexClaimSweep(mg)
                         S.sendGameEvent("MineIndexClaim", catKey, tKey, rIdx)
                         sentAny = true
                         sentCount = sentCount + 1
-                        api.wait(0.65)
+                        api.wait(0.85)
                     end
                 end
             end
@@ -268,6 +279,9 @@ function F.step()
     local mg = S.getMineGame()
     local targetUid, targetLabel = resolveTargetPlayer()
     local targetLower = string.lower(S.trim(tostring(config.TargetUsername or "")))
+    if targetUid then
+        S.everMetTarget = true
+    end
 
     -- Prune expired pending requests (>25s)
     local nowT = api.now()
@@ -283,6 +297,7 @@ function F.step()
         local senderLower = string.lower(tostring(req.SenderName or ""))
         if targetLower == "" or senderLower == targetLower then
             doneCandidateSince = 0
+            S.everMetTarget = true
             S.lastTradeActivityAt = nowT
             S.sendGameEvent("MineTradeRespond", true, req.RequestId)
             return
@@ -291,8 +306,15 @@ function F.step()
 
     local indexUnits = collectEligibleIndexUnits(mg)
     local itemEntries = collectEligibleItems(mg)
+    local ledgerRemaining = countMapKeys(S.receivedLedger)
     local indexQuietFor = nowT - (S.lastIndexActivityAt or 0)
-    local indexDone = (#indexUnits == 0) and (indexQuietFor >= 12)
+    local needWaitForMainIndex = (config.AutoTradeBackIndex == true)
+        and (S.receivedAnyIndexCount <= 0)
+        and (#indexUnits == 0)
+    local indexDone = (not needWaitForMainIndex)
+        and (ledgerRemaining == 0)
+        and (#indexUnits == 0)
+        and (indexQuietFor >= 25)
 
     -- If currently inside a trade session, handle it immediately
     if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
@@ -321,14 +343,21 @@ function F.step()
         return
     end
 
-    -- Wait for TargetUsername to be in server before declaring completion
+    -- Wait for TargetUsername to be in server before proceeding or declaring completion
     if targetLower ~= "" and not targetUid then
         doneCandidateSince = 0
         S.phase = "Waiting Target"
         return
     end
 
-    -- Wait brief settle window after last Index trade so Main Acc can send next Index batch without interruption
+    -- Anti-Premature Finish Guard: if AutoTradeBackIndex is ON and Main Acc has not sent Index yet, wait patiently
+    if needWaitForMainIndex then
+        doneCandidateSince = 0
+        S.phase = "Waiting Main Index"
+        return
+    end
+
+    -- Wait settle window after last Index trade so Main Acc can send next Index batch without interruption
     if not indexDone then
         doneCandidateSince = 0
         S.phase = "Waiting Next Batch"
@@ -361,13 +390,18 @@ function F.step()
         return
     end
 
-    -- PHASE 4: COMPLETED -> Double-verify 8s with 0 units, 0 claims, 0 items -> Auto Leave & OFF
+    -- PHASE 4: COMPLETED -> Double-verify 10s with 0 units, 0 ledger, 0 claims, 0 items -> Auto Leave & OFF
+    if not S.everMetTarget or ledgerRemaining > 0 then
+        doneCandidateSince = 0
+        S.phase = "Waiting Target"
+        return
+    end
     if doneCandidateSince == 0 then
         doneCandidateSince = nowT
         S.phase = "Verifying Done"
         return
     end
-    if (nowT - doneCandidateSince) < 8 then
+    if (nowT - doneCandidateSince) < 10 then
         S.phase = "Verifying Done"
         return
     end
