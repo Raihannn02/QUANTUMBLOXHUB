@@ -392,11 +392,7 @@ function M.init(ctx)
             exotic = true,
             limited = true,
         },
-        qtyMode = "1",           -- "1" | "custom" | "all"
-        customQty = 1,
-        hidePlayers = false,
-        potato = false,
-        boostFps = false,
+        qtyMode = "1",           -- "1" | "all"
     }
 
     local stats = {
@@ -495,18 +491,29 @@ function M.init(ctx)
             and string.format("%d / %d", stats.currentBatch, stats.totalBatches)
             or "-"
         local zonesSel = getOrderedSelectedZones()
-        local zSummary = #zonesSel > 0
-            and string.format("%d zone%s selected", #zonesSel, #zonesSel == 1 and "" or "s")
-            or "None selected"
+        local zListStr = "None"
+        if #zonesSel > 0 then
+            local keys = {}
+            for _, z in ipairs(zonesSel) do
+                table.insert(keys, z.key)
+            end
+            if #keys <= 6 then
+                zListStr = table.concat(keys, ", ")
+            else
+                zListStr = string.format("%s ... %s (%d zones)", keys[1], keys[#keys], #keys)
+            end
+        end
+        local stateBadge = cfg.running and "RUNNING" or "IDLE"
 
         queueUI("liveStatus", string.format(
-            "Status: %s\nActive Bot (PS): %s  •  Bots in PS: %d\nCurrent Zone: %s  •  Batch: %s  •  Zones: %s\nSent: %d units  •  Returned: %d units  •  Items Received: %d  •  Bots Done: %d",
+            "SESSION\n  State  :  %s\n  Stage  :  %s\n\nBOT & QUEUE (PS)\n  Active Bot  :  %s   |   Bots in PS: %d\n  Zone / Batch  :  %s   |   Batch: %s\n  Zones Queue  :  %s\n\nCOUNTERS\n  Sent: %d   •   Returned: %d   •   Items: %d   •   Bots Done: %d",
+            stateBadge,
             tostring(stats.statusText),
             tostring(stats.activeBotName),
             #bots,
             tostring(stats.currentZoneLabel),
             batchStr,
-            zSummary,
+            zListStr,
             stats.unitsSent,
             stats.unitsReturned,
             stats.itemsReceived,
@@ -685,9 +692,6 @@ function M.init(ctx)
                             local sendQty = 1
                             if cfg.qtyMode == "all" then
                                 sendQty = math.max(1, math.min(tradeable, maxPerTrade))
-                            elseif cfg.qtyMode == "custom" then
-                                local want = math.max(1, math.min(50, math.floor(tonumber(cfg.customQty) or 1)))
-                                sendQty = math.max(1, math.min(want, tradeable, maxPerTrade))
                             else
                                 sendQty = 1
                             end
@@ -1590,26 +1594,6 @@ function M.init(ctx)
     })
 
     TabTrade:Button({
-        Title = "Select All Zones (Z1-Z16)",
-        Desc = "Selects every zone in ascending order.",
-        Callback = function()
-            table.clear(cfg.selectedZones)
-            for _, z in ipairs(zoneList) do
-                cfg.selectedZones[z.key] = true
-            end
-            if zoneDropdown then
-                if type(zoneDropdown.Select) == "function" then
-                    pcall(function() zoneDropdown:Select(zoneLabels) end)
-                elseif type(zoneDropdown.Set) == "function" then
-                    pcall(function() zoneDropdown:Set(zoneLabels) end)
-                end
-            end
-            updateLiveStatusCard()
-            queueNotify("Zones", "Selected all " .. tostring(#zoneList) .. " zones.", 2)
-        end,
-    })
-
-    TabTrade:Button({
         Title = "Clear Zones",
         Desc = "Unselects all zones.",
         Callback = function()
@@ -1648,7 +1632,7 @@ function M.init(ctx)
     TabTrade:Dropdown({
         Title = "Unit Send Quantity",
         Desc = "Choose how many copies of each unique unit to send per batch (1 is safest for Index).",
-        Values = { "1 (Safe Index)", "Custom", "All" },
+        Values = { "1 (Safe Index)", "All" },
         Multi = false,
         Value = "1 (Safe Index)",
         Flag = "mam_main_trade_qty_mode",
@@ -1656,23 +1640,9 @@ function M.init(ctx)
             local s = string.lower(tostring(val or "1"))
             if s:find("all", 1, true) then
                 cfg.qtyMode = "all"
-            elseif s:find("custom", 1, true) then
-                cfg.qtyMode = "custom"
             else
                 cfg.qtyMode = "1"
             end
-        end,
-    })
-
-    TabTrade:Input({
-        Title = "Custom Quantity (1-50)",
-        Desc = "Used only when Unit Send Quantity is set to Custom.",
-        Value = "1",
-        Placeholder = "1 to 50",
-        Flag = "mam_main_trade_custom_qty",
-        Callback = function(text)
-            local n = math.floor(tonumber(text) or 1)
-            cfg.customQty = math.max(1, math.min(50, n))
         end,
     })
 
@@ -1692,21 +1662,197 @@ function M.init(ctx)
         end,
     })
 
-    UI.attachCommonSettings(TabSettings, Window, STATE, cfg)
-
     pcall(function()
         if TabTrade and TabTrade.Select then
             TabTrade:Select()
         end
     end)
 
-    -- Cleanup handler (zero zombie threads, zero duplicate listeners)
+    -- Disable default WindUI OpenButton and provide a clean Top-Center Minimize Pill
+    pcall(function()
+        if Window.EditOpenButton then
+            Window:EditOpenButton({ Enabled = false })
+        end
+    end)
+
+    local pillGui = nil
+    local pillBtn = nil
+    local pillDot = nil
+    local pillTitle = nil
+    pcall(function()
+        local guiParent = game:GetService("CoreGui")
+        if type(gethui) == "function" then
+            local okH, hui = pcall(gethui)
+            if okH and hui then guiParent = hui end
+        end
+
+        pillGui = Instance.new("ScreenGui")
+        pillGui.Name = "QBX_MainTrade_TopPill"
+        pillGui.ResetOnSpawn = false
+        pillGui.IgnoreGuiInset = true
+        pillGui.DisplayOrder = 999
+        pillGui.Parent = guiParent
+
+        pillBtn = Instance.new("TextButton")
+        pillBtn.Name = "TopCenterPill"
+        pillBtn.AnchorPoint = Vector2.new(0.5, 0)
+        pillBtn.Position = UDim2.new(0.5, 0, 0, 10)
+        pillBtn.Size = UDim2.fromOffset(276, 36)
+        pillBtn.BackgroundColor3 = Color3.fromHex("#090E1A")
+        pillBtn.BackgroundTransparency = 0.08
+        pillBtn.AutoButtonColor = false
+        pillBtn.Text = ""
+        pillBtn.Visible = false
+        pillBtn.Parent = pillGui
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(1, 0)
+        corner.Parent = pillBtn
+
+        local stroke = Instance.new("UIStroke")
+        stroke.Color = Color3.fromHex("#38BDF8")
+        stroke.Thickness = 1.25
+        stroke.Transparency = 0.25
+        stroke.Parent = pillBtn
+
+        local pad = Instance.new("UIPadding")
+        pad.PaddingLeft = UDim.new(0, 10)
+        pad.PaddingRight = UDim.new(0, 12)
+        pad.Parent = pillBtn
+
+        local layout = Instance.new("UIListLayout")
+        layout.FillDirection = Enum.FillDirection.Horizontal
+        layout.VerticalAlignment = Enum.VerticalAlignment.Center
+        layout.Padding = UDim.new(0, 8)
+        layout.Parent = pillBtn
+
+        local logoAsset, isCustomLogo = UI.loadHubLogo()
+        if isCustomLogo and type(logoAsset) == "string" and logoAsset ~= "" then
+            local logoImg = Instance.new("ImageLabel")
+            logoImg.Name = "Logo"
+            logoImg.Size = UDim2.fromOffset(20, 20)
+            logoImg.BackgroundTransparency = 1
+            logoImg.Image = logoAsset
+            logoImg.ScaleType = Enum.ScaleType.Fit
+            logoImg.LayoutOrder = 1
+            logoImg.Parent = pillBtn
+        end
+
+        pillDot = Instance.new("Frame")
+        pillDot.Name = "StatusDot"
+        pillDot.Size = UDim2.fromOffset(8, 8)
+        pillDot.BackgroundColor3 = Color3.fromHex("#38BDF8")
+        pillDot.BorderSizePixel = 0
+        pillDot.LayoutOrder = 2
+        pillDot.Parent = pillBtn
+        local dotCorner = Instance.new("UICorner")
+        dotCorner.CornerRadius = UDim.new(1, 0)
+        dotCorner.Parent = pillDot
+
+        pillTitle = Instance.new("TextLabel")
+        pillTitle.Name = "Title"
+        pillTitle.Size = UDim2.new(1, -92, 1, 0)
+        pillTitle.BackgroundTransparency = 1
+        pillTitle.Font = Enum.Font.GothamBold
+        pillTitle.TextSize = 12
+        pillTitle.TextColor3 = Color3.fromHex("#F8FAFC")
+        pillTitle.TextXAlignment = Enum.TextXAlignment.Left
+        pillTitle.TextTruncate = Enum.TextTruncate.AtEnd
+        pillTitle.Text = "QUANTUMBLOXHUB • Main Trade"
+        pillTitle.LayoutOrder = 3
+        pillTitle.Parent = pillBtn
+
+        local openBadge = Instance.new("TextLabel")
+        openBadge.Name = "OpenBadge"
+        openBadge.Size = UDim2.fromOffset(44, 20)
+        openBadge.BackgroundColor3 = Color3.fromHex("#1D4ED8")
+        openBadge.Font = Enum.Font.GothamBold
+        openBadge.TextSize = 10
+        openBadge.TextColor3 = Color3.fromHex("#FFFFFF")
+        openBadge.Text = "OPEN"
+        openBadge.LayoutOrder = 4
+        openBadge.Parent = pillBtn
+        local badgeCorner = Instance.new("UICorner")
+        badgeCorner.CornerRadius = UDim.new(1, 0)
+        badgeCorner.Parent = openBadge
+
+        STATE.connect(pillBtn.Activated, function()
+            if not STATE.alive() then return end
+            pcall(function()
+                if type(Window.Open) == "function" then
+                    Window:Open()
+                elseif type(Window.Toggle) == "function" then
+                    Window:Toggle()
+                end
+            end)
+        end)
+    end)
+
+    -- Sync Top-Center Pill visibility cleanly with WindUI minimized state (Pure-Executor RenderStepped)
+    local guiRootRef = game:GetService("CoreGui")
+    if type(gethui) == "function" then
+        local okH, hui = pcall(gethui)
+        if okH and hui then guiRootRef = hui end
+    end
+    STATE.connect(RunService.RenderStepped, function()
+        if not STATE.alive() or not pillBtn then
+            return
+        end
+        local isMinimized = false
+        pcall(function()
+            if Window.Closed == true then
+                isMinimized = true
+            elseif type(Window.UIElements) == "table" and Window.UIElements.Main and Window.UIElements.Main.Visible == false then
+                isMinimized = true
+            else
+                local wGui = guiRootRef and guiRootRef:FindFirstChild("WindUI")
+                local wFolder = wGui and wGui:FindFirstChild("Window")
+                if wFolder then
+                    local anyVisibleFrame = false
+                    local foundFrame = false
+                    for _, ch in ipairs(wFolder:GetChildren()) do
+                        if ch:IsA("Frame") then
+                            foundFrame = true
+                            if ch.Visible then
+                                anyVisibleFrame = true
+                                break
+                            end
+                        end
+                    end
+                    if foundFrame and not anyVisibleFrame then
+                        isMinimized = true
+                    end
+                end
+            end
+        end)
+        if pillBtn.Visible ~= isMinimized then
+            pillBtn.Visible = isMinimized
+        end
+        if isMinimized and pillDot and pillTitle then
+            local targetColor = cfg.running and Color3.fromHex("#34D399") or Color3.fromHex("#38BDF8")
+            if pillDot.BackgroundColor3 ~= targetColor then
+                pillDot.BackgroundColor3 = targetColor
+            end
+            local labelText = cfg.running
+                and string.format("Main Trade • Sent %d | Ret %d", stats.unitsSent, stats.unitsReturned)
+                or "QUANTUMBLOXHUB • Main Trade"
+            if pillTitle.Text ~= labelText then
+                pillTitle.Text = labelText
+            end
+        end
+    end)
+
+    -- Cleanup handler (zero zombie threads, zero duplicate listeners, destroys Top-Center Pill)
     STATE.onCleanup(function()
         runToken = runToken + 1
         autoReadyToken = autoReadyToken + 1
         cfg.running = false
         isSendingBatch = false
         isAddingBatchItems = false
+        if pillGui then
+            pcall(function() pillGui:Destroy() end)
+            pillGui = nil
+        end
         for _, unsub in ipairs(eventUnsubscribes) do
             if type(unsub) == "function" then
                 pcall(unsub)
