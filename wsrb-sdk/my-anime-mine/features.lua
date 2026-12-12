@@ -933,7 +933,96 @@ function F.stepSlow()
         end
     end
 
-    -- Priority 1 Economy: Unlock & Move To Best Zone BEFORE spending cash on upgrades/research/mutation
+    local function getSkillNodePips(zSkills, node)
+        local famLv = tonumber(zSkills and zSkills[node.fam]) or 0
+        return math.clamp(famLv - (tonumber(node.off) or 0), 0, tonumber(node.pips) or 1)
+    end
+
+    local function isSkillNodeMaxed(zSkills, node)
+        return getSkillNodePips(zSkills, node) >= (tonumber(node.pips) or 1)
+    end
+
+    local function isSkillNodeOpen(nodeById, zSkills, node)
+        if type(node.par) ~= "table" or #node.par == 0 then
+            return true
+        end
+        for _, pId in ipairs(node.par) do
+            local pNode = nodeById[pId]
+            if not pNode or not isSkillNodeMaxed(zSkills, pNode) then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function getSkillMax(zKey, fam)
+        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[zKey]
+        return (zm and zm[fam]) or 999
+    end
+
+    local function getSkillCost(zKey, curFamLv, fam)
+        local zc = SKILL_TREES.COSTS and SKILL_TREES.COSTS[zKey]
+        local arr = zc and zc[fam]
+        if type(arr) ~= "table" or #arr == 0 then
+            return math.huge
+        end
+        local idx = math.min(math.max(1, math.floor(tonumber(curFamLv) or 0) + 1), #arr)
+        return tonumber(arr[idx]) or math.huge
+    end
+
+    local function powerGateOpen(zKey, fam, nextLv)
+        local okP, rawP = pcall(api.get_attribute, S.lp, "MinePower")
+        local myPow = (okP and tonumber(rawP)) or 0
+        if fam == "NodeLevel" then
+            local reqTbl = SKILL_TREES.NL_REQ and SKILL_TREES.NL_REQ[zKey]
+            local req = reqTbl and reqTbl[nextLv]
+            if req and myPow < req then
+                return false
+            end
+        elseif fam == "BigNode" then
+            local reqTbl = SKILL_TREES.BN_REQ and SKILL_TREES.BN_REQ[zKey]
+            local req = reqTbl and reqTbl[nextLv]
+            if req and myPow < req then
+                return false
+            end
+        end
+        return true
+    end
+
+    local function isZoneResearchComplete(skillsMap, zKey)
+        local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zKey]
+        if type(nodes) ~= "table" or #nodes == 0 then
+            return true
+        end
+        local zSkills = type(skillsMap and skillsMap[zKey]) == "table" and skillsMap[zKey] or {}
+        local famTotals = {}
+        local famComp = {}
+        for _, node in ipairs(nodes) do
+            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
+            if node.comp ~= nil then
+                local prevC = famComp[node.fam]
+                local nc = tonumber(node.comp) or 0
+                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
+            end
+        end
+        local done = 0
+        local total = 0
+        for fam, pipSum in pairs(famTotals) do
+            local target = math.min(pipSum, getSkillMax(zKey, fam))
+            if famComp[fam] ~= nil then
+                target = math.min(target, famComp[fam])
+            end
+            if target > 0 then
+                total = total + target
+                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
+            end
+        end
+        return total > 0 and done >= total
+    end
+
+    -- Priority 1 Economy: Unlock & Move To Best Zone BEFORE spending cash on upgrades/mutation
+    -- CRITICAL: Every zone Z(N) requires Z(N-1) research complete (MineConfig.ZoneResearchGateFor).
+    -- Never hold cash (savingForNextZone) while Z(N-1) research is incomplete or when we already have >= nextCost!
     local savingForNextZone = false
     if S.isControlEnabled("autoUnlockBestZone", config.AutoUnlockBestZone) then
         if not S.isCooling("unlock_zone") then
@@ -942,6 +1031,7 @@ function F.stepSlow()
             for _ = 1, 4 do
                 local mgZ = S.getMineGame()
                 local unlocked = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or { Z1 = true }
+                local skillsZ = type(mgZ.Skills) == "table" and mgZ.Skills or {}
                 highestIdx = 1
                 local nextLocked, nextIdx, nextCost = nil, nil, nil
                 for i = 1, #DATA.ZONE_KEYS do
@@ -954,7 +1044,9 @@ function F.stepSlow()
                         nextCost = DATA.ZONE_COSTS[zk]
                     end
                 end
-                if nextLocked and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
+                local prevGateKey = nextIdx and ("Z" .. tostring(nextIdx - 1)) or nil
+                local gateDone = (not prevGateKey) or isZoneResearchComplete(skillsZ, prevGateKey)
+                if nextLocked and gateDone and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
                     S.setCooldown("zone_buy:" .. nextLocked, 12)
                     S.sendGameEvent("MineSelectZone", nextLocked)
                     api.wait(0.5)
@@ -973,14 +1065,17 @@ function F.stepSlow()
                 S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
             end
         end
-        -- If within 65% of next zone unlock cost, hold cash from non-essential upgrades so Fresh Accounts climb Z1->Z16 fast
+        -- Only hold non-essential upgrades when prev-zone research gate is ALREADY complete AND cash is 65%-99.9% of nextCost
         local mgChk = S.getMineGame()
         local unlChk = type(mgChk.UnlockedZones) == "table" and mgChk.UnlockedZones or { Z1 = true }
+        local skillsChk = type(mgChk.Skills) == "table" and mgChk.Skills or {}
         for i = 2, #DATA.ZONE_KEYS do
             local zk = DATA.ZONE_KEYS[i]
             if unlChk[zk] ~= true and unlChk[i] ~= true then
+                local prevZk = "Z" .. tostring(i - 1)
                 local nc = DATA.ZONE_COSTS[zk]
-                if nc and nc > 0 and S.getMoney() >= (nc * 0.65) then
+                local curMoney = S.getMoney()
+                if nc and nc > 0 and isZoneResearchComplete(skillsChk, prevZk) and curMoney >= (nc * 0.65) and curMoney < nc then
                     savingForNextZone = true
                 end
                 break
@@ -1045,9 +1140,9 @@ function F.stepSlow()
             local wantDmg = S.isControlEnabled("upgradeDamage", config.UpgradeDamage)
             local wantSpd = S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed)
             local wantMine = S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)
-            local maxDmg = math.floor(tonumber(S.getControlVal("maxDamageLevel", 0)) or 0)
-            local maxSpd = math.floor(tonumber(S.getControlVal("maxWalkSpeedLevel", 0)) or 0)
-            local maxMine = math.floor(tonumber(S.getControlVal("maxMiningSpeedLevel", 0)) or 0)
+            local maxDmg = math.floor(tonumber(S.getControlVal("maxDamageLevel", config.MaxDamageLevel)) or 0)
+            local maxSpd = math.floor(tonumber(S.getControlVal("maxWalkSpeedLevel", config.MaxWalkSpeedLevel)) or 0)
+            local maxMine = math.floor(tonumber(S.getControlVal("maxMiningSpeedLevel", config.MaxMiningSpeedLevel)) or 0)
             local dmgCap = (maxDmg > 0) and maxDmg or 200
             local spdCap = (maxSpd > 0) and maxSpd or 100
             local mineCap = (maxMine > 0) and maxMine or 100
@@ -1142,94 +1237,7 @@ function F.stepSlow()
         end
     end
 
-    local function getSkillNodePips(zSkills, node)
-        local famLv = tonumber(zSkills and zSkills[node.fam]) or 0
-        return math.clamp(famLv - (tonumber(node.off) or 0), 0, tonumber(node.pips) or 1)
-    end
-
-    local function isSkillNodeMaxed(zSkills, node)
-        return getSkillNodePips(zSkills, node) >= (tonumber(node.pips) or 1)
-    end
-
-    local function isSkillNodeOpen(nodeById, zSkills, node)
-        if type(node.par) ~= "table" or #node.par == 0 then
-            return true
-        end
-        for _, pId in ipairs(node.par) do
-            local pNode = nodeById[pId]
-            if not pNode or not isSkillNodeMaxed(zSkills, pNode) then
-                return false
-            end
-        end
-        return true
-    end
-
-    local function getSkillMax(zKey, fam)
-        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[zKey]
-        return (zm and zm[fam]) or 999
-    end
-
-    local function getSkillCost(zKey, curFamLv, fam)
-        local zc = SKILL_TREES.COSTS and SKILL_TREES.COSTS[zKey]
-        local arr = zc and zc[fam]
-        if type(arr) ~= "table" or #arr == 0 then
-            return math.huge
-        end
-        local idx = math.min(math.max(1, math.floor(tonumber(curFamLv) or 0) + 1), #arr)
-        return tonumber(arr[idx]) or math.huge
-    end
-
-    local function powerGateOpen(zKey, fam, nextLv)
-        local okP, rawP = pcall(api.get_attribute, S.lp, "MinePower")
-        local myPow = (okP and tonumber(rawP)) or 0
-        if fam == "NodeLevel" then
-            local reqTbl = SKILL_TREES.NL_REQ and SKILL_TREES.NL_REQ[zKey]
-            local req = reqTbl and reqTbl[nextLv]
-            if req and myPow < req then
-                return false
-            end
-        elseif fam == "BigNode" then
-            local reqTbl = SKILL_TREES.BN_REQ and SKILL_TREES.BN_REQ[zKey]
-            local req = reqTbl and reqTbl[nextLv]
-            if req and myPow < req then
-                return false
-            end
-        end
-        return true
-    end
-
-    local function isZoneResearchComplete(skillsMap, zKey)
-        local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zKey]
-        if type(nodes) ~= "table" or #nodes == 0 then
-            return false
-        end
-        local zSkills = type(skillsMap and skillsMap[zKey]) == "table" and skillsMap[zKey] or {}
-        local famTotals = {}
-        local famComp = {}
-        for _, node in ipairs(nodes) do
-            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
-            if node.comp ~= nil then
-                local prevC = famComp[node.fam]
-                local nc = tonumber(node.comp) or 0
-                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
-            end
-        end
-        local done = 0
-        local total = 0
-        for fam, pipSum in pairs(famTotals) do
-            local target = math.min(pipSum, getSkillMax(zKey, fam))
-            if famComp[fam] ~= nil then
-                target = math.min(target, famComp[fam])
-            end
-            if target > 0 then
-                total = total + target
-                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
-            end
-        end
-        return total > 0 and done >= total
-    end
-
-    if not savingForNextZone and S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
+    if S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
         local spendable = S.computeSpendableMoney(S.getMoney())
         if spendable > 0 then
             local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }

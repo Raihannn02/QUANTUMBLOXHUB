@@ -48,16 +48,6 @@
       "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
     },
     {
-      "key": "KeepMoneyReserve",
-      "label": "Keep Money Reserve (%)",
-      "kind": "number",
-      "min": 0,
-      "max": 90,
-      "step": 5,
-      "default": 0,
-      "section": "License & Sync"
-    },
-    {
       "key": "AutoTapRocks",
       "label": "Auto Tap Rocks",
       "kind": "toggle",
@@ -259,6 +249,50 @@
       "kind": "toggle",
       "default": false,
       "section": "Upgrades & Mutation"
+    },
+    {
+      "key": "KeepMoneyReserve",
+      "label": "Keep Money Reserve (%)",
+      "kind": "number",
+      "min": 0,
+      "max": 90,
+      "step": 5,
+      "default": 0,
+      "section": "Upgrades & Mutation",
+      "help": "Reserve 0% = Spendable: 100% (All cash can be spent). Set 5-90% to keep that percentage of cash reserved."
+    },
+    {
+      "key": "MaxDamageLevel",
+      "label": "Max Damage Level (0 = No Limit)",
+      "kind": "number",
+      "min": 0,
+      "max": 200,
+      "step": 1,
+      "default": 0,
+      "section": "Upgrades & Mutation",
+      "help": "Stops upgrading miner Damage once a miner reaches this level (0 = no limit)."
+    },
+    {
+      "key": "MaxWalkSpeedLevel",
+      "label": "Max Walk Speed Level (0 = No Limit)",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "section": "Upgrades & Mutation",
+      "help": "Stops upgrading miner Walk Speed once a miner reaches this level (0 = no limit)."
+    },
+    {
+      "key": "MaxMiningSpeedLevel",
+      "label": "Max Mining Speed Level (0 = No Limit)",
+      "kind": "number",
+      "min": 0,
+      "max": 100,
+      "step": 1,
+      "default": 0,
+      "section": "Upgrades & Mutation",
+      "help": "Stops upgrading miner Mining Speed once a miner reaches this level (0 = no limit)."
     },
     {
       "key": "AutoRollMutation",
