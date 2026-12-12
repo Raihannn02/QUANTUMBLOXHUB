@@ -119,64 +119,65 @@ local function applyRevoked(vStatus, vData)
     warn("[QBX-TRADE] License verification failed: " .. reason)
 end
 
-local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 43200)
+local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 604800)
 if not proofFresh then
     S.setStatus("Verifying license...")
-    api.wait(0.5 + ((accountSeed % 11) * 0.5))
-    local backoffSec = 4
-    local retryCount = 0
-    while true do
-        local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-            key = licenseKey,
-            username = username,
-            proof = savedProof ~= "" and savedProof or nil,
-            clientType = "wsrb-sdk",
-            gameId = "my-anime-mine",
-        }, verifyHeaders, 3)
+    api.wait(0.5 + ((accountSeed % 11) * 0.4))
+    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
+        key = licenseKey,
+        username = username,
+        proof = savedProof ~= "" and savedProof or nil,
+        clientType = "wsrb-sdk",
+        gameId = "my-anime-mine-trade",
+    }, verifyHeaders, 3)
 
-        if vOk and type(vData) == "table" and vData.valid == true then
-            if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-                savedProof = vData.offlineProof
-                verifyHeaders["x-qbh-proof"] = savedProof
-                api.remember("qbx_proof_" .. licenseKey, savedProof)
+    if vOk and type(vData) == "table" and vData.valid == true then
+        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+            savedProof = vData.offlineProof
+            verifyHeaders["x-qbh-proof"] = savedProof
+            api.remember("qbx_proof_" .. licenseKey, savedProof)
+        end
+        api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+    elseif isDefinitiveReject(vStatus, vData) then
+        applyRevoked(vStatus, vData)
+        return
+    else
+        api.spawn(function()
+            for _, waitSec in ipairs({ 12, 30, 60 }) do
+                api.wait(waitSec + (accountSeed % 7))
+                if S.licenseRevoked or S.tradeComplete then return end
+                local rOk, rStatus, rData = httpJson(VERIFY_URL, {
+                    key = licenseKey,
+                    username = username,
+                    proof = savedProof ~= "" and savedProof or nil,
+                    clientType = "wsrb-sdk",
+                    gameId = "my-anime-mine-trade",
+                }, verifyHeaders, 2)
+                if rOk and type(rData) == "table" and rData.valid == true then
+                    if type(rData.offlineProof) == "string" and rData.offlineProof ~= "" then
+                        savedProof = rData.offlineProof
+                        verifyHeaders["x-qbh-proof"] = savedProof
+                        api.remember("qbx_proof_" .. licenseKey, savedProof)
+                    end
+                    api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+                    return
+                elseif isDefinitiveReject(rStatus, rData) then
+                    applyRevoked(rStatus, rData)
+                    return
+                end
             end
-            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-            break
-        end
-
-        if isDefinitiveReject(vStatus, vData) then
-            applyRevoked(vStatus, vData)
-            return
-        end
-
-        if savedProof ~= "" then
-            break
-        end
-
-        retryCount = retryCount + 1
-        S.setStatus("Retrying license (network)...")
-        S.setStat("License", "Retrying")
-        api.wait(backoffSec + ((accountSeed + retryCount) % 5) * 0.5)
-        backoffSec = math.min(30, math.floor(backoffSec * 1.8))
+        end)
     end
-end
-
-S.setStat("License", "Active")
-S.setStat("TradeComplete", 0)
-
--- Background license refresh + 20m presence ping
-api.spawn(function()
-    local firstWait = proofFresh and (15 + (accountSeed % 31)) or (1200 + (accountSeed % 60))
-    while not S.licenseRevoked and not S.tradeComplete do
-        api.wait(firstWait)
-        firstWait = 1200
-        if S.licenseRevoked or S.tradeComplete then break end
+else
+    api.spawn(function()
+        api.wait(15 + (accountSeed % 31))
+        if S.licenseRevoked or S.tradeComplete then return end
         local pOk, pStatus, pData = httpJson(VERIFY_URL, {
             key = licenseKey,
             username = username,
             proof = savedProof ~= "" and savedProof or nil,
             clientType = "wsrb-sdk",
-            gameId = "my-anime-mine",
+            gameId = "my-anime-mine-trade",
         }, verifyHeaders, 2)
         if pOk and type(pData) == "table" and pData.valid == true then
             if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
@@ -187,10 +188,12 @@ api.spawn(function()
             api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
         elseif isDefinitiveReject(pStatus, pData) then
             applyRevoked(pStatus, pData)
-            break
         end
-    end
-end)
+    end)
+end
+
+S.setStat("License", "Active")
+S.setStat("TradeComplete", 0)
 
 -- 3. Auto Join Private Server (if PrivateServerUrl is configured and not yet inside a private server)
 local function parsePrivateServerCode(raw)

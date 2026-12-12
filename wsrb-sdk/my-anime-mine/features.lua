@@ -188,6 +188,23 @@ local function runSellPass()
         if wantJunk and type(mgCheck.CrateJunk) == "table" then
             for _, v in pairs(mgCheck.CrateJunk) do rem = rem + math.max(0, math.floor(tonumber(v) or 0)) end
         end
+        if wantUnits and type(mgCheck.Characters) == "table" then
+            local protect = S.getControlVal("protectUpgradedUnits", true) ~= false
+            local allowedRarities = S.getControlVal("sellCharacterRarities", config.SellUnitRarities)
+            local hasFilter = type(allowedRarities) == "table" and #allowedRarities > 0
+            for rawKey, cnt in pairs(mgCheck.Characters) do
+                local qty = math.floor(tonumber(cnt) or 0)
+                if type(rawKey) == "string" and qty > 0 then
+                    local cname, lv, var, spd, mspd = S.parseCharStack(rawKey)
+                    local rar = S.getCharRarity(cname)
+                    local rarOk = (not hasFilter) or listContainsCI(allowedRarities, rar)
+                    local upgraded = (lv > 1) or (var ~= nil) or (spd > 1) or (mspd > 1)
+                    if rarOk and not (protect and upgraded) then
+                        rem = rem + qty
+                    end
+                end
+            end
+        end
         return rem
     end
 
@@ -227,7 +244,7 @@ local function hasBetterMinerAvailable(mg)
     if type(mg.Holders) ~= "table" or type(mg.Characters) ~= "table" then
         return false
     end
-    local slots = math.max(1, math.min(12, tonumber(mg.MinerSlots) or 5))
+    local slots = math.max(1, math.min(13, tonumber(mg.MinerSlots) or 5))
     local weakest = nil
     local hasOpen = false
     for i = 1, slots do
@@ -466,17 +483,26 @@ local function runEquipEnchantsPass(mg)
     if #spares == 0 then return end
     table.sort(spares, function(a, b) return a.tier > b.tier end)
     local worn = type(mg.Enchants) == "table" and mg.Enchants or {}
+    local holders = {}
     for hk, hv in pairs(mg.Holders) do
         if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
-            local cur = type(worn[hk]) == "string" and worn[hk] or ""
-            local curTier = DATA.ENCHANT_ORDER[string.lower(cur)] or 0
-            local best = spares[1]
-            if best and best.count > 0 and best.tier > curTier and not S.isCooling("eench:" .. hk) then
-                S.setCooldown("eench:" .. hk, 10)
-                S.sendGameEvent("MineEquipEnchant", hk, best.name)
-                best.count = best.count - 1
-                break
-            end
+            table.insert(holders, {
+                key = hk,
+                power = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, hv.CharVariant, hv.CharMineSpeedLevel),
+            })
+        end
+    end
+    table.sort(holders, function(a, b) return a.power > b.power end)
+    for _, h in ipairs(holders) do
+        local hk = h.key
+        local cur = type(worn[hk]) == "string" and worn[hk] or ""
+        local curTier = DATA.ENCHANT_ORDER[string.lower(cur)] or 0
+        local best = spares[1]
+        if best and best.count > 0 and best.tier > curTier and not S.isCooling("eench:" .. hk) then
+            S.setCooldown("eench:" .. hk, 10)
+            S.sendGameEvent("MineEquipEnchant", hk, best.name)
+            best.count = best.count - 1
+            break
         end
     end
 end
@@ -495,17 +521,26 @@ local function runEquipGearPass(mg)
     if #gearPool == 0 then return end
     local wornAll = type(mg.Gear) == "table" and mg.Gear or {}
     local slotLimit = math.max(1, tonumber(mg.GearSlots) or 1)
+    local holders = {}
     for hk, hv in pairs(mg.Holders) do
         if type(hk) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
-            local worn = type(wornAll[hk]) == "table" and wornAll[hk] or {}
-            for sIdx = 1, slotLimit do
-                if worn[sIdx] == nil then
-                    for _, sg in ipairs(gearPool) do
-                        if sg.count > 0 then
-                            S.sendGameEvent("MineEquipGear", hk, sIdx, sg.name)
-                            sg.count = sg.count - 1
-                            return
-                        end
+            table.insert(holders, {
+                key = hk,
+                power = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, hv.CharVariant, hv.CharMineSpeedLevel),
+            })
+        end
+    end
+    table.sort(holders, function(a, b) return a.power > b.power end)
+    for _, h in ipairs(holders) do
+        local hk = h.key
+        local worn = type(wornAll[hk]) == "table" and wornAll[hk] or {}
+        for sIdx = 1, slotLimit do
+            if worn[sIdx] == nil then
+                for _, sg in ipairs(gearPool) do
+                    if sg.count > 0 then
+                        S.sendGameEvent("MineEquipGear", hk, sIdx, sg.name)
+                        sg.count = sg.count - 1
+                        return
                     end
                 end
             end
@@ -853,7 +888,7 @@ function F.stepSlow()
     local zKey = S.getZoneKey(mg)
 
     if S.isControlEnabled("autoCompleteTutorial", config.AutoCompleteTutorial) and mg.TutorialDone ~= true and not S.isCooling("tutorial") then
-        S.setCooldown("tutorial", 25)
+        S.setCooldown("tutorial", 20)
         S.sendGameEvent("MineTutorialGoalsDone")
         S.sendGameEvent("MineTutorialDone", "complete")
     end
@@ -877,12 +912,80 @@ function F.stepSlow()
         S.setCooldown("gc_cooldowns", 300)
     end
 
-    if S.isControlEnabled("autoSellOres", config.AutoSellOres) or S.isControlEnabled("autoSellJunk", config.AutoSellJunk) or S.isControlEnabled("autoSellUnits", config.AutoSellUnits) then
+    local tutorialBlockingSell = S.isControlEnabled("autoCompleteTutorial", config.AutoCompleteTutorial) and mg.TutorialDone ~= true
+    if not tutorialBlockingSell and (S.isControlEnabled("autoSellOres", config.AutoSellOres) or S.isControlEnabled("autoSellJunk", config.AutoSellJunk) or S.isControlEnabled("autoSellUnits", config.AutoSellUnits)) then
         if not S.isCooling("auto_sell") then
             local iv = math.max(5, math.min(120, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 30))
             S.setCooldown("auto_sell", iv)
             pcall(runSellPass)
             S.sellTravelActive = false
+        end
+    end
+
+    -- Priority 1 Economy: Unlock & Move To Best Zone BEFORE spending cash on upgrades/research/mutation
+    local savingForNextZone = false
+    if S.isControlEnabled("autoUnlockBestZone", config.AutoUnlockBestZone) then
+        if not S.isCooling("unlock_zone") then
+            S.setCooldown("unlock_zone", 5)
+            local highestIdx = 1
+            for _ = 1, 4 do
+                local mgZ = S.getMineGame()
+                local unlocked = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or { Z1 = true }
+                highestIdx = 1
+                local nextLocked, nextIdx, nextCost = nil, nil, nil
+                for i = 1, #DATA.ZONE_KEYS do
+                    local zk = DATA.ZONE_KEYS[i]
+                    if i == 1 or unlocked[zk] == true or unlocked[i] == true then
+                        highestIdx = i
+                    elseif not nextLocked then
+                        nextLocked = zk
+                        nextIdx = i
+                        nextCost = DATA.ZONE_COSTS[zk]
+                    end
+                end
+                if nextLocked and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
+                    S.setCooldown("zone_buy:" .. nextLocked, 12)
+                    S.sendGameEvent("MineSelectZone", nextLocked)
+                    api.wait(0.5)
+                    local afterUnl = (S.getMineGame().UnlockedZones) or {}
+                    if afterUnl[nextLocked] == true or afterUnl[nextIdx] == true then
+                        highestIdx = nextIdx
+                    else
+                        break
+                    end
+                else
+                    break
+                end
+            end
+            local curZ = S.getZoneNum(S.getMineGame())
+            if highestIdx > curZ then
+                S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
+            end
+        end
+        -- If within 65% of next zone unlock cost, hold cash from non-essential upgrades so Fresh Accounts climb Z1->Z16 fast
+        local mgChk = S.getMineGame()
+        local unlChk = type(mgChk.UnlockedZones) == "table" and mgChk.UnlockedZones or { Z1 = true }
+        for i = 2, #DATA.ZONE_KEYS do
+            local zk = DATA.ZONE_KEYS[i]
+            if unlChk[zk] ~= true and unlChk[i] ~= true then
+                local nc = DATA.ZONE_COSTS[zk]
+                if nc and nc > 0 and S.getMoney() >= (nc * 0.65) then
+                    savingForNextZone = true
+                end
+                break
+            end
+        end
+    end
+
+    if not savingForNextZone and S.isControlEnabled("autoBuyMinerSlots", config.AutoBuyMinerSlots) and not S.isCooling("buy_slot") then
+        local curSlots = tonumber(mg.MinerSlots) or 5
+        if curSlots < 13 and S.computeSpendableMoney(S.getMoney()) > 0 then
+            S.sendGameEvent("MineBuyMinerSlot")
+            api.wait(0.35)
+            local afterSlots = tonumber(S.getMineGame().MinerSlots) or curSlots
+            S.setCooldown("buy_slot", afterSlots > curSlots and 8 or 45)
+        else
+            S.setCooldown("buy_slot", 45)
         end
     end
 
@@ -899,7 +1002,7 @@ function F.stepSlow()
         runEquipAcesPass(mg)
     end
 
-    if S.isControlEnabled("autoBuyPickaxes", config.AutoBuyPickaxes) and not S.isCooling("buy_pickaxes") then
+    if not savingForNextZone and S.isControlEnabled("autoBuyPickaxes", config.AutoBuyPickaxes) and not S.isCooling("buy_pickaxes") then
         S.setCooldown("buy_pickaxes", 5)
         runPickaxeBuyPass()
     end
@@ -910,7 +1013,7 @@ function F.stepSlow()
     end
 
     -- Upgrades ("Damage", "Speed", "Mining") respecting Keep Money Reserve & Smart Growth
-    if (S.isControlEnabled("upgradeDamage", config.UpgradeDamage) or S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed) or S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)) and not S.isCooling("auto_upgrade") then
+    if not savingForNextZone and (S.isControlEnabled("upgradeDamage", config.UpgradeDamage) or S.isControlEnabled("upgradeWalkSpeed", config.UpgradeWalkSpeed) or S.isControlEnabled("upgradeMiningSpeed", config.UpgradeMiningSpeed)) and not S.isCooling("auto_upgrade") then
         S.setCooldown("auto_upgrade", 4)
         local spendable = S.computeSpendableMoney(S.getMoney())
         if spendable > 0 and type(mg.Holders) == "table" then
@@ -1016,7 +1119,7 @@ function F.stepSlow()
         runEquipGearPass(mg)
     end
 
-    if S.isControlEnabled("autoUpgradeTapPower", config.AutoUpgradeTapPower) and not S.isCooling("tap_upg") then
+    if not savingForNextZone and S.isControlEnabled("autoUpgradeTapPower", config.AutoUpgradeTapPower) and not S.isCooling("tap_upg") then
         local curTap = tonumber(mg.TapLevel) or 0
         if curTap < ((DATA.CORE_MAX and DATA.CORE_MAX.Tap) or 48) and S.computeSpendableMoney(S.getMoney()) > 0 then
             S.sendGameEvent("MineUpgradeTap")
@@ -1025,18 +1128,6 @@ function F.stepSlow()
             S.setCooldown("tap_upg", afterTap > curTap and 6 or 45)
         else
             S.setCooldown("tap_upg", 45)
-        end
-    end
-
-    if S.isControlEnabled("autoBuyMinerSlots", config.AutoBuyMinerSlots) and not S.isCooling("buy_slot") then
-        local curSlots = tonumber(mg.MinerSlots) or 5
-        if curSlots < 13 and S.computeSpendableMoney(S.getMoney()) > 0 then
-            S.sendGameEvent("MineBuyMinerSlot")
-            api.wait(0.35)
-            local afterSlots = tonumber(S.getMineGame().MinerSlots) or curSlots
-            S.setCooldown("buy_slot", afterSlots > curSlots and 8 or 45)
-        else
-            S.setCooldown("buy_slot", 45)
         end
     end
 
@@ -1127,7 +1218,7 @@ function F.stepSlow()
         return total > 0 and done >= total
     end
 
-    if S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
+    if not savingForNextZone and S.isControlEnabled("autoResearch", config.AutoResearch) and not S.isCooling("research") then
         local spendable = S.computeSpendableMoney(S.getMoney())
         if spendable > 0 then
             local unlockedMap = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
@@ -1189,46 +1280,6 @@ function F.stepSlow()
         end
     end
 
-    if S.isControlEnabled("autoUnlockBestZone", config.AutoUnlockBestZone) and not S.isCooling("unlock_zone") then
-        S.setCooldown("unlock_zone", 6)
-        local highestIdx = 1
-        for _ = 1, 4 do
-            local mgZ = S.getMineGame()
-            local unlocked = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or { Z1 = true }
-            highestIdx = 1
-            local nextLocked = nil
-            local nextIdx = nil
-            local nextCost = nil
-            for i = 1, #DATA.ZONE_KEYS do
-                local zk = DATA.ZONE_KEYS[i]
-                if i == 1 or unlocked[zk] == true or unlocked[i] == true then
-                    highestIdx = i
-                elseif not nextLocked then
-                    nextLocked = zk
-                    nextIdx = i
-                    nextCost = DATA.ZONE_COSTS[zk]
-                end
-            end
-            if nextLocked and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
-                S.setCooldown("zone_buy:" .. nextLocked, 12)
-                S.sendGameEvent("MineSelectZone", nextLocked)
-                api.wait(0.5)
-                local afterUnl = (S.getMineGame().UnlockedZones) or {}
-                if afterUnl[nextLocked] == true or afterUnl[nextIdx] == true then
-                    highestIdx = nextIdx
-                else
-                    break
-                end
-            else
-                break
-            end
-        end
-        local curZ = S.getZoneNum(S.getMineGame())
-        if highestIdx > curZ then
-            S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
-        end
-    end
-
     if S.isControlEnabled("autoColossusMaxLevel", config.AutoColossusMaxLevel) and not S.isCooling("colossus") then
         local zSkills = type(mg.Skills) == "table" and type(mg.Skills[zKey]) == "table" and mg.Skills[zKey] or {}
         local ownedLv = math.max(
@@ -1242,7 +1293,7 @@ function F.stepSlow()
         S.setCooldown("colossus", 12)
     end
 
-    if S.isControlEnabled("autoRollMutation", config.AutoRollMutation) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
+    if not savingForNextZone and S.isControlEnabled("autoRollMutation", config.AutoRollMutation) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
         local slots = S.getControlVal("minerSlotsToRoll", config.MinerSlotsToRoll)
         local wantMut = string.lower(S.trim(S.getControlVal("targetMutation", config.TargetMutation)))
         local wantRank = DATA.MUTATION_ORDER[wantMut] or 5

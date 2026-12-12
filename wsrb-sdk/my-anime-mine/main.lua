@@ -119,70 +119,65 @@ local function applyLicenseRevoked(vStatus, vData)
     warn("[QBX-SDK] License verification failed: " .. reason)
 end
 
-local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 43200)
+local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 604800)
 
 if not proofFresh then
-    -- First-time or expired cache: staggered blocking verify with auto-retry on HTTP 0 / transient errors
+    -- 1x License Verification (staggered anti-thundering-herd; never stalls in "Retrying license (network)...")
     S.setStatus("Verifying license...")
-    api.wait(0.5 + ((accountSeed % 11) * 0.5))
+    api.wait(0.5 + ((accountSeed % 11) * 0.4))
 
-    local backoffSec = 4
-    local retryCount = 0
-    while true do
-        local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-            key = licenseKey,
-            username = username,
-            proof = savedProof ~= "" and savedProof or nil,
-            clientType = "wsrb-sdk",
-            gameId = "my-anime-mine",
-        }, verifyHeaders, 3)
+    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
+        key = licenseKey,
+        username = username,
+        proof = savedProof ~= "" and savedProof or nil,
+        clientType = "wsrb-sdk",
+        gameId = "my-anime-mine",
+    }, verifyHeaders, 3)
 
-        if vOk and type(vData) == "table" and vData.valid == true then
-            if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-                savedProof = vData.offlineProof
-                verifyHeaders["x-qbh-proof"] = savedProof
-                api.remember("qbx_proof_" .. licenseKey, savedProof)
+    if vOk and type(vData) == "table" and vData.valid == true then
+        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
+            savedProof = vData.offlineProof
+            verifyHeaders["x-qbh-proof"] = savedProof
+            api.remember("qbx_proof_" .. licenseKey, savedProof)
+        end
+        api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+    elseif isDefinitiveLicenseReject(vStatus, vData) then
+        applyLicenseRevoked(vStatus, vData)
+        return
+    else
+        -- Transient network/proxy blip on initial verify: do not stall farming; silently finalize 1x verify in background
+        api.spawn(function()
+            local delays = { 12, 30, 60 }
+            for _, waitSec in ipairs(delays) do
+                api.wait(waitSec + (accountSeed % 7))
+                if S.licenseRevoked then return end
+                local rOk, rStatus, rData = httpJson(VERIFY_URL, {
+                    key = licenseKey,
+                    username = username,
+                    proof = savedProof ~= "" and savedProof or nil,
+                    clientType = "wsrb-sdk",
+                    gameId = "my-anime-mine",
+                }, verifyHeaders, 2)
+                if rOk and type(rData) == "table" and rData.valid == true then
+                    if type(rData.offlineProof) == "string" and rData.offlineProof ~= "" then
+                        savedProof = rData.offlineProof
+                        verifyHeaders["x-qbh-proof"] = savedProof
+                        api.remember("qbx_proof_" .. licenseKey, savedProof)
+                    end
+                    api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+                    return
+                elseif isDefinitiveLicenseReject(rStatus, rData) then
+                    applyLicenseRevoked(rStatus, rData)
+                    return
+                end
             end
-            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-            break
-        end
-
-        if isDefinitiveLicenseReject(vStatus, vData) then
-            applyLicenseRevoked(vStatus, vData)
-            return
-        end
-
-        -- Transient network/proxy/server error (HTTP 0 / 429 / 5xx / SERVICE_DEGRADED)
-        if savedProof ~= "" then
-            warn("[QBX-SDK] License server busy/network (HTTP " .. tostring(tonumber(vStatus) or 0) .. ") — continuing with cached proof.")
-            break
-        end
-
-        retryCount = retryCount + 1
-        local netDetail = (type(vData) == "table" and vData._netErr) or ("HTTP " .. tostring(tonumber(vStatus) or 0))
-        S.setStatus("Retrying license (network)...")
-        S.setStat("License", "Retrying")
-        S.setStat("HealthStatus", "Retrying")
-        if retryCount == 1 or retryCount % 5 == 0 then
-            warn("[QBX-SDK] Transient license verify error (" .. tostring(netDetail) .. ") — retrying in " .. tostring(backoffSec) .. "s.")
-        end
-        local jitter = ((accountSeed + retryCount) % 5) * 0.5
-        api.wait(backoffSec + jitter)
-        backoffSec = math.min(30, math.floor(backoffSec * 1.8))
+        end)
     end
-end
-
-S.setStat("License", "Active")
-S.setStat("HealthStatus", "Healthy")
-S.setStatus("Syncing game data...")
-
--- Background License Refresh (async on warm-start after 15-45s jitter, then 1x every 20m for Global SDK Users)
-api.spawn(function()
-    local firstWait = proofFresh and (15 + (accountSeed % 31)) or (1200 + (accountSeed % 60))
-    while not S.licenseRevoked do
-        api.wait(firstWait)
-        firstWait = 1200
-        if S.licenseRevoked then break end
+else
+    -- Already verified 1x: instant warm-start + 1 single silent presence ping in background (zero 20m spam loop)
+    api.spawn(function()
+        api.wait(15 + (accountSeed % 31))
+        if S.licenseRevoked then return end
         local pOk, pStatus, pData = httpJson(VERIFY_URL, {
             key = licenseKey,
             username = username,
@@ -199,10 +194,13 @@ api.spawn(function()
             api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
         elseif isDefinitiveLicenseReject(pStatus, pData) then
             applyLicenseRevoked(pStatus, pData)
-            break
         end
-    end
-end)
+    end)
+end
+
+S.setStat("License", "Active")
+S.setStat("HealthStatus", "Healthy")
+S.setStatus("Syncing game data...")
 
 -- 3. Wait for Server Readiness (Workspace.CanLoad + RequestData.JoinHandlerReady) Before Handshake
 api.spawn(function()
@@ -259,10 +257,12 @@ end)
 local function hasAnyActiveSetting()
     return config.AutoTapRocks == true
         or config.AutoTakeChest == true
+        or config.AutoCompleteTutorial == true
         or config.AutoSellOres == true
         or config.AutoSellJunk == true
         or config.AutoSellUnits == true
         or config.AutoEquipBestMiners == true
+        or config.AutoEquipBestAces == true
         or config.AutoBuyPickaxes == true
         or config.AutoEquipBestPickaxes == true
         or config.UpgradeDamage == true
@@ -270,11 +270,17 @@ local function hasAnyActiveSetting()
         or config.UpgradeMiningSpeed == true
         or config.AutoRollMutation == true
         or config.AutoRollEnchant == true
+        or config.AutoEquipBestEnchants == true
         or config.AutoResearch == true
+        or config.AutoUpgradeTapPower == true
+        or config.AutoBuyMinerSlots == true
         or config.AutoUnlockBestZone == true
+        or config.AutoColossusMaxLevel == true
+        or config.AutoEquipBestGear == true
         or config.AutoClaimRewards == true
         or config.AutoClaimIndexRewards == true
         or config.AutoEventClaim == true
+        or config.AutoRedeemCodes == true
         or config.SmartTrial == true
 end
 
