@@ -247,7 +247,7 @@ function M.init(ctx)
     -- =========================================================================
     -- Zone Catalog & Rarity Definitions
     -- =========================================================================
-    local DEFAULT_BATCH_SIZE = 6
+    local DEFAULT_BATCH_SIZE = 8
     local DEFAULT_REQUEST_TIMEOUT = 15
     local DEFAULT_TRADE_DELAY = 1.6
     local PING_PONG_RETURN_WAIT = 2.8

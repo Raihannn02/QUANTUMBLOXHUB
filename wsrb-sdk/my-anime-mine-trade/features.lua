@@ -224,30 +224,62 @@ local function handleActiveTradeSession(mg, indexUnits, itemEntries, canTradeIte
         return
     end
 
+    local MAX_TRADE_SLOTS = 8
     local stage = tostring(s.Stage or "negotiate")
     local giveMap = type(s.Give) == "table" and s.Give or {}
+    local stagedCount = countMapKeys(giveMap)
     local stagedNew = false
 
     if stage == "negotiate" and not s.MeReady and not S.isCooling("trade_offer") then
-        -- Priority 1: Stage Index Units FIRST (up to 8 slots)
-        if #indexUnits > 0 and countMapKeys(giveMap) < 8 then
+        local editId = tonumber(s.LastEditId) or 0
+        -- Priority 1: Stage Index Units FIRST (up to full 8 slots per trade)
+        if #indexUnits > 0 and stagedCount < MAX_TRADE_SLOTS then
+            local toStage = {}
             for _, u in ipairs(indexUnits) do
                 if not giveMap[u.key] then
-                    S.setCooldown("trade_offer", 0.55)
-                    S.sendGameEvent("MineTradeSetItem", u.key, u.qty, s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
-                    stagedNew = true
-                    break
+                    table.insert(toStage, u)
+                    if (stagedCount + #toStage) >= MAX_TRADE_SLOTS then
+                        break
+                    end
                 end
             end
-        -- Priority 3: Stage Items ONLY when Phase 1 & Phase 2 are complete (canTradeItems == true)
-        elseif canTradeItems and #itemEntries > 0 and countMapKeys(giveMap) < 8 then
+            if #toStage > 0 then
+                S.setCooldown("trade_offer", 1.2)
+                for _, u in ipairs(toStage) do
+                    if not S.currentTradeSession or S.currentTradeSession.SessionId ~= s.SessionId then
+                        break
+                    end
+                    editId = editId + 1
+                    S.sendGameEvent("MineTradeSetItem", u.key, u.qty, s.SessionId, editId)
+                    stagedNew = true
+                    api.wait(0.28)
+                end
+                -- Brief settle wait so server syncs all staged slots before Ready
+                api.wait(0.45)
+            end
+        -- Priority 3: Stage Items ONLY when Phase 1 & Phase 2 are complete (up to full 8 slots)
+        elseif canTradeItems and #itemEntries > 0 and stagedCount < MAX_TRADE_SLOTS then
+            local toStage = {}
             for _, it in ipairs(itemEntries) do
                 if not giveMap[it.name] then
-                    S.setCooldown("trade_offer", 0.55)
-                    S.sendGameEvent("MineTradeSetItem", it.name, it.qty, s.SessionId, (tonumber(s.LastEditId) or 0) + 1)
-                    stagedNew = true
-                    break
+                    table.insert(toStage, it)
+                    if (stagedCount + #toStage) >= MAX_TRADE_SLOTS then
+                        break
+                    end
                 end
+            end
+            if #toStage > 0 then
+                S.setCooldown("trade_offer", 1.2)
+                for _, it in ipairs(toStage) do
+                    if not S.currentTradeSession or S.currentTradeSession.SessionId ~= s.SessionId then
+                        break
+                    end
+                    editId = editId + 1
+                    S.sendGameEvent("MineTradeSetItem", it.name, it.qty, s.SessionId, editId)
+                    stagedNew = true
+                    api.wait(0.28)
+                end
+                api.wait(0.45)
             end
         end
     end

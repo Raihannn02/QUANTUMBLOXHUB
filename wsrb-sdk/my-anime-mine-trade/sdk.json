@@ -51,7 +51,7 @@
       "kind": "toggle",
       "default": true,
       "section": "License & Server",
-      "help": "Automatically calls api.finish() to leave & stop this account once all Index trade-backs, Index Reward claims, and Item trades finish."
+      "help": "Calls api.finish() to leave & move this account to your folder's 'Finished accounts go to' pool (e.g. Acc AM Selesai Panen) once all trades finish."
     },
     {
       "key": "AutoAcceptTrade",
