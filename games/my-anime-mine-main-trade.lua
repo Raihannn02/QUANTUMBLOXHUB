@@ -120,28 +120,31 @@ function M.init(ctx)
     -- PlaceId / GameId Guard
     if game.PlaceId ~= TARGET_PLACE_ID and game.GameId ~= TARGET_GAME_ID then
         if License and type(License.showWrongLoaderUI) == "function" then
-            License.showWrongLoaderUI(STATE, UI, "My Anime Mine — Main Trade", TARGET_PLACE_ID)
+            License.showWrongLoaderUI(STATE, UI, {
+                expectedGameId = "my-anime-mine",
+                expectedName = "My Anime Mine — Main Trade (PS)",
+                expectedPlaceId = tostring(TARGET_PLACE_ID),
+                currentName = "Unrecognized Map",
+                currentPlaceId = game.PlaceId,
+                currentGameId = game.GameId,
+            })
         else
             warn("[QUANTUMBLOXHUB] Wrong game! Expected My Anime Mine (PlaceId " .. tostring(TARGET_PLACE_ID) .. ").")
         end
         return
     end
 
-    -- Mandatory License Gate (when launched standalone without router pre-check)
-    if not ctx.licenseVerified and License and type(License.requireLicense) == "function" then
-        local okAuth = License.requireLicense(STATE, UI, {
-            gameId = "my-anime-mine",
-            gameName = "My Anime Mine — Main Trade",
-        })
-        if not okAuth or not STATE.alive() then
+    local launched = false
+    local function launchMainTrade()
+        if launched or not STATE.alive() then
             return
         end
-    end
+        launched = true
 
-    if not WindUI then
-        WindUI = UI.loadWindUI()
-    end
-    UI.attachNotify(STATE, WindUI)
+        if not WindUI then
+            WindUI = UI.loadWindUI()
+        end
+        UI.attachNotify(STATE, WindUI)
 
     -- =========================================================================
     -- Pure-Executor UI Bridge (Avoids Luau Identity 2 Capability Errors)
@@ -1594,8 +1597,12 @@ function M.init(ctx)
             for _, z in ipairs(zoneList) do
                 cfg.selectedZones[z.key] = true
             end
-            if zoneDropdown and zoneDropdown.Select then
-                pcall(function() zoneDropdown:Select(zoneLabels) end)
+            if zoneDropdown then
+                if type(zoneDropdown.Select) == "function" then
+                    pcall(function() zoneDropdown:Select(zoneLabels) end)
+                elseif type(zoneDropdown.Set) == "function" then
+                    pcall(function() zoneDropdown:Set(zoneLabels) end)
+                end
             end
             updateLiveStatusCard()
             queueNotify("Zones", "Selected all " .. tostring(#zoneList) .. " zones.", 2)
@@ -1607,8 +1614,12 @@ function M.init(ctx)
         Desc = "Unselects all zones.",
         Callback = function()
             table.clear(cfg.selectedZones)
-            if zoneDropdown and zoneDropdown.Select then
-                pcall(function() zoneDropdown:Select({}) end)
+            if zoneDropdown then
+                if type(zoneDropdown.Select) == "function" then
+                    pcall(function() zoneDropdown:Select({}) end)
+                elseif type(zoneDropdown.Set) == "function" then
+                    pcall(function() zoneDropdown:Set({}) end)
+                end
             end
             updateLiveStatusCard()
         end,
@@ -1683,6 +1694,12 @@ function M.init(ctx)
 
     UI.attachCommonSettings(TabSettings, Window, STATE, cfg)
 
+    pcall(function()
+        if TabTrade and TabTrade.Select then
+            TabTrade:Select()
+        end
+    end)
+
     -- Cleanup handler (zero zombie threads, zero duplicate listeners)
     STATE.onCleanup(function()
         runToken = runToken + 1
@@ -1703,6 +1720,21 @@ function M.init(ctx)
     end)
 
     queueNotify("QUANTUMBLOXHUB", "My Anime Mine — Main Trade (PS) loaded!", 3)
+    end -- end launchMainTrade
+
+    -- Mandatory License Gate (exact 5-arg signature: STATE, UI, WindUI, gameEntry, onSuccess)
+    if not ctx.licenseVerified and License and type(License.requireLicense) == "function" then
+        local gameEntry = {
+            id = "my-anime-mine",
+            name = "My Anime Mine — Main Trade (PS)",
+            version = MODULE_VERSION,
+        }
+        License.requireLicense(STATE, UI, WindUI, gameEntry, function()
+            task.spawn(launchMainTrade)
+        end)
+    else
+        launchMainTrade()
+    end
 end
 
 -- Standalone Execution Guard
