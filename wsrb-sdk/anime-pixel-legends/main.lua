@@ -9,7 +9,7 @@ local DATA = S.DATA
 -- Bind remotes FIRST before HTTP verify so initial Data replication is never missed.
 S.bindRemotes()
 
-local VERIFY_URL = "https://quantumbloxhub-dashboard.vercel.app/api/licenses/verify"
+local VERIFY_URL = "https://quantumbloxhub.my.id/api/licenses/verify"
 
 local function httpJson(url, payload, extraHeaders, maxAttempts)
     local headers = {

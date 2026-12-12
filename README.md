@@ -1,6 +1,6 @@
 # QUANTUMBLOXHUB
 
-Modular multi-map Roblox automation suite with **two strictly separated runtime tracks** — **Track A: Executor Scripts (Windows & Android)** with Web Remote Control & Minimalist HUD, and **Track B: Cloud Headless Native SDK (`wsrb-sdk/*`)** for `wsrb.org`, `farm.zeropoint.to`, and compatible SDK platforms — powered by the Control Dashboard at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app).
+Modular multi-map Roblox automation suite with **two strictly separated runtime tracks** — **Track A: Executor Scripts (Windows & Android)** with Web Remote Control & Minimalist HUD, and **Track B: Cloud Headless Native SDK (`wsrb-sdk/*`)** for `wsrb.org`, `farm.zeropoint.to`, and compatible SDK platforms — powered by the Control Dashboard at [quantumbloxhub.my.id](https://quantumbloxhub.my.id).
 
 ---
 
@@ -10,7 +10,7 @@ QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud H
 
 | Track | Target Platform | Codebase | Control & Monitoring |
 | :--- | :--- | :--- | :--- |
-| **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, `Codex`, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub-dashboard.vercel.app`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
+| **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, `Codex`, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub.my.id`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
 | **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `~1.0–1.7 tabs`) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes; license verify only, zero double telemetry, counted exclusively in `Global SDK Users`) |
 
 ---
@@ -18,17 +18,17 @@ QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud H
 ## Track A — Windows & Android Executor Loader
 
 1. Obtain a license key (`QBH-XXXX-XXXX-XXXX`) from the **QUANTUMBLOXHUB Owner / Developer**.
-2. Sign in at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys** → **Redeem License** to bind the key to your account.
+2. Sign in at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys** → **Redeem License** to bind the key to your account.
 3. Paste and run the official 2-line loader in your Windows or Android executor (automatically validates `PlaceId` and safely stops if executed in the wrong map):
 
 ```lua
 _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
-loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine"))()
+loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine"))()
 ```
 
 ### Dedicated Per-Map Executor Endpoints
-- **My Anime Mine (`v2.8.11`):** `https://quantumbloxhub-dashboard.vercel.app/api/loader/my-anime-mine`
-- **Anime Pixel Legends (`v1.3.10`):** `https://quantumbloxhub-dashboard.vercel.app/api/loader/anime-pixel-legends`
+- **My Anime Mine (`v2.8.11`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine`
+- **Anime Pixel Legends (`v1.3.10`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
 
 ---
 
@@ -36,7 +36,7 @@ loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/
 
 Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. You **must** use the dedicated native `api.*` multi-file SDK bundles:
 
-1. Redeem your license key at [quantumbloxhub-dashboard.vercel.app](https://quantumbloxhub-dashboard.vercel.app) → **License Keys**.
+1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
 2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard (or inspect `wsrb-sdk/<game>/`).
 3. Upload all bundle files (`sdk.json`, `main.lua`, `state.lua`, `data.lua`, `features.lua`) into your SDK folder with exact filenames.
 4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your automation toggles directly in your SDK platform **Settings**, attach a proxy, and start the folder.
@@ -50,7 +50,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 - **Responsive Multi-Tab & Mobile Ready:** Starts cleanly in compact/minimized mode on narrow viewports so multi-tab Android instances are never obstructed, and scales smoothly on desktop via `UIScale` + `ViewportSize`.
 - **Pure-Executor HUD Bridge (Adonis-Safe):** Updates FPS, Ping, Session Runtime, and 6-Tile Player Stats without `hookmetamethod` / `__namecall`.
 
-### 2. Web Dashboard Remote Control (`quantumbloxhub-dashboard.vercel.app`)
+### 2. Web Dashboard Remote Control (`quantumbloxhub.my.id`)
 - **Profile-Centric `REMOTE CONTROL`:**
   - **`ROBLOX ACCOUNTS`:** Compact avatar-free Grid view (default) or Card view; selecting accounts never overwrites the profile editor. Supports **`Assign`**, **`Unassign`**, **`Set Default Profile`**, and **`Auto-Assign Default Profile to New Accounts`**.
   - **`LIVE BATCH MONITOR`:** Real-time active trade batch progress for online accounts (`<= 90s` freshness, anti-stale cleanup).

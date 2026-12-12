@@ -7,7 +7,7 @@ local F = require("./features")
 -- 1. Bind Remotes Immediately Before Any Yield
 local remotes = S.bindRemotes()
 
-local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
+local DASHBOARD_URL = "https://quantumbloxhub.my.id"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
 local PLACE_ID = 79389059854988
 

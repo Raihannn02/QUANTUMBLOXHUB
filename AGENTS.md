@@ -9,10 +9,10 @@ QUANTUMBLOXHUB memisahkan secara ketat **2 jalur runtime independen** agar pemba
   - **Satu-satunya format loader resmi (2 baris):**
     ```lua
     _G.qbh_key = "QBH-YOUR-LICENSE-KEY"
-    loadstring(game:HttpGet("https://quantumbloxhub-dashboard.vercel.app/api/loader/<slug>"))()
+    loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/<slug>"))()
     ```
   - Tidak ada lagi `1-Line Loader` dan tidak ada lagi `WSRB Universal`.
-  - Dikontrol melalui **Web Remote Control (`https://quantumbloxhub-dashboard.vercel.app`)**, dilengkapi **Minimalist In-Game HUD (`core/hud.lua`)**, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
+  - Dikontrol melalui **Web Remote Control (`https://quantumbloxhub.my.id`)**, dilengkapi **Minimalist In-Game HUD (`core/hud.lua`)**, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
   - Mengirim penanda eksplisit **`clientType: "executor"`** dan header **`x-qbh-client: executor`** pada `/api/licenses/verify` serta `/api/telemetry/push` sehingga tercatat eksklusif di **`Global Executor Bots`**.
 - **Track B — Cloud Headless Native SDK (`wsrb-sdk/<slug>/*` — Wajib untuk `wsrb.org`, `farm.zeropoint.to`, & platform SDK serupa):**
   - Menggunakan **100% Native SDK API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target `~1.0–1.7 tabs`).
@@ -60,7 +60,7 @@ QUANTUMBLOXHUB/
      - **Check Availability First (Zero Spam):** Seluruh otomatisasi (`Auto Buy Selected Pickaxes`, `Auto Equip Best Miners`, `Auto Upgrade`, `Auto Roll Until Target`, `Auto Take Chest`, `Auto Claim Index Rewards`, `Auto Sell`, `Smart Trial`) wajib memverifikasi ketersediaan/stok/syarat terlebih dahulu sebelum mengirim event dan menerapkan cooldown/backoff bila gagal atau *sold out*.
      - Memanggil fungsi `ModuleScript` game menurunkan Luau thread identity ke `2` (`LocalScript`), sehingga pembaruan GUI pada thread yang sama gagal (`lacking capability Plugin`). Gunakan **Pure-Executor HUD Bridge** (simpan state di tabel/variabel Lua biasa dan flush hanya pada `RunService.RenderStepped` murni executor).
 
-3. **Arsitektur Website Dashboard (`https://quantumbloxhub-dashboard.vercel.app`):**
+3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id`):**
    - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11`) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
    - **Navigasi Per Map (`Active Accounts`):** **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`**, dan **`CHANGELOGS`**.
    - **Panel `REMOTE CONTROL` (`My Anime Mine` — Profile-Centric):**

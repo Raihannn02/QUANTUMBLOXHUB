@@ -2934,7 +2934,7 @@ function M.init(ctx)
 
     -- =========================================================================
     -- Minimalist 4-Metric In-Game HUD + Web Remote Control Bridge (v2.0.0)
-    -- All feature controls are managed live from https://quantumbloxhub-dashboard.vercel.app
+    -- All feature controls are managed live from https://quantumbloxhub.my.id
     -- =========================================================================
     local HUD = ctx.HUD
     if not HUD then

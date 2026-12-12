@@ -1,6 +1,6 @@
 --[[
     QUANTUMBLOXHUB — Shared Telemetry Sender Core (v1.0.0)
-    Connects all isolated game modules to https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push
+    Connects all isolated game modules to https://quantumbloxhub.my.id/api/telemetry/push
 
     Vercel Usage & Health Optimizations:
       - Adaptive Heartbeat: 30s active interval (min 20s), extends to 60s Idle Keepalive when metrics are unchanged.
@@ -16,7 +16,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Stats = game:GetService("Stats")
 
-local DEFAULT_ENDPOINT = "https://quantumbloxhub-dashboard.vercel.app/api/telemetry/push"
+local DEFAULT_ENDPOINT = "https://quantumbloxhub.my.id/api/telemetry/push"
 local DEFAULT_FALLBACK_ENDPOINTS = {}
 local DEFAULT_ACTIVE_INTERVAL = 35
 local DEFAULT_IDLE_INTERVAL = 75

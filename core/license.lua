@@ -19,7 +19,7 @@ pcall(function() TweenService = game:GetService("TweenService") end)
 pcall(function() UserInputService = game:GetService("UserInputService") end)
 pcall(function() CoreGui = game:GetService("CoreGui") end)
 
-local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
+local DASHBOARD_URL = "https://quantumbloxhub.my.id"
 local VERIFY_ENDPOINT = DASHBOARD_URL .. "/api/licenses/verify"
 local TELEMETRY_ENDPOINT = DASHBOARD_URL .. "/api/telemetry/push"
 local SAVED_KEY_FILE = "qbh_license.key"
@@ -926,7 +926,7 @@ function License.requireLicense(STATE, UI, WindUI, gameEntry, onSuccess)
     end
 
     if headless then
-        warn('[QBX] Headless mode: no active license key detected. Set _G.qbh_key = "QBH-XXXX-XXXX-XXXX" (redeemed at https://quantumbloxhub-dashboard.vercel.app) before running the loader.')
+        warn('[QBX] Headless mode: no active license key detected. Set _G.qbh_key = "QBH-XXXX-XXXX-XXXX" (redeemed at https://quantumbloxhub.my.id) before running the loader.')
         return
     end
 

@@ -8,7 +8,7 @@ local DATA = S.DATA
 -- 1. Bind Game Remotes Immediately Before Any Yield (Captures Initial PlayerDataReloaded)
 local remotes = S.bindRemotes()
 
-local DASHBOARD_URL = "https://quantumbloxhub-dashboard.vercel.app"
+local DASHBOARD_URL = "https://quantumbloxhub.my.id"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
 
 local function httpJson(url, payload, extraHeaders, maxAttempts)
