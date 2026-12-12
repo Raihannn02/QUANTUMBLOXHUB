@@ -99,6 +99,14 @@
       "section": "Auto Sell"
     },
     {
+      "key": "StayAtSellStand",
+      "label": "Stay at Sell Stand (Lowest Tab Cost)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Auto Sell",
+      "help": "Stays parked at Hub Sell Stand when Auto Tap Rocks is OFF so miners farm on server with ZERO Hub<->Plot teleports (~75-100 kbps, ~1.0-1.15 tabs)."
+    },
+    {
       "key": "SellInterval",
       "label": "Sell Interval (sec)",
       "kind": "number",

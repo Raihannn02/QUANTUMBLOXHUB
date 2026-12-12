@@ -90,7 +90,11 @@ local function travelToSellStand()
     if info and S.isNearSellStand(info) then
         return true
     end
-    -- Always teleport to Hub first so StreamingEnabled streams SellStand in
+    local curPos = api.position()
+    if curPos and vector.magnitude(curPos - HUB_SELL_ANCHOR_FALLBACK) <= 12 then
+        return true
+    end
+    -- Teleport to Hub only when not already parked near SellStand
     S.sendGameEvent("MineTeleport", "Hub")
     api.wait(1.0)
     info = S.getSellStandInfo()
@@ -171,8 +175,11 @@ local function runSellPass()
     if #batch == 0 then
         return
     end
-    -- Anti-Hub-Hop Flood (cheap-scripts): on Z2+ accounts, batch ores and only Hub-hop when >= 120 items OR >= 180s since last sell
-    if S.getZoneNum(mg) >= 2 and totalBefore < 120 and (api.now() - (S.lastSellSuccessAt or 0)) < 180 then
+    local stayAtStand = (S.isControlEnabled("stayAtSellStand", config.StayAtSellStand))
+        and (not S.isControlEnabled("autoTapRock", config.AutoTapRocks))
+
+    -- Anti-Hub-Hop Flood (cheap-scripts): when Hub-hopping (not staying at stand) on Z2+, batch ores (>= 120 items or >= 180s)
+    if (not stayAtStand) and S.getZoneNum(mg) >= 2 and totalBefore < 120 and (api.now() - (S.lastSellSuccessAt or 0)) < 180 then
         return
     end
 
@@ -230,8 +237,10 @@ local function runSellPass()
         else
             S.setCooldown("auto_sell", 35)
         end
-        S.sendGameEvent("MineTeleport", "Plot")
-        S.travelSettledAt = api.now() + 1.5
+        if not stayAtStand then
+            S.sendGameEvent("MineTeleport", "Plot")
+            S.travelSettledAt = api.now() + 1.5
+        end
     else
         S.setCooldown("auto_sell", 35)
     end
