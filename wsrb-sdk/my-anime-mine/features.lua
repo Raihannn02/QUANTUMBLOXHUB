@@ -179,6 +179,10 @@ local function runSellPass()
     if #batch == 0 then
         return
     end
+    -- Anti-Hub-Hop Flood: on Z2+ accounts, skip Hub teleport if bag only has a tiny handful of items (< 12) unless 120s passed since last sell
+    if S.getZoneNum(mg) >= 2 and totalBefore < 12 and (api.now() - (S.lastSellSuccessAt or 0)) < 120 then
+        return
+    end
 
     local function countRemainingSellable(mgCheck)
         local rem = 0
@@ -209,6 +213,7 @@ local function runSellPass()
     end
 
     S.sellTravelActive = true
+    pcall(api.hold_session, "selling ores", 20)
     S.setStatus("Selling Ores & Bag")
     local okReach = travelToSellStand()
     if okReach then
@@ -228,15 +233,17 @@ local function runSellPass()
         if cashAfter > cashBefore or remAfter < totalBefore then
             local soldDelta = math.max(#batch, totalBefore - remAfter)
             S.oresSoldCount = S.oresSoldCount + soldDelta
+            S.lastSellSuccessAt = api.now()
             S.setStat("OresSold", S.oresSoldCount)
         else
-            S.setCooldown("auto_sell", 25)
+            S.setCooldown("auto_sell", 35)
         end
         S.sendGameEvent("MineTeleport", "Plot")
         S.travelSettledAt = api.now() + 1.5
     else
-        S.setCooldown("auto_sell", 25)
+        S.setCooldown("auto_sell", 35)
     end
+    pcall(api.hold_session, "", 0)
     S.sellTravelActive = false
 end
 

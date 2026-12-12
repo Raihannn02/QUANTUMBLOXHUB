@@ -328,7 +328,20 @@ while not (S.dataReady and S.handshakeDone) and (api.now() - waitReadyStart) < 3
 end
 pcall(updateWsrbTrackStats)
 
--- 6. Execution Loops (Fast Tap Loop with human-like jitter + Slow Automation Coordinator)
+-- 6. Execution Loops (Fast Tap Loop with human-like jitter + Slow Automation Coordinator + Gentle Anti-Idle)
+api.spawn(function()
+    while true do
+        api.wait(540)
+        if not S.licenseRevoked and not S.sellTravelActive then
+            local pos = api.position()
+            if pos then
+                local yaw = ((api.now() % 6) - 3) * 0.5
+                pcall(api.face, vector.create(pos.x + math.cos(yaw), pos.y, pos.z + math.sin(yaw)))
+            end
+        end
+    end
+end)
+
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
