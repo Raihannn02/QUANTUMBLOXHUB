@@ -217,7 +217,8 @@ local function handleActiveTradeSession(mg, indexUnits, itemEntries, canTradeIte
     if type(s) ~= "table" or not s.SessionId then
         return
     end
-    if S.currentTradeUpdatedAt and (api.now() - S.currentTradeUpdatedAt) > 90 then
+    if S.currentTradeUpdatedAt and (api.now() - S.currentTradeUpdatedAt) > 65 then
+        pcall(S.sendGameEvent, "MineTradeCancel", s.SessionId)
         S.currentTradeSession = nil
         S.currentTradeUpdatedAt = nil
         S.activeOutgoingTradeTargetId = nil
@@ -365,6 +366,7 @@ function F.step()
     -- Wait for TargetUsername to be in server before starting Phase 1 / Phase 2 / Phase 3 / Phase 4
     if targetLower ~= "" and not targetUid then
         doneCandidateSince = 0
+        S.waitingMainIndexSince = 0
         S.phase = "Waiting Target"
         return
     end
@@ -372,6 +374,7 @@ function F.step()
     -- PHASE 1: INDEX TRADE BACK (Immediate Ping-Pong Per Session — never wait for all zones!)
     if #indexUnits > 0 then
         doneCandidateSince = 0
+        S.waitingMainIndexSince = 0
         S.indexRewardsSweepDone = false
         S.phase = "Index Trade Back"
         if targetUid and not S.isCooling("trade_req") then
@@ -382,11 +385,26 @@ function F.step()
         return
     end
 
-    -- Anti-Premature Finish Guard: if AutoTradeBackIndex is ON and Main Acc has not sent Index yet, wait patiently
+    -- Anti-Premature Finish & Anti-Deadlock Guard:
+    -- Wait up to 45s in the same server for Main Acc to send Index; if Main Acc sends nothing
+    -- (e.g., already sent Index before reconnect, or Main Acc only collects Items), advance safely to Phase 2 -> 3 -> 4.
+    -- If Main Acc sends a trade request at any later moment, it is still accepted & returned immediately (zero leftover units).
     if needWaitForMainIndex then
         doneCandidateSince = 0
-        S.phase = "Waiting Main Index"
-        return
+        if S.waitingMainIndexSince == 0 then
+            S.waitingMainIndexSince = nowT
+        end
+        local waitedSec = nowT - S.waitingMainIndexSince
+        if waitedSec < 45 then
+            S.phase = "Waiting Main Index"
+            return
+        end
+        S.receivedAnyIndexCount = 1
+        S.waitingMainIndexSince = 0
+        S.lastIndexActivityAt = nowT - 30
+        indexDone = true
+    else
+        S.waitingMainIndexSince = 0
     end
 
     -- Wait settle window after last Index trade so Main Acc can send next Index batch without interruption
@@ -441,6 +459,10 @@ function F.step()
     S.phase = "Completed"
     S.tradeComplete = true
     api.remember("qbx_trade_finished_sess", tostring(api.session()))
+    if targetLower ~= "" then
+        pcall(api.remember, "qbx_idx_seen_" .. targetLower, "0")
+    end
+    pcall(S.releasePsQueue)
     S.setStat("Phase", "Completed")
     S.setStat("TradeComplete", 1)
     if config.AutoLeaveWhenDone == true then

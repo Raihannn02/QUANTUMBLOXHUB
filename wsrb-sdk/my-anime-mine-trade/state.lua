@@ -50,11 +50,27 @@ M.unitsReturnedCount = 0
 M.itemsSentCount = 0
 M.indexClaimedCount = 0
 M.receivedAnyIndexCount = 0
+M.waitingMainIndexSince = 0
+M.psQueueGranted = false
+M.psQueuePosition = 0
+M.psQueueKey = ""
+M.releasePsQueue = function() end
 M.everMetTarget = false
 M.lastTradeActivityAt = api.now()
 M.lastIndexActivityAt = api.now()
 M.phase = "Waiting Target"
 M.tradeComplete = false
+
+function M.initTargetMemory()
+    local targetLower = string.lower(M.trim(tostring(config.TargetUsername or "")))
+    if targetLower == "" then
+        return
+    end
+    local seenTs = tonumber(api.recall("qbx_idx_seen_" .. targetLower)) or 0
+    if seenTs > 0 and (api.time() - seenTs) <= 7200 then
+        M.receivedAnyIndexCount = math.max(1, M.receivedAnyIndexCount)
+    end
+end
 
 local statCache = {}
 local lastStatus = ""
@@ -251,7 +267,12 @@ local function recordSessionCompletion(prevSess, closeReason)
                 if (DATA.CHARS and DATA.CHARS[cname]) or k:find("|", 1, true) then
                     M.receivedLedger[k] = (M.receivedLedger[k] or 0) + n
                     M.receivedAnyIndexCount = M.receivedAnyIndexCount + n
+                    M.waitingMainIndexSince = 0
                     M.lastIndexActivityAt = api.now()
+                    local tLow = string.lower(M.trim(tostring(config.TargetUsername or "")))
+                    if tLow ~= "" then
+                        pcall(api.remember, "qbx_idx_seen_" .. tLow, tostring(math.floor(api.time())))
+                    end
                 end
             end
         end

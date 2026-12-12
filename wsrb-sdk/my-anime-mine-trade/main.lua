@@ -9,6 +9,7 @@ local remotes = S.bindRemotes()
 
 local DASHBOARD_URL = "https://quantumbloxhub.my.id"
 local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
+local PS_QUEUE_URL = DASHBOARD_URL .. "/api/sdk/ps-queue"
 local PLACE_ID = 79389059854988
 
 local function httpJson(url, payload, extraHeaders, maxAttempts)
@@ -113,6 +114,7 @@ local function applyRevoked(vStatus, vData)
     end
     local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
     S.licenseRevoked = true
+    pcall(S.releasePsQueue)
     S.setStatus("License failed: " .. reason)
     S.setStat("License", "Invalid")
     S.setStat("Phase", "License Invalid")
@@ -194,8 +196,9 @@ end
 
 S.setStat("License", "Active")
 S.setStat("TradeComplete", 0)
+S.initTargetMemory()
 
--- 3. Auto Join Private Server (official W Service format: "share:<code>" for /share?code=..., raw code for ?privateServerLinkCode=...)
+-- 3. Auto Join Private Server + 1-by-1 PS Queue Mode (Anti-Flood)
 local function parsePrivateServerCode(raw)
     local s = S.trim(tostring(raw or ""))
     if s == "" then return "" end
@@ -230,10 +233,98 @@ local function isTargetInServer()
 end
 
 local psCode = parsePrivateServerCode(config.PrivateServerUrl)
+local targetLowInit = string.lower(S.trim(tostring(config.TargetUsername or "")))
+local psQueueHeaders = { ["x-qbh-client"] = "wsrb-sdk" }
+if psCode ~= "" then
+    S.psQueueKey = (targetLowInit ~= "" and targetLowInit or "any") .. "|" .. psCode
+end
+
+S.releasePsQueue = function()
+    if S.psQueueKey == "" or not S.psQueueGranted then
+        return
+    end
+    S.psQueueGranted = false
+    pcall(httpJson, PS_QUEUE_URL, {
+        action = "release",
+        queueKey = S.psQueueKey,
+        account = username,
+        session = tostring(api.session()),
+    }, psQueueHeaders, 1)
+end
+
 if psCode ~= "" then
     -- Brief wait so Players list replicates before checking whether TargetUsername is already here
     api.wait(1.5)
-    if not isTargetInServer() then
+    local alreadyWithTarget = isTargetInServer()
+
+    -- Layer 2 SDK PS Queue: if multiple bots run concurrently, queue strictly 1-by-1 before entering PS
+    if config.PSQueueMode == true and S.psQueueKey ~= "" then
+        if alreadyWithTarget then
+            S.psQueueGranted = true
+            pcall(httpJson, PS_QUEUE_URL, {
+                action = "acquire",
+                queueKey = S.psQueueKey,
+                account = username,
+                session = tostring(api.session()),
+            }, psQueueHeaders, 1)
+        else
+            local failCount = 0
+            while not S.licenseRevoked and not S.tradeComplete do
+                if isTargetInServer() then
+                    alreadyWithTarget = true
+                    S.psQueueGranted = true
+                    break
+                end
+                local qOk, _, qData = httpJson(PS_QUEUE_URL, {
+                    action = "acquire",
+                    queueKey = S.psQueueKey,
+                    account = username,
+                    session = tostring(api.session()),
+                }, psQueueHeaders, 1)
+                if qOk and type(qData) == "table" and qData.ok == true then
+                    failCount = 0
+                    S.psQueuePosition = tonumber(qData.position) or 1
+                    if qData.granted == true then
+                        S.psQueueGranted = true
+                        break
+                    end
+                    local posLabel = "Queued (#" .. tostring(S.psQueuePosition) .. ")"
+                    S.phase = posLabel
+                    S.setStat("Phase", posLabel)
+                    S.setStatus(posLabel .. " — Waiting PS Slot")
+                    api.wait(12)
+                else
+                    failCount = failCount + 1
+                    if failCount >= 2 then
+                        -- Fail-open if queue service is briefly unreachable so bot never blocks
+                        S.psQueueGranted = true
+                        break
+                    end
+                    api.wait(5)
+                end
+            end
+        end
+
+        -- Renew active PS slot lock every 30s while trading (auto-expires after 75s if bot disconnects)
+        if S.psQueueGranted then
+            api.spawn(function()
+                while S.psQueueGranted and not S.licenseRevoked and not S.tradeComplete do
+                    api.wait(30)
+                    if not S.psQueueGranted or S.licenseRevoked or S.tradeComplete then
+                        break
+                    end
+                    pcall(httpJson, PS_QUEUE_URL, {
+                        action = "heartbeat",
+                        queueKey = S.psQueueKey,
+                        account = username,
+                        session = tostring(api.session()),
+                    }, psQueueHeaders, 1)
+                end
+            end)
+        end
+    end
+
+    if not alreadyWithTarget and not isTargetInServer() and not S.licenseRevoked and not S.tradeComplete then
         local lastTryTs = tonumber(api.recall("qbx_ps_join_ts_" .. psCode)) or 0
         local nowTs = math.floor(api.time())
         -- Always join if we have not joined this PS code in the last 60s (works even when folder has own_private_server=true!)
