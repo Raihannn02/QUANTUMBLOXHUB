@@ -316,7 +316,7 @@ api.wait(0.8)
 pcall(updateWsrbTrackStats)
 api.spawn(function()
     while true do
-        api.wait(10.0)
+        api.wait(20.0)
         pcall(updateWsrbTrackStats)
     end
 end)
@@ -345,13 +345,13 @@ end)
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
-        api.wait(2.0)
+        api.wait(3.0)
     end
 end)
 
 while true do
     pcall(F.stepFast)
-    local tapDelay = math.max(0.55, math.min(5, tonumber(config.TapInterval) or 0.6))
+    local tapDelay = math.max(0.85, math.min(5, tonumber(config.TapInterval) or 1.0))
     local jitter = ((api.now() * 1000) % 7) * 0.01
     api.wait(tapDelay + jitter)
 end

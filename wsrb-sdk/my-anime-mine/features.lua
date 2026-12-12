@@ -108,21 +108,13 @@ local function travelToSellStand()
         return true
     end
 
-    for attempt = 1, 2 do
-        pcall(api.place, targetStandPos)
-        api.wait(0.75)
-        info = S.getSellStandInfo()
-        if info then
-            targetStandPos = info.standPos
-            targetAnchorPos = info.anchorPos
-            targetRange = info.range
-        end
-        if nearTarget() then
-            return true
-        end
-        if attempt == 1 and not (info and info.prompt) then
-            pcall(api.stream_around, targetStandPos, 4)
-        end
+    pcall(api.place, targetStandPos)
+    api.wait(0.75)
+    info = S.getSellStandInfo()
+    if info then
+        targetStandPos = info.standPos
+        targetAnchorPos = info.anchorPos
+        targetRange = info.range
     end
     return nearTarget()
 end
@@ -179,8 +171,8 @@ local function runSellPass()
     if #batch == 0 then
         return
     end
-    -- Anti-Hub-Hop Flood: on Z2+ accounts, skip Hub teleport if bag only has a tiny handful of items (< 12) unless 120s passed since last sell
-    if S.getZoneNum(mg) >= 2 and totalBefore < 12 and (api.now() - (S.lastSellSuccessAt or 0)) < 120 then
+    -- Anti-Hub-Hop Flood (cheap-scripts): on Z2+ accounts, batch ores and only Hub-hop when >= 45 items OR >= 120s since last sell
+    if S.getZoneNum(mg) >= 2 and totalBefore < 45 and (api.now() - (S.lastSellSuccessAt or 0)) < 120 then
         return
     end
 
@@ -557,7 +549,7 @@ end
 
 local function runEventsClaimPass(mg)
     if not S.isCooling("event_open") then
-        S.setCooldown("event_open", 60)
+        S.setCooldown("event_open", 300)
         S.sendGameEvent("MineEventsOpen")
         api.wait(0.75)
     end
@@ -659,7 +651,7 @@ local function runRewardsPass()
         if mg.Mailbox ~= d2.Mailbox then
             processMailboxContainer(mg.Mailbox)
         end
-        S.setCooldown("claim_mail", claimedMail and 10 or 45)
+        S.setCooldown("claim_mail", claimedMail and 12 or 90)
     end
     if S.isControlEnabled("autoClaimDailyQuests", config.AutoClaimRewards) and not S.isCooling("claim_dq") then
         local dq = type(mg.DailyQuests) == "table" and mg.DailyQuests or nil
@@ -683,7 +675,7 @@ local function runRewardsPass()
                 end
             end
         end
-        S.setCooldown("claim_dq", claimedDq and 10 or 45)
+        S.setCooldown("claim_dq", claimedDq and 12 or 90)
     end
     if S.isControlEnabled("autoDailySpin", config.AutoClaimRewards) and not S.isCooling("daily_spin") then
         local ds = type(mg.DailySpin) == "table" and mg.DailySpin or {}
@@ -777,7 +769,7 @@ local function runRewardsPass()
                 end
             end
         end
-        S.setCooldown("claim_index", sentIdx > 0 and 3 or 60)
+        S.setCooldown("claim_index", sentIdx > 0 and 4 or 120)
     end
     if S.isControlEnabled("autoEventClaim", config.AutoEventClaim) and not S.isCooling("event_claim") then
         local did = runEventsClaimPass(mg)
@@ -847,7 +839,7 @@ local function runRewardsPass()
         end
     end
     if S.isControlEnabled("autoRedeemCodes", config.AutoRedeemCodes) and not S.isCooling("codes") then
-        S.setCooldown("codes", 90)
+        S.setCooldown("codes", 300)
         local redeemed = type(d2.RedeemedCodes) == "table" and d2.RedeemedCodes or {}
         if type(d2.Codes) == "table" then
             for k, v in pairs(d2.Codes) do

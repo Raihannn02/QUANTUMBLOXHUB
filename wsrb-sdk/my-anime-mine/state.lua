@@ -237,15 +237,26 @@ function M.getControlVal(_remoteKey, fallbackSettingVal)
     return fallbackSettingVal
 end
 
+local IGNORED_SYNC_KEYS = {
+    Leaderboards = true,
+    GlobalLeaderboards = true,
+    TradeHistory = true,
+    PurchaseHistory = true,
+    Analytics = true,
+    ChatHistory = true,
+}
+
 local function deepMerge(dst, src)
     if type(dst) ~= "table" or type(src) ~= "table" then
         return src
     end
     for k, v in pairs(src) do
-        if type(v) == "table" and type(dst[k]) == "table" then
-            deepMerge(dst[k], v)
-        else
-            dst[k] = v
+        if not IGNORED_SYNC_KEYS[k] then
+            if type(v) == "table" and type(dst[k]) == "table" then
+                deepMerge(dst[k], v)
+            else
+                dst[k] = v
+            end
         end
     end
     return dst
@@ -627,32 +638,52 @@ function M.isNearSellStand(info)
     return vector.magnitude(pos - info.anchorPos) <= math.max(4, info.range - 4)
 end
 
+local cachedNodesFolder = nil
+local cachedMyUid = nil
+
 function M.getMyPlotNodes()
+    if cachedNodesFolder then
+        local okP, par = pcall(function()
+            return cachedNodesFolder:parent()
+        end)
+        if okP and par ~= nil then
+            return cachedNodesFolder:children()
+        end
+        cachedNodesFolder = nil
+    end
     local mw = workspace and workspace:child("MineWorld")
     local plots = mw and mw:child("Plots")
     if not plots then
         return {}
     end
-    local okUid, myUid = pcall(api.get, lp, "UserId")
-    if not okUid or not myUid then
-        return {}
+    if not cachedMyUid then
+        local okUid, myUid = pcall(api.get, lp, "UserId")
+        if not okUid or not myUid then
+            return {}
+        end
+        cachedMyUid = myUid
     end
     local okPlotIdx, plotIdx = pcall(api.get_attribute, lp, "MinePlotIndex")
     if okPlotIdx and plotIdx ~= nil then
         local fastPlot = plots:child("MinePlot" .. tostring(plotIdx))
         if fastPlot then
             local okOwner, ownerId = pcall(api.get_attribute, fastPlot, "OwnerUserId")
-            if okOwner and ownerId == myUid then
+            if okOwner and ownerId == cachedMyUid then
                 local nf = fastPlot:child("Nodes")
-                return nf and nf:children() or {}
+                if nf then
+                    cachedNodesFolder = nf
+                    return nf:children()
+                end
+                return {}
             end
         end
     end
     for _, plot in ipairs(plots:children()) do
         local okOwner, ownerId = pcall(api.get_attribute, plot, "OwnerUserId")
-        if okOwner and ownerId == myUid then
+        if okOwner and ownerId == cachedMyUid then
             local nf = plot:child("Nodes")
             if nf then
+                cachedNodesFolder = nf
                 return nf:children()
             end
             return {}

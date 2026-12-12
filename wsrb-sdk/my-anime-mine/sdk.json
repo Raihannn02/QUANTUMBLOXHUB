@@ -73,7 +73,7 @@
       "min": 0.5,
       "max": 5,
       "step": 0.5,
-      "default": 0.5,
+      "default": 1,
       "section": "Mining Farm"
     },
     {
@@ -104,7 +104,7 @@
       "min": 5,
       "max": 120,
       "step": 5,
-      "default": 30,
+      "default": 60,
       "section": "Auto Sell"
     },
     {
@@ -968,16 +968,6 @@
     },
     {
       "keep": [
-        "Players",
-        "*"
-      ],
-      "class": "Player",
-      "props": [
-        "UserId"
-      ]
-    },
-    {
-      "keep": [
         "ReplicatedStorage",
         "Remotes",
         "GamestateEvent"
@@ -1017,13 +1007,6 @@
       "keep": [
         "ReplicatedStorage",
         "Remotes",
-        "PlayerClientLoaded"
-      ]
-    },
-    {
-      "keep": [
-        "ReplicatedStorage",
-        "Remotes",
         "RequestData"
       ],
       "attributes": true
@@ -1047,7 +1030,10 @@
       ],
       "props": [
         "Position"
-      ]
+      ],
+      "when": {
+        "AutoSellOres": true
+      }
     },
     {
       "keep": [
@@ -1058,7 +1044,10 @@
       "class": "ProximityPrompt",
       "props": [
         "MaxActivationDistance"
-      ]
+      ],
+      "when": {
+        "AutoSellOres": true
+      }
     },
     {
       "keep": [
@@ -1067,7 +1056,10 @@
         "Plots",
         "*"
       ],
-      "attributes": true
+      "attributes": true,
+      "when": {
+        "AutoTapRocks": true
+      }
     },
     {
       "keep": [
