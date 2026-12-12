@@ -28,14 +28,15 @@ QUANTUMBLOXHUB/
 │   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill & Ghost Mode
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
 │   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verification (clientType: "executor")
-│   └── telemetry.lua               # Adaptive heartbeat (25s active / 45s idle, clientType: "executor") + Remote Config + serverPlayers
+│   └── telemetry.lua               # Adaptive heartbeat (35s active / 75s idle, failover, clientType: "executor") + Remote Config + serverPlayers
 ├── games/                          # [Track A] Isolated Executor game modules (Windows & Android ONLY)
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
-│   ├── my-anime-mine/              # My Anime Mine Native SDK (v35 — sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v39 — sdk.json, main.lua, state.lua, data.lua, skill_trees.lua, features.lua — 0 Trade)
+│   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v3 — sdk.json, main.lua, state.lua, data.lua, features.lua — 4-Phase Priority + Private Server + Auto Leave)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
@@ -77,8 +78,8 @@ QUANTUMBLOXHUB/
        7. **`REWARDS`:** `Auto Redeem Codes`, `Auto Daily Spin`, `Auto Claim Index Rewards`, `Auto Claim Mailbox`, `Auto Claim Daily Quests`, `Auto Event Claim`, `Smart Infinity Trial (Daily 1x)`.
        8. **`PERFORMANCE & SETTINGS`:** `Anti AFK`, `FPS Boost`, `Low Graphics`, `Auto Reconnect`.
    - **Panel `Performance` (Owner / Dev Only — Di Atas `Settings`):**
-     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret) dengan pemisahan mutlak 2 jalur: **`Global Executor Bots`** (eksklusif Track A `_G.qbh_key` loader lintas seluruh user), **`Global SDK Users`** (eksklusif Track B `wsrb-sdk` / `cloud-sdk`: `Active (30m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per game SDK), **`Global Health Tiers`** (distribusi FPS & Ping fleet executor), **`Storage & Failover Diagnostics`**, dan **`Serverless Runtime`**.
-   - **Storage & Hemat Kuota Vercel:** Menggunakan multi-tier storage gratis (`github-private-storage` / Neon / Turso / Upstash failover) dengan circuit breaker, zero-crash fallback, dan piggybacked Remote Config pada `POST /api/telemetry/push` (`25s` active / `45s` idle, offline threshold `75s`).
+     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret) dengan pemisahan mutlak 2 jalur: **`Global Executor Bots`** (eksklusif Track A `_G.qbh_key` loader lintas seluruh user, filter aktif 7 hari), **`Global SDK Users`** (eksklusif Track B `wsrb-sdk` / `cloud-sdk`: `Active (35m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per 3 bundle SDK: `My Anime Mine Farm SDK`, `My Anime Mine Trade SDK`, `Anime Pixel Legends SDK`), **`Global Health Tiers`** (distribusi FPS & Ping fleet executor), **`Storage & Failover Diagnostics`**, dan **`Server Runtime`** (`Dedicated 24/7 (Node.js)`, `Build & Auto-Updater`).
+   - **Storage, On-Demand SDK & Production Auto-Deploy:** Menggunakan multi-tier storage gratis (`github-private-storage` / Postgres / Redis failover) dengan circuit breaker, zero-crash fallback, on-demand SDK API (`/api/sdk/[bundleId]` ber-cache CDN + `ETag`), piggybacked Remote Config pada `POST /api/telemetry/push` (`35s` active / `75s` idle, offline threshold `180s`), serta alur rilis website terstruktur melalui **`git push origin main`** ke private repo `QUANTUMBLOXHUB-WEBSITE` (otomatis ter-pull, ter-build dengan rollback guard, dan ter-restart di production server `https://quantumbloxhub.my.id`).
 
 4. **Lisensi, Otorisasi & Keamanan:**
    - **Owner-Only Key Generation & Performance Panel:** Hanya akun Owner (`Discord ID 1144616822969217184` / `QBH_OWNER_DISCORD_IDS` / `QBH_OWNER_USERNAMES`) yang dapat men-generate/revoke/melihat full license key serta mengakses `/api/admin/performance` (`401`/`403` untuk non-owner).

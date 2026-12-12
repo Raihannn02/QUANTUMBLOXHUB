@@ -11,7 +11,7 @@ QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud H
 | Track | Target Platform | Codebase | Control & Monitoring |
 | :--- | :--- | :--- | :--- |
 | **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, `Codex`, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **Web Remote Control** (`quantumbloxhub.my.id`) + **In-Game Minimalist HUD** + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
-| **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `~1.0–1.7 tabs`) | `wsrb-sdk/<slug>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes; license verify only, zero double telemetry, counted exclusively in `Global SDK Users`) |
+| **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `~1.0–1.5 tabs`) | `wsrb-sdk/<bundle>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes; license verify only, zero double telemetry, counted exclusively in `Global SDK Users`) |
 
 ---
 
@@ -37,10 +37,13 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. You **must** use the dedicated native `api.*` multi-file SDK bundles:
 
 1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
-2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard (or inspect `wsrb-sdk/<game>/`).
-3. Upload all bundle files (`sdk.json`, `main.lua`, `state.lua`, `data.lua`, `features.lua`) into your SDK folder with exact filenames.
-4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your automation toggles directly in your SDK platform **Settings**, attach a proxy, and start the folder.
-5. Monitor live economy & progress directly in your platform's **Track stats** (My Anime Mine: `Total Cash`, `Active Zone`, `Gems`, `Enchanted Dice`, `Summon Scrolls`; Anime Pixel Legends: `Gems Stock`, `Soul King Total`, `Secret Fighters Total`, `Unopened Secret Items Total`, `Automation Progress`).
+2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
+   - **My Anime Mine — `FARM SDK`** (`wsrb-sdk/my-anime-mine/*` — 6 files): Mining, Auto Sell, Crew, Pickaxes, Upgrades, Progress & Rewards (0 Trade).
+   - **My Anime Mine — `TRADE SDK`** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`Index Trade Back Ping-Pong → Claim Index Rewards → Trade Items → Auto Leave & OFF`) with Private Server auto-join (`api.join_private_server`) and `api.finish()`.
+   - **Anime Pixel Legends — `FARM SDK`** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards.
+3. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
+4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your settings, attach a proxy, and start the folder.
+5. Monitor live economy & progress directly in your platform's **Track stats**.
 
 ---
 
@@ -55,19 +58,18 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
   - **`ROBLOX ACCOUNTS`:** Compact avatar-free Grid view (default) or Card view; selecting accounts never overwrites the profile editor. Supports **`Assign`**, **`Unassign`**, **`Set Default Profile`**, and **`Auto-Assign Default Profile to New Accounts`**.
   - **`LIVE BATCH MONITOR`:** Real-time active trade batch progress for online accounts (`<= 90s` freshness, anti-stale cleanup).
   - **`CONFIG SETTINGS`:** All toggles default to **`OFF` (`0 / X ON`)**, saved profiles support click-to-unselect and auto-unselect after saving.
-  - **`AUTO TRADE` (My Anime Mine):** Exclusive 3-mode trade target (**`Select a player in server`** with live search, **`Manual Input`**, **`Auto Detect Player (PS)`**), `Unit Send Quantity`, and `Trade Priority` (all default unselected & unselectable), `Filter Rarity Units`, `Auto Trade Index Zones` (Z1–Z16), and `Auto Trade Item` (clean 3-item default: `Gems`, `Enchanted Dice`, `Summon Scroll` + full search).
-  - **Complete 8-Module Control:** `AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, and `PERFORMANCE & SETTINGS`.
-- **Owner-Only `Performance` Monitor:** Privacy-safe global fleet analytics with strict separation between **Global Executor Bots** (`clientType: "executor"`), **Global SDK Users** (`x-qbh-client: wsrb-sdk`), **Global Health Tiers** (FPS/Ping), **Storage & Failover Diagnostics**, and **Serverless Runtime**.
+  - **Complete 8-Module Control (My Anime Mine):** `AUTO TRADE`, `MINING FARM`, `AUTO SELL`, `CREW`, `SUMMON`, `PROGRESS`, `REWARDS`, and `PERFORMANCE & SETTINGS`.
+- **Owner-Only `Performance` Monitor:** Privacy-safe global fleet analytics with strict separation between **Global Executor Bots** (`clientType: "executor"`), **Global SDK Users** (`x-qbh-client: wsrb-sdk` across Farm AM, Trade AM, and APL SDKs), **Global Health Tiers** (FPS/Ping), **Storage & Failover Diagnostics**, and **Server Runtime** (`Build & Auto-Updater`).
 - **Official Asset Registry:** 835 official *My Anime Mine* item & unit icons via `/api/roblox/asset-icon` with automatic variant normalization.
 
 ---
 
 ## Supported Games
 
-| Game | Executor Version | Cloud SDK Version | PlaceId | GameId | Status |
+| Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.11` | `v35` (Native) | `79389059854988` | `10740316645` | Active Public |
-| **Anime Pixel Legends** | `v1.3.10` | `v11` (Native) | `127888232241302` | `10774764208` | Active Public |
+| **My Anime Mine** | `v2.8.11` | `FARM SDK` (`v39`) · `TRADE SDK` (`v3`) | `79389059854988` | `10740316645` | Active Public |
+| **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
 
@@ -84,15 +86,16 @@ QUANTUMBLOXHUB/
 │   ├── hud.lua                     # Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill
 │   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
 │   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verifier (clientType: "executor")
-│   └── telemetry.lua               # Adaptive heartbeat (clientType: "executor") + Remote Config + serverPlayers
+│   └── telemetry.lua               # Adaptive heartbeat (35s/75s, failover) + Remote Config + serverPlayers
 ├── games/                          # [Track A] Isolated Executor game modules
 │   ├── own-a-world.lua             # Own A World (disabled)
 │   ├── toilet-tower-defense.lua    # Toilet Tower Defense (disabled)
 │   ├── my-anime-mine.lua           # My Anime Mine (v2.8.11)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
-│   ├── my-anime-mine/              # Native SDK v35 (sdk.json, main.lua, state.lua, data.lua, features.lua)
-│   └── anime-pixel-legends/        # Native SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   ├── my-anime-mine/              # Farm SDK v39 (sdk.json, main.lua, state.lua, data.lua, skill_trees.lua, features.lua)
+│   ├── my-anime-mine-trade/        # Dedicated Trade SDK v3 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   └── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB logo
 ├── AGENTS.md                       # Dual-track architecture, isolation & verification rules

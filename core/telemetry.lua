@@ -2,7 +2,7 @@
     QUANTUMBLOXHUB — Shared Telemetry Sender Core (v1.0.0)
     Connects all isolated game modules to https://quantumbloxhub.my.id/api/telemetry/push
 
-    Vercel Usage & Health Optimizations:
+    Bandwidth & Health Optimizations:
       - Adaptive Heartbeat: 30s active interval (min 20s), extends to 60s Idle Keepalive when metrics are unchanged.
       - Payload Deduplication: fingerprints key metrics to skip redundant active pushes.
       - Event & Trade Debouncing: flushes critical events/trades within ~2.5s without spamming per-tick requests.
