@@ -122,6 +122,7 @@ return {
         cosmic = 15,
     },
     BUILTIN_CODES = {
+        "GEMRUSH", "PICKSTORM", "TIDEWRECK", "TOADMIRE",
         "RELEASE", "MINING", "ANIME", "1000LIKES", "10KLIKES", "50KLIKES",
         "100KLIKES", "UPDATE1", "UPDATE2", "UPDATE3", "UPDATE4",
     },

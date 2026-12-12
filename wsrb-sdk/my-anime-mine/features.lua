@@ -572,7 +572,7 @@ local function runEventsClaimPass(mg)
                     local fullClaimed = srvClaimed[tierIdx] == true or recC[tierIdx] == true or recC[tostring(tierIdx)] == true
                     if need > 0 and pts >= need and not fullClaimed then
                         local mask = tonumber(srvGot[tierIdx]) or tonumber(recCM[tierIdx] or recCM[tostring(tierIdx)]) or 0
-                        for rIdx = 1, 3 do
+                        for rIdx = 1, 4 do
                             local bitSet = mask > 0 and bit32.btest(mask, bit32.lshift(1, rIdx - 1))
                             local cdKey = "ev:" .. tostring(evId) .. ":" .. tostring(tierIdx) .. ":" .. tostring(rIdx)
                             if not bitSet and not S.isCooling(cdKey) then
@@ -680,17 +680,16 @@ local function runRewardsPass()
     end
     if S.isControlEnabled("autoDailySpin", config.AutoClaimRewards) and not S.isCooling("daily_spin") then
         local ds = type(mg.DailySpin) == "table" and mg.DailySpin or {}
-        local nextAt = tonumber(ds.NextAt) or 0
-        local extraSpins = tonumber(ds.Spins or ds.FreeSpins or ds.Count) or 0
+        local nextAt = tonumber(ds.NextAt or ds.nextAt) or 0
         local nowUnix = api.time()
-        if nextAt <= nowUnix or extraSpins > 0 then
+        if nextAt <= nowUnix then
             S.sendGameEvent("MineDailySpin")
-            S.setCooldown("daily_spin", extraSpins > 1 and 5 or 90)
+            S.setCooldown("daily_spin", 120)
         else
-            S.setCooldown("daily_spin", math.min(300, math.max(30, nextAt - nowUnix)))
+            S.setCooldown("daily_spin", math.min(600, math.max(30, nextAt - nowUnix + 5)))
         end
     end
-    -- 2. Auto Claim Index Rewards (Z1..highestUnlocked + Limited/Exclusive/Scaled, tiers "1" & "2", R1 & R2, 0.65s spacing)
+    -- 2. Auto Claim Index Rewards (exact game milestone tiers: Z1-Z3 {"1"}, Z4-Z6 {"0.75","1"}, Z7-Z9 {"0.6","0.85","1"}, Z10-Z16 {"0.5","0.7","0.85","1"} + R1..R4, 0.85s spacing)
     if S.isControlEnabled("autoClaimIndexRewards", config.AutoClaimIndexRewards) and not S.isCooling("claim_index") then
         local discMap = (type(mg.Found) == "table" and next(mg.Found) ~= nil and mg.Found)
             or (type(mg.CharacterIndex) == "table" and next(mg.CharacterIndex) ~= nil and mg.CharacterIndex)
@@ -727,22 +726,33 @@ local function runRewardsPass()
             end
             local categories = {}
             for i = 1, math.min(16, math.max(1, highestZ)) do
-                table.insert(categories, "Z" .. tostring(i))
+                local zTiers, maxR
+                if i <= 3 then
+                    zTiers, maxR = { "1" }, 2
+                elseif i <= 6 then
+                    zTiers, maxR = { "0.75", "1" }, 2
+                elseif i <= 9 then
+                    zTiers, maxR = { "0.6", "0.85", "1" }, 2
+                else
+                    zTiers, maxR = { "0.5", "0.7", "0.85", "1" }, 4
+                end
+                table.insert(categories, { key = "Z" .. tostring(i), tiers = zTiers, maxR = maxR })
             end
-            table.insert(categories, "Limited")
-            table.insert(categories, "Exclusive")
-            table.insert(categories, "Scaled")
+            table.insert(categories, { key = "Limited", tiers = { "1" }, maxR = 2 })
+            table.insert(categories, { key = "Exclusive", tiers = { "1" }, maxR = 2 })
+            table.insert(categories, { key = "Scaled", tiers = { "1" }, maxR = 2 })
 
-            local tierKeys = { "1", "2" }
-            for _, catKey in ipairs(categories) do
-                if sentIdx >= 4 then break end
+            for _, cat in ipairs(categories) do
+                if sentIdx >= 6 then break end
+                local catKey = cat.key
                 local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
-                for _, tKey in ipairs(tierKeys) do
-                    if sentIdx >= 4 then break end
+                for _, tKey in ipairs(cat.tiers) do
+                    if sentIdx >= 6 then break end
                     local tierTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
                     if tierTbl ~= true then
-                        for rIdx = 1, 2 do
-                            if sentIdx >= 4 then break end
+                        local rLimit = (tKey == "1") and cat.maxR or 2
+                        for rIdx = 1, rLimit do
+                            if sentIdx >= 6 then break end
                             local rKey = "R" .. tostring(rIdx)
                             local already = type(tierTbl) == "table"
                                 and (tierTbl[rKey] == true or tierTbl[rIdx] == true or tierTbl[tostring(rIdx)] == true)
@@ -752,15 +762,15 @@ local function runRewardsPass()
                                 S.setCooldown(cdKey, 180)
                                 S.sendGameEvent("MineIndexClaim", catKey, tKey, rIdx)
                                 sentIdx = sentIdx + 1
-                                -- Server enforces "One claim at a time." -> wait 0.65s so every claim succeeds cleanly
-                                api.wait(0.65)
+                                -- Server enforces "One claim at a time." -> wait 0.85s so every claim succeeds cleanly
+                                api.wait(0.85)
                             end
                         end
                     end
                 end
             end
         end
-        S.setCooldown("claim_index", sentIdx > 0 and 4 or 60)
+        S.setCooldown("claim_index", sentIdx > 0 and 3 or 60)
     end
     if S.isControlEnabled("autoEventClaim", config.AutoEventClaim) and not S.isCooling("event_claim") then
         local did = runEventsClaimPass(mg)
@@ -805,12 +815,13 @@ local function runRewardsPass()
             local attemptDay = attempt and tonumber(attempt.Day or attempt.DayIndex) or nil
             local trialDay = tonumber(trial.Day or trial.DayIndex or trial.LastDay)
             local dayBest = tonumber(trial.DayBest) or 0
+            local dayRuns = tonumber(trial.DayRuns) or 0
             local rememberedDay = tonumber(api.recall("qbx_trial_done_day"))
             local alreadyRanToday = (S.smartTrialDoneDay == dayIdx)
                 or (rememberedDay == dayIdx)
                 or (attemptDay == dayIdx)
+                or (dayRuns > 0 and (trialDay == nil or trialDay == dayIdx))
                 or (dayBest > 0 and (trialDay == nil or trialDay == dayIdx))
-                or (trialDay == dayIdx and (tonumber(trial.BestPoints) or 0) > 0)
 
             if endsAt > nowUnix then
                 S.smartTrialDoneDay = dayIdx

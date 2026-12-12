@@ -502,22 +502,43 @@ function M.bindRemotes()
             local res = ...
             if type(res) == "table" and res.t == "claim" and res.category and res.key and res.reward then
                 local sig = tostring(res.category) .. ":" .. tostring(res.key) .. ":" .. tostring(res.reward)
-                if res.ok == true then
+                local rsn = string.lower(tostring(res.reason or ""))
+                if res.ok == true or rsn:find("already claimed", 1, true) then
                     local mg = M.getMineGame()
                     mg.IndexRewards = type(mg.IndexRewards) == "table" and mg.IndexRewards or {}
                     mg.IndexRewards[res.category] = type(mg.IndexRewards[res.category]) == "table" and mg.IndexRewards[res.category] or {}
                     mg.IndexRewards[res.category][tostring(res.key)] = type(mg.IndexRewards[res.category][tostring(res.key)]) == "table" and mg.IndexRewards[res.category][tostring(res.key)] or {}
                     mg.IndexRewards[res.category][tostring(res.key)]["R" .. tostring(res.reward)] = true
+                    M.indexSkipPermanent[sig] = true
                 elseif res.wait == true then
                     -- Server busy ("One claim at a time."): retry shortly
-                    M.setCooldown("idxr:" .. sig, 4)
+                    M.setCooldown("idxr:" .. sig, 5)
+                elseif rsn:find("does not exist", 1, true) or rsn:find("unknown index", 1, true) then
+                    M.indexSkipPermanent[sig] = true
                 else
-                    local rsn = string.lower(tostring(res.reason or ""))
-                    if rsn:find("does not exist", 1, true) then
-                        M.indexSkipPermanent[sig] = true
+                    -- Not enough characters yet: cool down until a new character is discovered
+                    M.setCooldown("idxr:" .. sig, 300)
+                end
+            end
+        elseif evName == "MineDailySpinView" then
+            local res = ...
+            if type(res) == "table" then
+                local mg = M.getMineGame()
+                mg.DailySpin = type(mg.DailySpin) == "table" and mg.DailySpin or {}
+                local srvNext = tonumber(res.nextAt or res.NextAt)
+                if srvNext and srvNext > 0 then
+                    mg.DailySpin.NextAt = srvNext
+                elseif res.refused == true then
+                    -- Parse "Come back in Xh Ym" if nextAt not provided
+                    local rsn = tostring(res.reason or "")
+                    local hrs = tonumber(rsn:match("(%d+)%s*h")) or 0
+                    local mins = tonumber(rsn:match("(%d+)%s*m")) or 0
+                    local secs = hrs * 3600 + mins * 60
+                    if secs > 0 then
+                        mg.DailySpin.NextAt = api.time() + secs + 10
+                        M.setCooldown("daily_spin", math.min(600, math.max(60, secs)))
                     else
-                        -- Not enough characters yet: cool down until new character is discovered
-                        M.setCooldown("idxr:" .. sig, 300)
+                        M.setCooldown("daily_spin", 300)
                     end
                 end
             end
