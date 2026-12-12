@@ -105,9 +105,9 @@
       "min": 15,
       "max": 300,
       "step": 15,
-      "default": 90,
+      "default": 120,
       "section": "Auto Sell",
-      "help": "Higher interval (90-180s) minimizes Hub teleports and keeps tab cost lowest."
+      "help": "Higher interval (120-240s) minimizes Hub teleports and keeps tab cost closest to 1.0."
     },
     {
       "key": "AutoSellJunk",

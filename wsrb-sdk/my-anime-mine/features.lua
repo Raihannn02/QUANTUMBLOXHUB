@@ -171,8 +171,8 @@ local function runSellPass()
     if #batch == 0 then
         return
     end
-    -- Anti-Hub-Hop Flood (cheap-scripts): on Z2+ accounts, batch ores and only Hub-hop when >= 60 items OR >= 150s since last sell
-    if S.getZoneNum(mg) >= 2 and totalBefore < 60 and (api.now() - (S.lastSellSuccessAt or 0)) < 150 then
+    -- Anti-Hub-Hop Flood (cheap-scripts): on Z2+ accounts, batch ores and only Hub-hop when >= 120 items OR >= 180s since last sell
+    if S.getZoneNum(mg) >= 2 and totalBefore < 120 and (api.now() - (S.lastSellSuccessAt or 0)) < 180 then
         return
     end
 
@@ -237,6 +237,7 @@ local function runSellPass()
     end
     pcall(api.hold_session, "", 0)
     S.sellTravelActive = false
+    S.setStatus("Mining Z" .. tostring(S.getZoneNum(S.getMineGame())))
 end
 
 local function hasBetterMinerAvailable(mg)
@@ -925,7 +926,7 @@ function F.stepSlow()
     local tutorialBlockingSell = S.isControlEnabled("autoCompleteTutorial", config.AutoCompleteTutorial) and mg.TutorialDone ~= true
     if not tutorialBlockingSell and (S.isControlEnabled("autoSellOres", config.AutoSellOres) or S.isControlEnabled("autoSellJunk", config.AutoSellJunk) or S.isControlEnabled("autoSellUnits", config.AutoSellUnits)) then
         if not S.isCooling("auto_sell") then
-            local iv = math.max(15, math.min(300, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 90))
+            local iv = math.max(15, math.min(300, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 120))
             S.setCooldown("auto_sell", iv)
             pcall(runSellPass)
             S.sellTravelActive = false
