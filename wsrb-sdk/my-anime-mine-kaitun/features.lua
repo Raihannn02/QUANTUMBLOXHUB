@@ -420,7 +420,17 @@ local function runPickaxeBuyPass()
 
     local boughtCopies = 0
     for _, p in ipairs(sorted) do
-        if boughtCopies >= 3 or not true then
+        if boughtCopies >= 3 then
+            break
+        end
+        -- Skip obsolete lower-tier pickaxes once the crew already owns >= curSlots pickaxes of equal or higher multiplier
+        local strongerOrEqualOwned = 0
+        for _, other in ipairs(DATA.PICKAXES) do
+            if other.mult >= p.mult then
+                strongerOrEqualOwned = strongerOrEqualOwned + (tonumber(ownedMap[other.name]) or 0)
+            end
+        end
+        if strongerOrEqualOwned >= curSlots then
             break
         end
         local zoneOk = (p.zone == "Z1") or (unlocked[p.zone] == true)
@@ -1002,7 +1012,7 @@ function F.stepSlow()
         pruneZeroMap(mg.Ores)
         pruneZeroMap(mg.CrateJunk)
         pruneZeroMap(mg.Characters)
-        S.setCooldown("gc_cooldowns", 300)
+        S.setCooldown("gc_cooldowns", 120)
     end
 
     local tutorialBlockingSell = true and mg.TutorialDone ~= true
@@ -1014,12 +1024,14 @@ function F.stepSlow()
             local parkedInHub = okHubSell and attrHubSell == true
             -- When already parked at Sell Stand (zero MineTeleport / zero streaming cost), sell every 30s for 4x faster Z1-Z16 cash turnover
             local iv = isZ1Zero and 15 or (parkedInHub and math.min(cfgIv, 30) or cfgIv)
-            -- Anti-Rejoin Stream Collision: only wait 25s & honor full cfgIv when NOT already in Hub
+            -- Staggered Anti-Rejoin Stream Guard: wait 45-70s after join before Hub teleport so mass restarts stay at 1.0 tab
+            local okUidS, uidS = pcall(api.get, S.lp, "UserId")
+            local joinGrace = 45 + (math.abs(math.floor(tonumber(uidS) or 0)) % 26)
             local sessionAge = api.now() - (S.sessionStartedAt or 0)
             local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
             local elapsedSinceSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
-            if (not isZ1Zero) and (not parkedInHub) and sessionAge < 25 then
-                S.setCooldown("auto_sell", math.max(5, 25 - sessionAge))
+            if (not isZ1Zero) and (not parkedInHub) and sessionAge < joinGrace then
+                S.setCooldown("auto_sell", math.max(5, joinGrace - sessionAge))
             elseif (not isZ1Zero) and (not parkedInHub) and elapsedSinceSell < cfgIv then
                 S.setCooldown("auto_sell", math.max(10, cfgIv - elapsedSinceSell))
             else
