@@ -335,6 +335,9 @@ while true do
         local tapDelay = math.max(0.85, math.min(5, tonumber(config.TapInterval) or 2.0))
         local jitter = ((api.now() * 1000) % 7) * 0.01
         api.wait(tapDelay + jitter)
+    elseif F.isFreshBootstrapNeeded() then
+        pcall(F.stepFast)
+        api.wait(0.9)
     else
         api.wait(15.0)
     end

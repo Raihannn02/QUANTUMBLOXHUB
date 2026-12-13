@@ -1066,10 +1066,7 @@
         "Plots",
         "*"
       ],
-      "attributes": true,
-      "when": {
-        "AutoTapRocks": true
-      }
+      "attributes": true
     },
     {
       "keep": [
@@ -1080,10 +1077,7 @@
         "Nodes",
         "*"
       ],
-      "attributes": true,
-      "when": {
-        "AutoTapRocks": true
-      }
+      "attributes": true
     },
     {
       "keep": [
@@ -1095,10 +1089,7 @@
         "*",
         "NodeClick"
       ],
-      "class": "ClickDetector",
-      "when": {
-        "AutoTapRocks": true
-      }
+      "class": "ClickDetector"
     }
   ]
 }
