@@ -146,6 +146,7 @@ if not proofFresh then
                     api.remember("qbx_proof_" .. licenseKey, savedProof)
                 end
                 api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+                api.remember("qbx_last_ping_ts_" .. licenseKey, tostring(math.floor(api.time())))
                 return
             elseif isDefinitiveLicenseReject(rStatus, rData) then
                 applyLicenseRevoked(rStatus, rData)
@@ -154,28 +155,39 @@ if not proofFresh then
         end
     end)
 else
-    -- Already verified 1x: instant warm-start + 1 single silent presence ping spread over 30-180s (zero thundering herd on 100+ bots)
-    api.spawn(function()
-        api.wait(30 + (accountSeed % 151))
-        if S.licenseRevoked then return end
-        local pOk, pStatus, pData = httpJson(VERIFY_URL, {
-            key = licenseKey,
-            username = username,
-            proof = savedProof ~= "" and savedProof or nil,
-            clientType = "wsrb-sdk",
-            gameId = "my-anime-mine",
-        }, verifyHeaders, 2)
-        if pOk and type(pData) == "table" and pData.valid == true then
-            if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
-                savedProof = pData.offlineProof
-                verifyHeaders["x-qbh-proof"] = savedProof
-                api.remember("qbx_proof_" .. licenseKey, savedProof)
+    -- Already verified 1x: instant warm-start + throttled silent presence ping (max 1x per 20m across rejoins, zero HTTP burst on 100+ bots)
+    local nowPingCheck = api.time()
+    local lastPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
+    local lastPingTryTs = tonumber(api.recall("qbx_last_ping_try_" .. licenseKey)) or 0
+    if (nowPingCheck - lastPingTs) >= 1200 and (nowPingCheck - lastPingTryTs) >= 300 then
+        api.spawn(function()
+            api.wait(30 + (accountSeed % 151))
+            if S.licenseRevoked then return end
+            local nowSend = api.time()
+            local latestPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
+            if (nowSend - latestPingTs) < 1200 then return end
+            api.remember("qbx_last_ping_try_" .. licenseKey, tostring(math.floor(nowSend)))
+            local pOk, pStatus, pData = httpJson(VERIFY_URL, {
+                key = licenseKey,
+                username = username,
+                proof = savedProof ~= "" and savedProof or nil,
+                clientType = "wsrb-sdk",
+                gameId = "my-anime-mine",
+            }, verifyHeaders, 2)
+            if pOk and type(pData) == "table" and pData.valid == true then
+                if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
+                    savedProof = pData.offlineProof
+                    verifyHeaders["x-qbh-proof"] = savedProof
+                    api.remember("qbx_proof_" .. licenseKey, savedProof)
+                end
+                local doneTs = tostring(math.floor(api.time()))
+                api.remember("qbx_proof_ts_" .. licenseKey, doneTs)
+                api.remember("qbx_last_ping_ts_" .. licenseKey, doneTs)
+            elseif isDefinitiveLicenseReject(pStatus, pData) then
+                applyLicenseRevoked(pStatus, pData)
             end
-            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-        elseif isDefinitiveLicenseReject(pStatus, pData) then
-            applyLicenseRevoked(pStatus, pData)
-        end
-    end)
+        end)
+    end
 end
 
 S.setStat("License", "Active")
@@ -228,8 +240,12 @@ api.spawn(function()
 
     S.handshakeDone = true
     if config.AutoEventClaim == true then
-        api.wait(1.0)
-        S.sendGameEvent("MineEventsOpen")
+        local lastEvOpen = tonumber(api.recall("qbx_ev_open_ts")) or 0
+        if (api.time() - lastEvOpen) >= 300 then
+            api.wait(1.0)
+            api.remember("qbx_ev_open_ts", tostring(math.floor(api.time())))
+            S.sendGameEvent("MineEventsOpen")
+        end
     end
 end)
 

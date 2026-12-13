@@ -892,11 +892,16 @@ local function runRewardsPass()
                 end
             end
         end
-        for _, cname in ipairs(DATA.BUILTIN_CODES) do
-            if not redeemed[cname] and not S.sessionRedeemedCodes[string.lower(cname)] then
-                S.sessionRedeemedCodes[string.lower(cname)] = true
-                S.sendGameEvent("UseCode", cname)
-                api.wait(0.45)
+        local nowCodes = api.time()
+        local lastBuiltinCodesTs = tonumber(api.recall("qbx_codes_v1_ts")) or 0
+        if (nowCodes - lastBuiltinCodesTs) >= 21600 then
+            api.remember("qbx_codes_v1_ts", tostring(math.floor(nowCodes)))
+            for _, cname in ipairs(DATA.BUILTIN_CODES) do
+                if not redeemed[cname] and not S.sessionRedeemedCodes[string.lower(cname)] then
+                    S.sessionRedeemedCodes[string.lower(cname)] = true
+                    S.sendGameEvent("UseCode", cname)
+                    api.wait(0.45)
+                end
             end
         end
     end
