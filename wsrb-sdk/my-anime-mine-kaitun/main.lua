@@ -286,7 +286,9 @@ local function updateWsrbTrackStats()
     S.setStat("HealthStatus", "Healthy")
     S.flushActions()
 
-    S.setStatus(F.formatZoneProgressStatus(mg))
+    local stText, prgLbl = F.formatZoneProgressStatus(mg)
+    S.setStat("NextPRG", prgLbl)
+    S.setStatus(stText)
     S.setInfo(string.format("%s | Gems %s | Dice %d | Scrolls %d", cashDisp, S.formatNumber(gems), dice, scrolls))
 end
 

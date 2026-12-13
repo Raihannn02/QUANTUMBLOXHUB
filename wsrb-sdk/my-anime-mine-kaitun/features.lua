@@ -11,7 +11,7 @@ function F.formatZoneProgressStatus(mg)
     local curZ = S.getZoneNum(g)
     local targetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, 16)
     if curZ >= targetZ then
-        return string.format("Z%d Done · PRG 100%%", curZ)
+        return string.format("Z%d Done · PRG 100%%", curZ), "100%"
     end
     local curKey = "Z" .. tostring(curZ)
     local nextZ = curZ + 1
@@ -55,7 +55,7 @@ function F.formatZoneProgressStatus(mg)
     if pct >= 100 and (resRatio < 1.0 or cashRatio < 1.0) then
         pct = 99
     end
-    return string.format("Z%d → Z%d · PRG %d%%", curZ, nextZ, pct)
+    return string.format("Z%d → Z%d · PRG %d%%", curZ, nextZ, pct), string.format("%d%%", pct)
 end
 
 local function listContainsCI(list, val)
@@ -338,7 +338,9 @@ local function runSellPass()
     end
     pcall(api.hold_session, "", 0)
     S.sellTravelActive = false
-    S.setStatus(F.formatZoneProgressStatus(S.getMineGame()))
+    local stText, prgLbl = F.formatZoneProgressStatus(S.getMineGame())
+    S.setStat("NextPRG", prgLbl)
+    S.setStatus(stText)
 end
 
 local function hasBetterMinerAvailable(mg)
