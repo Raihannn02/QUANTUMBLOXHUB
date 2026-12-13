@@ -63,6 +63,7 @@ M.eventsClaimedCount = 0
 M.healthStatus = "Starting"
 M.sellTravelActive = false
 M.travelSettledAt = 0
+M.sessionStartedAt = api.now()
 M.licenseRevoked = false
 M.indexSkipPermanent = {}
 M.eventStateCache = {}

@@ -209,9 +209,17 @@ local function runSellPass()
         and (not S.isControlEnabled("autoTapRock", config.AutoTapRocks))
         and (not isFreshBootstrapNeeded(mg))
 
-    -- Anti-Hub-Hop Flood (cheap-scripts): when Hub-hopping (not staying at stand) on Z2+, batch ores (>= 120 items or >= 180s)
-    if (not stayAtStand) and S.getZoneNum(mg) >= 2 and totalBefore < 120 and (api.now() - (S.lastSellSuccessAt or 0)) < 180 then
-        return
+    -- Anti-Rejoin & Anti-Hub-Hop Flood (cheap-scripts):
+    -- 1. If already in Hub, sell immediately. If still at Plot on Z2+ with Cash > 0, never stream the entire Hub map for < 25 items unless >= 180s elapsed.
+    local okInHub, attrInHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
+    local alreadyInHub = okInHub and attrInHub == true
+    local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
+    local sinceLastSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
+    if (not alreadyInHub) and S.getZoneNum(mg) >= 2 and S.getMoney() > 0 and (not isFreshBootstrapNeeded(mg)) then
+        local minBatch = stayAtStand and 25 or 120
+        if totalBefore < minBatch and sinceLastSell < 180 then
+            return
+        end
     end
 
     local function countRemainingSellable(mgCheck)
@@ -264,6 +272,7 @@ local function runSellPass()
             local soldDelta = math.max(#batch, totalBefore - remAfter)
             S.oresSoldCount = S.oresSoldCount + soldDelta
             S.lastSellSuccessAt = api.now()
+            api.remember("qbx_last_sell_ts", tostring(math.floor(api.time())))
             S.setStat("OresSold", S.oresSoldCount)
         else
             S.setCooldown("auto_sell", 35)
@@ -428,6 +437,12 @@ local function runPickaxeBuyPass()
         if zoneOk and stockOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
             S.setCooldown("buy:" .. p.name, 15)
             S.sendGameEvent("MineBuyPickaxe", p.idx)
+            api.wait(0.30)
+            local afterMap = type(S.getMineGame().Pickaxes) == "table" and S.getMineGame().Pickaxes or {}
+            local ownedAfter = tonumber(afterMap[p.name]) or owned
+            if ownedAfter <= owned then
+                S.setCooldown("buy:" .. p.name, 90)
+            end
             break
         end
     end
@@ -976,10 +991,21 @@ function F.stepSlow()
     if not tutorialBlockingSell and (S.isControlEnabled("autoSellOres", config.AutoSellOres) or S.isControlEnabled("autoSellJunk", config.AutoSellJunk) or S.isControlEnabled("autoSellUnits", config.AutoSellUnits)) then
         if not S.isCooling("auto_sell") then
             local cfgIv = math.max(15, math.min(300, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 120))
-            local iv = (freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)) and 15 or cfgIv
-            S.setCooldown("auto_sell", iv)
-            pcall(runSellPass)
-            S.sellTravelActive = false
+            local isZ1Zero = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
+            local iv = isZ1Zero and 15 or cfgIv
+            -- Anti-Rejoin Stream Collision: on Z2+ with Cash > 0, wait >= 25s after join and honor persisted sell interval across rejoins
+            local sessionAge = api.now() - (S.sessionStartedAt or 0)
+            local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
+            local elapsedSinceSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
+            if (not isZ1Zero) and sessionAge < 25 then
+                S.setCooldown("auto_sell", math.max(5, 25 - sessionAge))
+            elseif (not isZ1Zero) and elapsedSinceSell < cfgIv then
+                S.setCooldown("auto_sell", math.max(10, cfgIv - elapsedSinceSell))
+            else
+                S.setCooldown("auto_sell", iv)
+                pcall(runSellPass)
+                S.sellTravelActive = false
+            end
         end
     end
 
@@ -1224,9 +1250,9 @@ function F.stepSlow()
             S.sendGameEvent("MineBuyMinerSlot")
             api.wait(0.35)
             local afterSlots = tonumber(S.getMineGame().MinerSlots) or curSlots
-            S.setCooldown("buy_slot", afterSlots > curSlots and 8 or 45)
+            S.setCooldown("buy_slot", afterSlots > curSlots and 8 or 120)
         else
-            S.setCooldown("buy_slot", 45)
+            S.setCooldown("buy_slot", 120)
         end
     end
 
@@ -1317,7 +1343,8 @@ function F.stepSlow()
                     else after = tonumber(hvAfter.CharMineSpeedLevel) or before end
                 end
                 if after <= before then
-                    S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 45)
+                    S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 120)
+                    S.setCooldown("auto_upgrade", 12)
                 end
                 break
             end
@@ -1367,9 +1394,9 @@ function F.stepSlow()
             S.sendGameEvent("MineUpgradeTap")
             api.wait(0.35)
             local afterTap = tonumber(S.getMineGame().TapLevel) or curTap
-            S.setCooldown("tap_upg", afterTap > curTap and 6 or 45)
+            S.setCooldown("tap_upg", afterTap > curTap and 6 or 120)
         else
-            S.setCooldown("tap_upg", 45)
+            S.setCooldown("tap_upg", 120)
         end
     end
 
@@ -1397,12 +1424,17 @@ function F.stepSlow()
                     local curMut = string.lower(tostring(hv.CharVariant or hv.Mutation or "normal"))
                     local curRank = DATA.MUTATION_ORDER[curMut] or 1
                     if curRank < wantRank then
-                        S.setCooldown("roll_mut", 2.5)
+                        local cashBeforeMut = S.getMoney()
+                        S.setCooldown("roll_mut", 3.5)
                         S.sendGameEvent("MineRollMutation", sk)
                         api.wait(0.45)
+                        local cashAfterMut = S.getMoney()
                         local hvAfter = (S.getMineGame().Holders or {})[sk]
                         local nextMut = type(hvAfter) == "table" and string.lower(tostring(hvAfter.CharVariant or hvAfter.Mutation or "normal")) or curMut
-                        if nextMut == curMut then
+                        if cashAfterMut >= cashBeforeMut and nextMut == curMut then
+                            -- Could not afford mutation roll: pause global mutation loop to prevent remote spam
+                            S.setCooldown("roll_mut", 90)
+                        elseif nextMut == curMut then
                             S.setCooldown("mut_slot:" .. sk, 20)
                         end
                         break
