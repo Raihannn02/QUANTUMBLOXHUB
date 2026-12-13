@@ -426,8 +426,9 @@ local function runPickaxeBuyPass()
         return math.max(0, stock - purchased)
     end
 
+    local boughtCopies = 0
     for _, p in ipairs(sorted) do
-        if not S.isControlEnabled("autoBuyPickaxes", config.AutoBuyPickaxes) then
+        if boughtCopies >= 3 or not S.isControlEnabled("autoBuyPickaxes", config.AutoBuyPickaxes) then
             break
         end
         local zoneOk = (p.zone == "Z1") or (unlocked[p.zone] == true)
@@ -435,13 +436,21 @@ local function runPickaxeBuyPass()
         local remStock = getPickaxeRemainingStock(p.name)
         local stockOk = (remStock == nil) or (remStock > 0)
         if zoneOk and stockOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
-            S.setCooldown("buy:" .. p.name, 15)
-            S.sendGameEvent("MineBuyPickaxe", p.idx)
-            api.wait(0.30)
-            local afterMap = type(S.getMineGame().Pickaxes) == "table" and S.getMineGame().Pickaxes or {}
-            local ownedAfter = tonumber(afterMap[p.name]) or owned
-            if ownedAfter <= owned then
-                S.setCooldown("buy:" .. p.name, 90)
+            while boughtCopies < 3 and owned < maxOwned and spendable >= p.cost do
+                S.setCooldown("buy:" .. p.name, 15)
+                S.sendGameEvent("MineBuyPickaxe", p.idx)
+                api.wait(0.26)
+                local mgAfterPick = S.getMineGame()
+                local afterMap = type(mgAfterPick.Pickaxes) == "table" and mgAfterPick.Pickaxes or {}
+                local ownedAfter = tonumber(afterMap[p.name]) or owned
+                if ownedAfter <= owned then
+                    S.setCooldown("buy:" .. p.name, 90)
+                    break
+                end
+                owned = ownedAfter
+                ownedMap = afterMap
+                spendable = S.computeSpendableMoney(S.getMoney())
+                boughtCopies = boughtCopies + 1
             end
             break
         end
@@ -604,10 +613,14 @@ local function runEquipGearPass(mg)
 end
 
 local function runEventsClaimPass(mg)
+    local cacheEmpty = (type(S.eventStateCache) ~= "table") or (next(S.eventStateCache) == nil)
     if not S.isCooling("event_open") then
-        S.setCooldown("event_open", 300)
+        S.setCooldown("event_open", cacheEmpty and 25 or 300)
         S.sendGameEvent("MineEventsOpen")
         api.wait(0.75)
+        if type(S.eventStateCache) == "table" and next(S.eventStateCache) ~= nil then
+            S.setCooldown("event_open", 300)
+        end
     end
     local evRecs = type(mg.Events) == "table" and type(mg.Events.Recs) == "table" and mg.Events.Recs or {}
     local claimedAny = false
@@ -707,7 +720,7 @@ local function runRewardsPass()
         if mg.Mailbox ~= d2.Mailbox then
             processMailboxContainer(mg.Mailbox)
         end
-        S.setCooldown("claim_mail", claimedMail and 12 or 90)
+        S.setCooldown("claim_mail", claimedMail and 8 or 90)
     end
     if S.isControlEnabled("autoClaimDailyQuests", config.AutoClaimRewards) and not S.isCooling("claim_dq") then
         local dq = type(mg.DailyQuests) == "table" and mg.DailyQuests or nil
@@ -731,15 +744,16 @@ local function runRewardsPass()
                 end
             end
         end
-        S.setCooldown("claim_dq", claimedDq and 12 or 90)
+        S.setCooldown("claim_dq", claimedDq and 8 or 90)
     end
     if S.isControlEnabled("autoDailySpin", config.AutoClaimRewards) and not S.isCooling("daily_spin") then
         local ds = type(mg.DailySpin) == "table" and mg.DailySpin or {}
         local nextAt = tonumber(ds.NextAt or ds.nextAt) or 0
+        local extraSpins = tonumber(ds.Spins or ds.FreeSpins or ds.Available or ds.Count or ds.ExtraSpins) or 0
         local nowUnix = api.time()
-        if nextAt <= nowUnix then
+        if nextAt <= nowUnix or extraSpins > 0 then
             S.sendGameEvent("MineDailySpin")
-            S.setCooldown("daily_spin", 120)
+            S.setCooldown("daily_spin", extraSpins > 1 and 4 or 90)
         else
             S.setCooldown("daily_spin", math.min(600, math.max(30, nextAt - nowUnix + 5)))
         end
@@ -798,16 +812,16 @@ local function runRewardsPass()
             table.insert(categories, { key = "Scaled", tiers = { "1" }, maxR = 2 })
 
             for _, cat in ipairs(categories) do
-                if sentIdx >= 6 then break end
+                if sentIdx >= 10 then break end
                 local catKey = cat.key
                 local catClaimed = type(claimedMap[catKey]) == "table" and claimedMap[catKey] or nil
                 for _, tKey in ipairs(cat.tiers) do
-                    if sentIdx >= 6 then break end
+                    if sentIdx >= 10 then break end
                     local tierTbl = catClaimed and (catClaimed[tKey] or catClaimed[tonumber(tKey)]) or nil
                     if tierTbl ~= true then
-                        local rLimit = (tKey == "1") and cat.maxR or 2
+                        local rLimit = cat.maxR or 2
                         for rIdx = 1, rLimit do
-                            if sentIdx >= 6 then break end
+                            if sentIdx >= 10 then break end
                             local rKey = "R" .. tostring(rIdx)
                             local already = type(tierTbl) == "table"
                                 and (tierTbl[rKey] == true or tierTbl[rIdx] == true or tierTbl[tostring(rIdx)] == true)
@@ -825,7 +839,7 @@ local function runRewardsPass()
                 end
             end
         end
-        S.setCooldown("claim_index", sentIdx > 0 and 4 or 120)
+        S.setCooldown("claim_index", sentIdx > 0 and 4 or 60)
     end
     if S.isControlEnabled("autoEventClaim", config.AutoEventClaim) and not S.isCooling("event_claim") then
         local did = runEventsClaimPass(mg)
@@ -1003,14 +1017,17 @@ function F.stepSlow()
         if not S.isCooling("auto_sell") then
             local cfgIv = math.max(15, math.min(300, tonumber(S.getControlVal("sellIntervalSec", config.SellInterval)) or 120))
             local isZ1Zero = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
-            local iv = isZ1Zero and 15 or cfgIv
-            -- Anti-Rejoin Stream Collision: on Z2+ with Cash > 0, wait >= 25s after join and honor persisted sell interval across rejoins
+            local okHubSell, attrHubSell = pcall(api.get_attribute, S.lp, "MineInTradeHub")
+            local parkedInHub = okHubSell and attrHubSell == true
+            -- When already parked at Sell Stand (zero MineTeleport / zero streaming cost), sell every 30s for 4x faster Z1-Z16 cash turnover
+            local iv = isZ1Zero and 15 or (parkedInHub and math.min(cfgIv, 30) or cfgIv)
+            -- Anti-Rejoin Stream Collision: only wait 25s & honor full cfgIv when NOT already in Hub
             local sessionAge = api.now() - (S.sessionStartedAt or 0)
             local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
             local elapsedSinceSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
-            if (not isZ1Zero) and sessionAge < 25 then
+            if (not isZ1Zero) and (not parkedInHub) and sessionAge < 25 then
                 S.setCooldown("auto_sell", math.max(5, 25 - sessionAge))
-            elseif (not isZ1Zero) and elapsedSinceSell < cfgIv then
+            elseif (not isZ1Zero) and (not parkedInHub) and elapsedSinceSell < cfgIv then
                 S.setCooldown("auto_sell", math.max(10, cfgIv - elapsedSinceSell))
             else
                 S.setCooldown("auto_sell", iv)
@@ -1219,7 +1236,7 @@ function F.stepSlow()
 
         if not S.isCooling("research") then
             local boughtAny = false
-            for _ = 1, 3 do
+            for _ = 1, 8 do
                 local mgRes = S.getMineGame()
                 local bestPick = select(1, findCheapestOpenResearch(mgRes))
                 if not bestPick then
@@ -1227,7 +1244,7 @@ function F.stepSlow()
                 end
                 local okBuy = S.sendGameEvent("MineBuySkill", bestPick.zk, bestPick.node.fam, bestPick.node.id)
                 if okBuy then
-                    api.wait(0.32)
+                    api.wait(0.24)
                     local newMg = S.getMineGame()
                     local newZs = type(newMg.Skills) == "table" and type(newMg.Skills[bestPick.zk]) == "table" and newMg.Skills[bestPick.zk] or {}
                     local afterLv = math.floor(tonumber(newZs[bestPick.node.fam]) or 0)
@@ -1242,7 +1259,7 @@ function F.stepSlow()
                     break
                 end
             end
-            S.setCooldown("research", boughtAny and 0.8 or 5)
+            S.setCooldown("research", boughtAny and 0.6 or 5)
         end
 
         -- Protect cash from optional upgrades/mutation when >= 45% of the next mandatory research node cost is already saved
@@ -1342,22 +1359,39 @@ function F.stepSlow()
             if not S.isControlEnabled("smartGrowthTrainOne", config.SmartGrowthTrainOne) then
                 table.sort(candidates, function(a, b) return a.lv < b.lv end)
             end
+            local upgradedCount = 0
             for _, c in ipairs(candidates) do
-                local before = c.lv
-                S.sendGameEvent("MineUpgradeCharacter", c.key, c.stat, 1)
-                api.wait(0.35)
-                local hvAfter = (S.getMineGame().Holders or {})[c.key]
-                local after = before
-                if type(hvAfter) == "table" then
-                    if c.stat == "Damage" then after = tonumber(hvAfter.CharLevel or hvAfter.Level) or before
-                    elseif c.stat == "Speed" then after = tonumber(hvAfter.CharSpeedLevel) or before
-                    else after = tonumber(hvAfter.CharMineSpeedLevel) or before end
+                if upgradedCount >= 6 or S.computeSpendableMoney(S.getMoney()) <= 0 then
+                    break
                 end
-                if after <= before then
-                    S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 120)
+                local cap = (c.stat == "Damage") and dmgCap or ((c.stat == "Speed") and spdCap or mineCap)
+                local curLv = c.lv
+                local failedStat = false
+                while upgradedCount < 6 and curLv < cap and S.computeSpendableMoney(S.getMoney()) > 0 do
+                    S.sendGameEvent("MineUpgradeCharacter", c.key, c.stat, 1)
+                    api.wait(0.22)
+                    local hvAfter = (S.getMineGame().Holders or {})[c.key]
+                    local after = curLv
+                    if type(hvAfter) == "table" then
+                        if c.stat == "Damage" then after = tonumber(hvAfter.CharLevel or hvAfter.Level) or curLv
+                        elseif c.stat == "Speed" then after = tonumber(hvAfter.CharSpeedLevel) or curLv
+                        else after = tonumber(hvAfter.CharMineSpeedLevel) or curLv end
+                    end
+                    if after <= curLv then
+                        S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 120)
+                        failedStat = true
+                        break
+                    end
+                    curLv = after
+                    upgradedCount = upgradedCount + 1
+                end
+                if upgradedCount > 0 then
+                    S.setCooldown("auto_upgrade", 2.0)
+                    break
+                elseif failedStat then
                     S.setCooldown("auto_upgrade", 12)
+                    break
                 end
-                break
             end
         end
     end
@@ -1401,11 +1435,20 @@ function F.stepSlow()
 
     if not holdOptionalSpend and S.isControlEnabled("autoUpgradeTapPower", config.AutoUpgradeTapPower) and not S.isCooling("tap_upg") then
         local curTap = tonumber(mg.TapLevel) or 0
-        if curTap < ((DATA.CORE_MAX and DATA.CORE_MAX.Tap) or 48) and S.computeSpendableMoney(S.getMoney()) > 0 then
-            S.sendGameEvent("MineUpgradeTap")
-            api.wait(0.35)
-            local afterTap = tonumber(S.getMineGame().TapLevel) or curTap
-            S.setCooldown("tap_upg", afterTap > curTap and 6 or 120)
+        local maxTap = (DATA.CORE_MAX and DATA.CORE_MAX.Tap) or 48
+        if curTap < maxTap and S.computeSpendableMoney(S.getMoney()) > 0 then
+            local tapBought = 0
+            while tapBought < 4 and curTap < maxTap and S.computeSpendableMoney(S.getMoney()) > 0 do
+                S.sendGameEvent("MineUpgradeTap")
+                api.wait(0.24)
+                local afterTap = tonumber(S.getMineGame().TapLevel) or curTap
+                if afterTap <= curTap then
+                    break
+                end
+                curTap = afterTap
+                tapBought = tapBought + 1
+            end
+            S.setCooldown("tap_upg", tapBought > 0 and 4 or 120)
         else
             S.setCooldown("tap_upg", 120)
         end
