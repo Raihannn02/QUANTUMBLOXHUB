@@ -1,0 +1,734 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB My Anime Mine Kaitun",
+  "places": [
+    79389059854988
+  ],
+  "start": "player",
+  "sections": [
+    {
+      "title": "License & Sync",
+      "help": "Redeem your key at https://quantumbloxhub.my.id before running. Paste your License Key below and start — Kaitun Mode automatically optimizes Z1 to Z16 progression at 1.0 tab."
+    },
+    {
+      "title": "Kaitun Auto Mode",
+      "help": "Zero-config autonomous Z1 -> Z16 grinder: automatic fresh Z1 bootstrap, Hub Sell Stand (30s zero-teleport), smart pickaxe tiering, dynamic Research/Zone cash priority, Z13+ Aces, and 100% reward claiming."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License & Sync",
+      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "TargetZone",
+      "label": "Target Zone (Z1-Z16)",
+      "kind": "number",
+      "min": 1,
+      "max": 16,
+      "step": 1,
+      "default": 16,
+      "section": "Kaitun Auto Mode",
+      "help": "Automatically progresses from fresh Z1 up to this target zone (default 16)."
+    },
+    {
+      "key": "MaxDamageLevel",
+      "label": "Max Damage Level (0 = No Limit)",
+      "kind": "number",
+      "min": 0,
+      "max": 200,
+      "step": 1,
+      "default": 100,
+      "section": "Kaitun Auto Mode",
+      "help": "Stops upgrading miner Damage once a miner reaches this level (0 = no limit)."
+    },
+    {
+      "key": "AutoRollCosmetics",
+      "label": "Auto Roll Mutation & Enchant",
+      "kind": "toggle",
+      "default": true,
+      "section": "Kaitun Auto Mode",
+      "help": "Automatically rolls Miner Mutations (M1-M5) and Enchant Dice up to your target tiers."
+    },
+    {
+      "key": "TargetMutation",
+      "label": "Target Mutation (Or Better)",
+      "kind": "choice",
+      "options": [
+        "Bronze",
+        "Diamond",
+        "Platinum",
+        "Rainbow",
+        "Frozen",
+        "Inferno",
+        "Nightmare",
+        "Unreal",
+        "Unleashed",
+        "Paradox"
+      ],
+      "default": "Diamond",
+      "section": "Kaitun Auto Mode"
+    },
+    {
+      "key": "TargetEnchant",
+      "label": "Target Enchant (Or Better)",
+      "kind": "choice",
+      "options": [
+        "Blazing",
+        "Glacial",
+        "Quaking",
+        "Surging",
+        "Radiant",
+        "Thundering",
+        "Cataclysmic",
+        "Sundering",
+        "Timeless",
+        "Sovereign",
+        "Spellbound",
+        "Eclipsing",
+        "Colossal",
+        "Worldforged",
+        "Starfall",
+        "Cosmic"
+      ],
+      "default": "Quaking",
+      "section": "Kaitun Auto Mode"
+    }
+  ],
+  "stats": [
+    {
+      "name": "License",
+      "numeric": false
+    },
+    {
+      "name": "CashDisplay",
+      "numeric": false
+    },
+    {
+      "name": "CashSpd",
+      "numeric": true
+    },
+    {
+      "name": "Zone",
+      "numeric": false
+    },
+    {
+      "name": "ZoneNum",
+      "numeric": true
+    },
+    {
+      "name": "TradeStatus",
+      "numeric": false
+    },
+    {
+      "name": "Gems",
+      "numeric": true
+    },
+    {
+      "name": "Dice",
+      "numeric": true
+    },
+    {
+      "name": "Scrolls",
+      "numeric": true
+    },
+    {
+      "name": "OresSold",
+      "numeric": true
+    },
+    {
+      "name": "EventsClaimed",
+      "numeric": true
+    },
+    {
+      "name": "HealthStatus",
+      "numeric": false
+    },
+    {
+      "name": "Actions",
+      "numeric": true
+    }
+  ],
+  "charts": [
+    {
+      "title": "Accounts by Zone",
+      "kind": "pie",
+      "by": "Zone"
+    },
+    {
+      "title": "Currency & Consumables",
+      "kind": "column",
+      "stats": [
+        "Gems",
+        "Dice",
+        "Scrolls"
+      ]
+    },
+    {
+      "title": "Gems Gained / Hour",
+      "kind": "line",
+      "stats": [
+        "Gems"
+      ],
+      "agg": "gain"
+    },
+    {
+      "title": "Ores Sold / Hour",
+      "kind": "line",
+      "stats": [
+        "OresSold"
+      ],
+      "agg": "gain"
+    }
+  ],
+  "track": {
+    "columns": [
+      "Zone",
+      "TradeStatus",
+      "CashDisplay",
+      "Gems",
+      "Dice",
+      "Scrolls"
+    ],
+    "theme": {
+      "colors": {
+        "bg": "#070b14",
+        "card": "#0d1424",
+        "text": "#eef4ff",
+        "muted": "#8ea0bf",
+        "accent": "#38bdf8",
+        "line": "#1e293b",
+        "good": "#34d399",
+        "warn": "#fbbf24",
+        "bad": "#f87171",
+        "c1": "#38bdf8",
+        "c2": "#34d399",
+        "c3": "#a78bfa",
+        "c4": "#fbbf24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "dots",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "text",
+        "text": "Live overview across {accounts} running My Anime Mine KAITUN SDK accounts (Auto Z1 -> Z16).",
+        "style": {
+          "color": "muted",
+          "size": 13
+        }
+      },
+      {
+        "type": "grid",
+        "columns": 5,
+        "items": [
+          {
+            "type": "stack",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000000000000000000000000000000|compact}",
+                "sub": "${rate(CashSpd) * 1000000000000000000000000000000000000000000000000000000|compact}/h · Best ${max(CashSpd) * 1000000000000000000000000000000000000000000000000000000|compact}",
+                "show": "sum(CashSpd) < 0.000000000000000000000000000000000000001"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000000000000000|decimal}Qa",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000000000000|decimal}Qi",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000000000|decimal}Sx",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000000|decimal}Sp",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000000|decimal}Oc",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000000|decimal}No",
+                "show": "(sum(CashSpd) >= 0.000000000000000000000001) * (sum(CashSpd) < 0.000000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000000|decimal}Dc",
+                "show": "(sum(CashSpd) >= 0.000000000000000000001) * (sum(CashSpd) < 0.000000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000000|decimal}Ud",
+                "show": "(sum(CashSpd) >= 0.000000000000000001) * (sum(CashSpd) < 0.000000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000000|decimal}Dd",
+                "show": "(sum(CashSpd) >= 0.000000000000001) * (sum(CashSpd) < 0.000000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000000|decimal}Td",
+                "show": "(sum(CashSpd) >= 0.000000000001) * (sum(CashSpd) < 0.000000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000000|decimal}Qad",
+                "show": "(sum(CashSpd) >= 0.000000001) * (sum(CashSpd) < 0.000001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000000|decimal}Qid",
+                "show": "(sum(CashSpd) >= 0.000001) * (sum(CashSpd) < 0.001)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) * 1000|decimal}Sxd",
+                "show": "(sum(CashSpd) >= 0.001) * (sum(CashSpd) < 1)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd)|decimal}Spd",
+                "show": "(sum(CashSpd) >= 1) * (sum(CashSpd) < 1000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000|decimal}Ocd",
+                "show": "(sum(CashSpd) >= 1000) * (sum(CashSpd) < 1000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000|decimal}Nod",
+                "show": "(sum(CashSpd) >= 1000000) * (sum(CashSpd) < 1000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000|decimal}Vg",
+                "show": "(sum(CashSpd) >= 1000000000) * (sum(CashSpd) < 1000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000|decimal}Uvg",
+                "show": "(sum(CashSpd) >= 1000000000000) * (sum(CashSpd) < 1000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000|decimal}Tvg",
+                "show": "(sum(CashSpd) >= 1000000000000000) * (sum(CashSpd) < 1000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000|decimal}Qavg",
+                "show": "(sum(CashSpd) >= 1000000000000000000) * (sum(CashSpd) < 1000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000|decimal}Qivg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000|decimal}Sxvg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000|decimal}Spvg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000|decimal}Ocvg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000|decimal}Novg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000|decimal}Tg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000|decimal}Utg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000|decimal}Dtg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000|decimal}Ttg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000000|decimal}Qatg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000000000)",
+                "sub": "${rate(CashSpd) / 1000000000000000000000000000000000000000000000000|decimal}Qatg/h · Best ${max(CashSpd) / 1000000000000000000000000000000000000000000000000|decimal}Qatg"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000000000|decimal}Qitg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000000000000)",
+                "sub": "${rate(CashSpd) / 1000000000000000000000000000000000000000000000000000|decimal}Qitg/h · Best ${max(CashSpd) / 1000000000000000000000000000000000000000000000000000|decimal}Qitg"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000000000000|decimal}Sxtg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000000000000000)",
+                "sub": "${rate(CashSpd) / 1000000000000000000000000000000000000000000000000000000|decimal}Sxtg/h · Best ${max(CashSpd) / 1000000000000000000000000000000000000000000000000000000|decimal}Sxtg"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000000000000000|decimal}Sptg",
+                "show": "(sum(CashSpd) >= 1000000000000000000000000000000000000000000000000000000000) * (sum(CashSpd) < 1000000000000000000000000000000000000000000000000000000000000)",
+                "sub": "Across {accounts} running accounts"
+              },
+              {
+                "type": "stat",
+                "label": "Total Cash",
+                "value": "${sum(CashSpd) / 1000000000000000000000000000000000000000000000000000000000000|decimal}Octg",
+                "sub": "Across {accounts} running accounts",
+                "show": "sum(CashSpd) >= 1000000000000000000000000000000000000000000000000000000000000"
+              }
+            ]
+          },
+          {
+            "type": "stat",
+            "label": "Active Zone",
+            "value": "Z{max(ZoneNum)|int}",
+            "sub": "Avg Z{avg(ZoneNum)|int}"
+          },
+          {
+            "type": "stat",
+            "label": "Gems",
+            "value": "sum(Gems)",
+            "format": "int",
+            "sub": "{rate(Gems)|compact}/h",
+            "image": 99956136912605
+          },
+          {
+            "type": "stat",
+            "label": "Enchanted Dice",
+            "value": "sum(Dice)",
+            "format": "int",
+            "sub": "+{gained(Dice)|int} gained",
+            "image": 104216284772402
+          },
+          {
+            "type": "stat",
+            "label": "Summon Scrolls",
+            "value": "sum(Scrolls)",
+            "format": "int",
+            "sub": "+{gained(Scrolls)|int} gained",
+            "image": 112906605843584
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 8,
+            "title": "Gems & Ores Sold / Hour",
+            "kind": "area",
+            "stats": [
+              "Gems",
+              "OresSold"
+            ],
+            "agg": "gain",
+            "style": {
+              "height": 210
+            }
+          },
+          {
+            "type": "card",
+            "span": 4,
+            "title": "Farm Health",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Healthy Runners",
+                "value": "count(HealthStatus = \"Healthy\")",
+                "format": "int",
+                "sub": "{sum(OresSold)|compact} ores · {sum(EventsClaimed)|int} events"
+              },
+              {
+                "type": "stat",
+                "label": "Needs Attention",
+                "value": "count(HealthStatus != \"Healthy\")",
+                "format": "int",
+                "sub": "Missing license or paused",
+                "cases": [
+                  {
+                    "if": "count(HealthStatus != \"Healthy\") = 0",
+                    "style": {
+                      "color": "good"
+                    }
+                  },
+                  {
+                    "if": "count(HealthStatus != \"Healthy\") > 0",
+                    "style": {
+                      "color": "warn"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "stat",
+                "label": "Trade Unlocked",
+                "value": "count(TradeStatus = \"Unlocked\")",
+                "format": "int",
+                "sub": "{count(TradeStatus = \"Locked\")|int} locked",
+                "cases": [
+                  {
+                    "if": "count(TradeStatus = \"Unlocked\") > 0",
+                    "style": {
+                      "color": "good"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "chart",
+            "span": 4,
+            "title": "Accounts by Zone",
+            "kind": "donut",
+            "by": "Zone",
+            "style": {
+              "height": 220
+            }
+          },
+          {
+            "type": "table",
+            "span": 8,
+            "title": "Top Accounts",
+            "stats": [
+              "Zone",
+              "TradeStatus",
+              "CashDisplay",
+              "Gems",
+              "Dice",
+              "Scrolls"
+            ],
+            "sort": "ZoneNum",
+            "order": "desc",
+            "limit": 25
+          }
+        ]
+      }
+    ]
+  },
+  "retain": [
+    {
+      "keep": [
+        "LocalPlayer"
+      ],
+      "props": [
+        "UserId"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "GamestateEvent"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSync"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSyncV2"
+      ]
+    },
+    {
+      "keep": [
+        "Workspace",
+        "CanLoad"
+      ],
+      "props": [
+        "Value"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ConfirmLoad"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "RequestData"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "UseCode"
+      ]
+    },
+    {
+      "keep": [
+        "Workspace",
+        "SellStand",
+        "GingerbreadKeeper",
+        "HumanoidRootPart"
+      ],
+      "props": [
+        "Position"
+      ]
+    },
+    {
+      "keep": [
+        {
+          "named": "SellPrompt"
+        }
+      ],
+      "class": "ProximityPrompt",
+      "props": [
+        "MaxActivationDistance"
+      ]
+    },
+    {
+      "keep": [
+        "Workspace",
+        "MineWorld",
+        "Plots",
+        "*"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "Workspace",
+        "MineWorld",
+        "Plots",
+        "*",
+        "Nodes",
+        "*"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "Workspace",
+        "MineWorld",
+        "Plots",
+        "*",
+        "Nodes",
+        "*",
+        "NodeClick"
+      ],
+      "class": "ClickDetector"
+    }
+  ]
+}
