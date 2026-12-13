@@ -41,9 +41,9 @@
       "min": 0,
       "max": 200,
       "step": 1,
-      "default": 100,
+      "default": 0,
       "section": "Kaitun Auto Mode",
-      "help": "Stops upgrading miner Damage once a miner reaches this level (0 = no limit)."
+      "help": "Stops upgrading miner Damage on Z1-Z12 once reached (0 = no limit; Z13-Z16 automatically unlocks full Lv 200 cap to clear late-game power gates)."
     },
     {
       "key": "AutoRollCosmetics",

@@ -789,8 +789,7 @@ local function runRewardsPass()
 
             local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
             local highestZ = S.getZoneNum(mg)
-            local maxTargetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, #DATA.ZONE_KEYS)
-                for i = 1, maxTargetZ do
+            for i = 1, #DATA.ZONE_KEYS do
                 local zk = DATA.ZONE_KEYS[i]
                 if unlocked[zk] == true or unlocked[i] == true then
                     if i > highestZ then highestZ = i end
@@ -1143,7 +1142,8 @@ function F.stepSlow()
                 local skillsZ = type(mgZ.Skills) == "table" and mgZ.Skills or {}
                 highestIdx = 1
                 local nextLocked, nextIdx, nextCost = nil, nil, nil
-                for i = 1, #DATA.ZONE_KEYS do
+                local maxTargetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, #DATA.ZONE_KEYS)
+                for i = 1, maxTargetZ do
                     local zk = DATA.ZONE_KEYS[i]
                     if i == 1 or unlocked[zk] == true or unlocked[i] == true then
                         highestIdx = i
@@ -1178,7 +1178,8 @@ function F.stepSlow()
         local mgChk = S.getMineGame()
         local unlChk = type(mgChk.UnlockedZones) == "table" and mgChk.UnlockedZones or { Z1 = true }
         local skillsChk = type(mgChk.Skills) == "table" and mgChk.Skills or {}
-        for i = 2, #DATA.ZONE_KEYS do
+        local maxTargetZChk = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, #DATA.ZONE_KEYS)
+        for i = 2, maxTargetZChk do
             local zk = DATA.ZONE_KEYS[i]
             if unlChk[zk] ~= true and unlChk[i] ~= true then
                 local prevZk = "Z" .. tostring(i - 1)
@@ -1335,10 +1336,12 @@ function F.stepSlow()
             local wantDmg = true
             local wantSpd = true
             local wantMine = true
-            local maxDmg = math.floor(tonumber((tonumber(config.MaxDamageLevel) or 100)) or 0)
+            local cfgDmg = tonumber(config.MaxDamageLevel)
+            local maxDmg = math.floor(cfgDmg or 0)
             local maxSpd = math.floor(tonumber(0) or 0)
             local maxMine = math.floor(tonumber(0) or 0)
-            local dmgCap = (maxDmg > 0) and maxDmg or 200
+            -- Late-game Z13-Z16 unlock: never artificially cap Damage at 100 on Z13+ where rock HP & MinePower gates need Lv 101-200
+            local dmgCap = (S.getZoneNum(mg) >= 13) and 200 or ((maxDmg > 0) and maxDmg or 200)
             local spdCap = (maxSpd > 0) and maxSpd or 100
             local mineCap = (maxMine > 0) and maxMine or 100
             for _, h in ipairs(holders) do
