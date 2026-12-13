@@ -15,9 +15,9 @@ QUANTUMBLOXHUB memisahkan secara ketat **2 jalur runtime independen** agar pemba
   - Dikontrol melalui **Web Remote Control (`https://quantumbloxhub.my.id`)**, dilengkapi **Minimalist In-Game HUD (`core/hud.lua`)**, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
   - Mengirim penanda eksplisit **`clientType: "executor"`** dan header **`x-qbh-client: executor`** pada `/api/licenses/verify` serta `/api/telemetry/push` sehingga tercatat eksklusif di **`Global Executor Bots`**.
 - **Track B — Cloud Headless Native SDK (`wsrb-sdk/<slug>/*` — Wajib untuk `wsrb.org`, `farm.zeropoint.to`, & platform SDK serupa):**
-  - Menggunakan **100% Native SDK API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target `~1.0–1.7 tabs`).
-  - Dikonfigurasi langsung di **Settings** platform SDK (`sdk.json`) dan dipantau melalui **Track Stats** bawaan platform (`$...Qitg` game suffixes + KPI layout).
-  - **Pemisahan Analitik Ketat (Zero Double Telemetry):** Hanya menghubungi `POST /api/licenses/verify` dengan header **`x-qbh-client: wsrb-sdk`** & **`clientType: "wsrb-sdk"`** (startup + 1x *presence ping* ringan tiap `20m`) sehingga tercatat eksklusif di **`Global SDK Users`**. Endpoint `/api/telemetry/push` menolak request ber-tag `wsrb-sdk`/`cloud-sdk` agar tidak pernah tercampur ke **`Global Executor Bots`**.
+  - Menggunakan **100% Native SDK API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target **`1.0 tab`**, live avg `~57 kbps`, `0` compute tabs).
+  - Dikonfigurasi langsung di **Settings** platform SDK (`sdk.json`) dan dipantau melalui **Track Stats** bawaan platform (`$...Qitg` game suffixes, kolom `TradeStatus` `Unlocked`/`Locked`, + KPI layout).
+  - **Pemisahan Analitik Ketat (Zero Double Telemetry):** Hanya menghubungi `POST /api/licenses/verify` dengan header **`x-qbh-client: wsrb-sdk`** & **`clientType: "wsrb-sdk"`** (verifikasi 1x asinkron + 7-day cached proof + *presence ping* ter-throttle maks 1x tiap `20m` lintas rejoin via `qbx_last_ping_ts`) sehingga tercatat eksklusif di **`Global SDK Users`**. Endpoint `/api/telemetry/push` menolak request ber-tag `wsrb-sdk`/`cloud-sdk` agar tidak pernah tercampur ke **`Global Executor Bots`**.
 
 ```text
 QUANTUMBLOXHUB/
@@ -33,10 +33,11 @@ QUANTUMBLOXHUB/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
+│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.3.0 — In-Game Native HUD, 8-Slot PS Auto Trade)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
-│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v39 — sdk.json, main.lua, state.lua, data.lua, skill_trees.lua, features.lua — 0 Trade)
-│   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v3 — sdk.json, main.lua, state.lua, data.lua, features.lua — 4-Phase Priority + Private Server + Auto Leave)
+│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v12 — 1.0 Tab / ~57 kbps, TradeStatus, Keep Money Reserve, Level Caps, Z1-Z16 — 0 Trade)
+│   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v10 — 8-Slot Batch, 1-by-1 PS Queue, Auto Leave & OFF to Finished Pool)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
@@ -61,9 +62,10 @@ QUANTUMBLOXHUB/
      - **Check Availability First (Zero Spam):** Seluruh otomatisasi (`Auto Buy Selected Pickaxes`, `Auto Equip Best Miners`, `Auto Upgrade`, `Auto Roll Until Target`, `Auto Take Chest`, `Auto Claim Index Rewards`, `Auto Sell`, `Smart Trial`) wajib memverifikasi ketersediaan/stok/syarat terlebih dahulu sebelum mengirim event dan menerapkan cooldown/backoff bila gagal atau *sold out*.
      - Memanggil fungsi `ModuleScript` game menurunkan Luau thread identity ke `2` (`LocalScript`), sehingga pembaruan GUI pada thread yang sama gagal (`lacking capability Plugin`). Gunakan **Pure-Executor HUD Bridge** (simpan state di tabel/variabel Lua biasa dan flush hanya pada `RunService.RenderStepped` murni executor).
 
-3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id`):**
-   - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11`) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
-   - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `License Keys` → `Loader Scripts` → `Performance` (`DEV`, Owner-Only) → `Settings`.
+3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id` — `v2.6.0`):**
+   - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11` Farm & Remote + `v1.3.0` Main Acc Trade PS) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
+   - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `License Keys` → `Loader Scripts` (`FARM & REMOTE` + `MAIN ACC TRADE (PS)` untuk Executor; `FARM SDK` + `TRADE SDK` untuk Cloud SDK) → `Performance` (`DEV`, Owner-Only) → `Settings` (tanpa menu `Monitoring`; profil sidebar mendukung avatar Discord OAuth).
+   - **Home Hub & Settings:** `Home Hub` menampilkan **`GLOBAL BOTS USER`** (`/api/global-stats`, total gabungan live Executor + Cloud SDK dengan pemisahan metrik Track A vs Track B) serta kartu **`SUPPORTED GAMES`** bersih tanpa badge currency. **`Settings`** menggunakan default optimal (`20s Balanced` / `180s` offline threshold) tanpa menampilkan detail backend internal.
    - **Panel `REMOTE CONTROL` (`My Anime Mine` — Profile-Centric):**
      - **`ROBLOX ACCOUNTS`:** Default tampilan **Compact Grid tanpa avatar** (dengan toggle ke `Card`), sepenuhnya terpisah dari editor profil (memilih/berpindah akun tidak pernah mengubah form `CONFIG SETTINGS`), dilengkapi tombol **`Assign`**, **`Unassign`**, **`Set Default Profile`**, dan **`Auto-Assign Default Profile to New Accounts`**.
      - **`LIVE BATCH MONITOR`:** Hanya menampilkan kartu `LIVE BATCH` untuk akun `online` dengan `liveBatch.active === true` dan `updatedAt <= 90s` (anti-stale / zero ghost card).
@@ -78,7 +80,7 @@ QUANTUMBLOXHUB/
        7. **`REWARDS`:** `Auto Redeem Codes`, `Auto Daily Spin`, `Auto Claim Index Rewards`, `Auto Claim Mailbox`, `Auto Claim Daily Quests`, `Auto Event Claim`, `Smart Infinity Trial (Daily 1x)`.
        8. **`PERFORMANCE & SETTINGS`:** `Anti AFK`, `FPS Boost`, `Low Graphics`, `Auto Reconnect`.
    - **Panel `Performance` (Owner / Dev Only — Di Atas `Settings`):**
-     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret) dengan pemisahan mutlak 2 jalur: **`Global Executor Bots`** (eksklusif Track A `_G.qbh_key` loader lintas seluruh user, filter aktif 7 hari), **`Global SDK Users`** (eksklusif Track B `wsrb-sdk` / `cloud-sdk`: `Active (35m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per 3 bundle SDK: `My Anime Mine Farm SDK`, `My Anime Mine Trade SDK`, `Anime Pixel Legends SDK`), **`Global Health Tiers`** (distribusi FPS & Ping fleet executor), **`Storage & Failover Diagnostics`**, dan **`Server Runtime`** (`Dedicated 24/7 (Node.js)`, `Build & Auto-Updater`).
+     - Menampilkan metrik agregat privasi-aman (zero username pribadi, zero token/secret) dengan pemisahan mutlak 2 jalur: **`Global Executor Bots`** (eksklusif Track A `_G.qbh_key` loader lintas seluruh user, filter aktif 7 hari), **`Global SDK Users`** (eksklusif Track B `wsrb-sdk` / `cloud-sdk`: `Active (35m)`, `SDK Bots (24h)`, `Unique Users`, `Verifies (24h)`, breakdown per 3 bundle SDK: `My Anime Mine Farm SDK`, `My Anime Mine Trade SDK`, `Anime Pixel Legends SDK`), **`Global Health Tiers`** (dengan switcher mode Executor FPS/Ping & Cloud SDK Fleet Health + `Global Avg Health` KPI), **`Storage & Failover Diagnostics`**, dan **`Server Runtime`** (`Dedicated 24/7 (Node.js)`, `Build & Auto-Updater`).
    - **Storage, On-Demand SDK & Production Auto-Deploy:** Menggunakan multi-tier storage gratis (`github-private-storage` / Postgres / Redis failover) dengan circuit breaker, zero-crash fallback, on-demand SDK API (`/api/sdk/[bundleId]` ber-cache CDN + `ETag`), piggybacked Remote Config pada `POST /api/telemetry/push` (`35s` active / `75s` idle, offline threshold `180s`), serta alur rilis website terstruktur melalui **`git push origin main`** ke private repo `QUANTUMBLOXHUB-WEBSITE` (otomatis ter-pull, ter-build dengan rollback guard, dan ter-restart di production server `https://quantumbloxhub.my.id`).
 
 4. **Lisensi, Otorisasi & Keamanan:**
