@@ -976,7 +976,7 @@ function F.stepSlow()
         S.setCooldown("take_chest", sec)
     end
 
-    -- Periodic cooldown table prune for flat memory usage over 24h+ AFK
+    -- Periodic 24h+ memory hygiene sweep (prune expired cooldowns & zero-count ore/junk/character delta keys)
     if not S.isCooling("gc_cooldowns") then
         local nowT = api.now()
         for ck, exp in pairs(S.cooldowns) do
@@ -984,6 +984,17 @@ function F.stepSlow()
                 S.cooldowns[ck] = nil
             end
         end
+        local function pruneZeroMap(tbl)
+            if type(tbl) ~= "table" then return end
+            for k, v in pairs(tbl) do
+                if type(v) == "number" and v <= 0 then
+                    tbl[k] = nil
+                end
+            end
+        end
+        pruneZeroMap(mg.Ores)
+        pruneZeroMap(mg.CrateJunk)
+        pruneZeroMap(mg.Characters)
         S.setCooldown("gc_cooldowns", 300)
     end
 

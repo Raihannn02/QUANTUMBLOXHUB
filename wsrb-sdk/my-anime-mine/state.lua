@@ -242,7 +242,14 @@ local IGNORED_SYNC_KEYS = {
     Leaderboards = true,
     GlobalLeaderboards = true,
     TradeHistory = true,
+    RecentTrades = true,
     PurchaseHistory = true,
+    ShopHistory = true,
+    ClaimHistory = true,
+    DailyHistory = true,
+    Notifications = true,
+    Logs = true,
+    VisualEffects = true,
     Analytics = true,
     ChatHistory = true,
 }
@@ -497,11 +504,13 @@ function M.bindRemotes()
         elseif evName == "MineEventsState" then
             local payload = ...
             if type(payload) == "table" and type(payload.Events) == "table" then
+                local freshCache = {}
                 for _, ev in ipairs(payload.Events) do
                     if type(ev) == "table" and type(ev.Id) == "string" then
-                        M.eventStateCache[ev.Id] = ev
+                        freshCache[ev.Id] = ev
                     end
                 end
+                M.eventStateCache = freshCache
             end
         elseif evName == "MineSellResult" then
             local res = ...

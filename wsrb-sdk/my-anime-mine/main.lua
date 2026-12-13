@@ -350,7 +350,7 @@ end)
 api.spawn(function()
     while true do
         pcall(F.stepSlow)
-        api.wait(3.0)
+        api.wait(F.isFreshBootstrapNeeded() and 2.5 or 3.5)
     end
 end)
 

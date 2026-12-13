@@ -36,7 +36,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.3.0 — In-Game Native HUD, 8-Slot PS Auto Trade)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
-│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v12 — 1.0 Tab / ~57 kbps, TradeStatus, Keep Money Reserve, Level Caps, Z1-Z16 — 0 Trade)
+│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v13 — 1.0 Tab / 24h+ Flat RAM, TradeStatus, Keep Money Reserve, Level Caps, Z1-Z16 — 0 Trade)
 │   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v10 — 8-Slot Batch, 1-by-1 PS Queue, Auto Leave & OFF to Finished Pool)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/

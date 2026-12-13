@@ -39,7 +39,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
 2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
-   - **My Anime Mine — `FARM SDK` (`v12`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Full Z1–Z16 progression, `TradeStatus` (`Unlocked`/`Locked`) column, `Keep Money Reserve (%)`, `Max Damage / Walk / Mining Speed` caps, `Stay at Sell Stand`, anti-rejoin bandwidth pacing (`~57 kbps` / `1.0 tab`), and zero-spam remote backoff (0 Trade).
+   - **My Anime Mine — `FARM SDK` (`v13`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Full Z1–Z16 progression, `TradeStatus` (`Unlocked`/`Locked`) column, `Keep Money Reserve (%)`, `Max Damage / Walk / Mining Speed` caps, `Stay at Sell Stand`, anti-rejoin bandwidth pacing (`1.0 tab`), 24h+ memory hygiene sweep, and zero-spam remote backoff (0 Trade).
    - **My Anime Mine — `TRADE SDK` (`v10`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`8-Slot Index Trade Back → Claim Index Rewards → 8-Slot Trade Items → Auto Leave & OFF`), 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), and safe `api.finish()` handoff to a configured Finished Pool.
    - **Anime Pixel Legends — `FARM SDK` (`v11`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards with 1x cached license verification.
 3. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
@@ -72,7 +72,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 | Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.11` (Farm) · `v1.3.0` (Main Trade PS) | `FARM SDK` (`v12`) · `TRADE SDK` (`v10`) | `79389059854988` | `10740316645` | Active Public |
+| **My Anime Mine** | `v2.8.11` (Farm) · `v1.3.0` (Main Trade PS) | `FARM SDK` (`v13`) · `TRADE SDK` (`v10`) | `79389059854988` | `10740316645` | Active Public |
 | **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
@@ -98,7 +98,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.3.0 — Main Acc Trade PS, Native HUD)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
-│   ├── my-anime-mine/              # Farm SDK v12 (1.0 tab / ~57 kbps, TradeStatus, Reserve & Caps)
+│   ├── my-anime-mine/              # Farm SDK v13 (1.0 tab, 24h+ flat RAM, TradeStatus, Reserve & Caps)
 │   ├── my-anime-mine-trade/        # Dedicated Trade SDK v10 (8-Slot, 1-by-1 PS Queue, Auto Leave)
 │   └── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
