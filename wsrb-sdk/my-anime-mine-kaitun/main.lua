@@ -286,9 +286,7 @@ local function updateWsrbTrackStats()
     S.setStat("HealthStatus", "Healthy")
     S.flushActions()
 
-    local active = hasAnyActiveSetting()
-    local targetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, 16)
-    S.setStatus((zoneNum >= targetZ) and ("Kaitun Z" .. tostring(zoneNum) .. " (Ready)") or ("Kaitun Z" .. tostring(zoneNum)))
+    S.setStatus(F.formatZoneProgressStatus(mg))
     S.setInfo(string.format("%s | Gems %s | Dice %d | Scrolls %d", cashDisp, S.formatNumber(gems), dice, scrolls))
 end
 

@@ -6,6 +6,58 @@ local SKILL_TREES = require("./skill_trees")
 
 local F = {}
 
+function F.formatZoneProgressStatus(mg)
+    local g = mg or S.getMineGame()
+    local curZ = S.getZoneNum(g)
+    local targetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, 16)
+    if curZ >= targetZ then
+        return string.format("Z%d Done · PRG 100%%", curZ)
+    end
+    local curKey = "Z" .. tostring(curZ)
+    local nextZ = curZ + 1
+    local nextKey = "Z" .. tostring(nextZ)
+
+    local resRatio = 1.0
+    local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[curKey]
+    if type(nodes) == "table" and #nodes > 0 then
+        local skillsMap = type(g.Skills) == "table" and g.Skills or {}
+        local zSkills = type(skillsMap[curKey]) == "table" and skillsMap[curKey] or {}
+        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[curKey]
+        local famTotals = {}
+        local famComp = {}
+        for _, node in ipairs(nodes) do
+            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
+            if node.comp ~= nil then
+                local prevC = famComp[node.fam]
+                local nc = tonumber(node.comp) or 0
+                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
+            end
+        end
+        local done, total = 0, 0
+        for fam, pipSum in pairs(famTotals) do
+            local famMax = (zm and zm[fam]) or 999
+            local target = math.min(pipSum, famMax)
+            if famComp[fam] ~= nil then
+                target = math.min(target, famComp[fam])
+            end
+            if target > 0 then
+                total = total + target
+                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
+            end
+        end
+        resRatio = (total > 0) and math.clamp(done / total, 0, 1) or 1.0
+    end
+
+    local nextCost = tonumber(DATA.ZONE_COSTS and DATA.ZONE_COSTS[nextKey]) or 0
+    local cashRatio = (nextCost > 0) and math.clamp(S.getMoney() / nextCost, 0, 1) or 1.0
+
+    local pct = math.clamp(math.floor(resRatio * 50 + cashRatio * 50 + 0.0001), 0, 100)
+    if pct >= 100 and (resRatio < 1.0 or cashRatio < 1.0) then
+        pct = 99
+    end
+    return string.format("Z%d → Z%d · PRG %d%%", curZ, nextZ, pct)
+end
+
 local function listContainsCI(list, val)
     if type(list) ~= "table" or not val then
         return false
@@ -286,7 +338,7 @@ local function runSellPass()
     end
     pcall(api.hold_session, "", 0)
     S.sellTravelActive = false
-    S.setStatus("Kaitun Z" .. tostring(S.getZoneNum(S.getMineGame())))
+    S.setStatus(F.formatZoneProgressStatus(S.getMineGame()))
 end
 
 local function hasBetterMinerAvailable(mg)
