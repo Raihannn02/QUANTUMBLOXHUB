@@ -63,7 +63,7 @@ QUANTUMBLOXHUB/
 
 3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id`):**
    - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11`) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
-   - **Navigasi Per Map (`Active Accounts`):** **`TRACKER`**, **`REMOTE CONTROL`**, **`HISTORY`**, dan **`CHANGELOGS`**.
+   - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `Monitoring` → `License Keys` → `Loader Scripts` → `Performance` (`DEV`, Owner-Only) → `Settings`.
    - **Panel `REMOTE CONTROL` (`My Anime Mine` — Profile-Centric):**
      - **`ROBLOX ACCOUNTS`:** Default tampilan **Compact Grid tanpa avatar** (dengan toggle ke `Card`), sepenuhnya terpisah dari editor profil (memilih/berpindah akun tidak pernah mengubah form `CONFIG SETTINGS`), dilengkapi tombol **`Assign`**, **`Unassign`**, **`Set Default Profile`**, dan **`Auto-Assign Default Profile to New Accounts`**.
      - **`LIVE BATCH MONITOR`:** Hanya menampilkan kartu `LIVE BATCH` untuk akun `online` dengan `liveBatch.active === true` dan `updatedAt <= 90s` (anti-stale / zero ghost card).
