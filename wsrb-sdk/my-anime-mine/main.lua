@@ -275,8 +275,17 @@ local function updateWsrbTrackStats()
     local scrolls = tonumber(mg.SummonScrolls) or 0
     local dice = tonumber(mg.EnchantDice) or 0
 
+    local okOpen, attrOpen = pcall(api.get_attribute, S.lp, "MineTradeOpen")
+    local okPolicy, attrPolicy = pcall(api.get_attribute, S.lp, "PolicyNoPaidTrading")
+    local tradeUnlocked = (okOpen and attrOpen == true)
+        or (not okOpen and mg.TradeUnlocked == true)
+    if okPolicy and attrPolicy == true then
+        tradeUnlocked = false
+    end
+
     S.setStat("Zone", zoneStr)
     S.setStat("ZoneNum", zoneNum)
+    S.setStat("TradeStatus", tradeUnlocked and "Unlocked" or "Locked")
     S.setStat("CashSpd", cashSpd)
     S.setStat("CashDisplay", cashDisp)
     S.setStat("Gems", gems)

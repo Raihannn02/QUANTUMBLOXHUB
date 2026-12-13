@@ -492,6 +492,10 @@
       "numeric": true
     },
     {
+      "name": "TradeStatus",
+      "numeric": false
+    },
+    {
       "name": "Gems",
       "numeric": true
     },
@@ -555,11 +559,11 @@
   "track": {
     "columns": [
       "Zone",
+      "TradeStatus",
       "CashDisplay",
       "Gems",
       "Dice",
-      "Scrolls",
-      "Net kbps"
+      "Scrolls"
     ],
     "theme": {
       "colors": {
@@ -928,6 +932,21 @@
                     }
                   }
                 ]
+              },
+              {
+                "type": "stat",
+                "label": "Trade Unlocked",
+                "value": "count(TradeStatus = \"Unlocked\")",
+                "format": "int",
+                "sub": "{count(TradeStatus = \"Locked\")|int} locked",
+                "cases": [
+                  {
+                    "if": "count(TradeStatus = \"Unlocked\") > 0",
+                    "style": {
+                      "color": "good"
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -953,6 +972,7 @@
             "title": "Top Accounts",
             "stats": [
               "Zone",
+              "TradeStatus",
               "CashDisplay",
               "Gems",
               "Dice",
