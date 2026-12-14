@@ -44,12 +44,18 @@ M.activeOutgoingTradeTargetId = nil
 M.receivedLedger = {}
 M.sentItemsLedger = {}
 M.indexSkipPermanent = {}
+M.stageFailCounts = {}
+M.untradeableKeys = {}
 M.cooldowns = {}
 
 M.unitsReturnedCount = 0
 M.itemsSentCount = 0
+M.gemsSentTotal = 0
+M.diceSentTotal = 0
+M.scrollsSentTotal = 0
 M.indexClaimedCount = 0
 M.receivedAnyIndexCount = 0
+M.justReceivedIndexAt = 0
 M.waitingMainIndexSince = 0
 M.psQueueGranted = false
 M.psQueuePosition = 0
@@ -116,6 +122,29 @@ end
 
 function M.setCooldown(key, sec)
     M.cooldowns[key] = api.now() + (tonumber(sec) or 5)
+end
+
+function M.pruneCooldowns()
+    local now = api.now()
+    for k, expAt in pairs(M.cooldowns) do
+        if type(expAt) ~= "number" or expAt <= now then
+            M.cooldowns[k] = nil
+        end
+    end
+end
+
+function M.formatCompact(num)
+    local n = math.floor(tonumber(num) or 0)
+    if n >= 1e9 then
+        return (string.format("%.2fB", n / 1e9):gsub("%.00B$", "B"))
+    elseif n >= 1e6 then
+        return (string.format("%.2fM", n / 1e6):gsub("%.00M$", "M"))
+    elseif n >= 1e4 then
+        return (string.format("%.1fK", n / 1e3):gsub("%.0K$", "K"))
+    elseif n >= 1e3 then
+        return (string.format("%.2fK", n / 1e3):gsub("0K$", "K"):gsub("%.K$", "K"))
+    end
+    return tostring(n)
 end
 
 function M.getMineGame()
@@ -247,10 +276,22 @@ local function recordSessionCompletion(prevSess, closeReason)
         return
     end
     local rLow = string.lower(tostring(closeReason or ""))
-    local reachedFinal = prevSess.Stage == "confirm"
-        or prevSess.Stage == "countdown"
+    local isAborted = rLow ~= "" and (
+        rLow:find("cancel", 1, true) ~= nil
+        or rLow:find("declin", 1, true) ~= nil
+        or rLow:find("abort", 1, true) ~= nil
+        or rLow:find("fail", 1, true) ~= nil
+        or rLow:find("timeout", 1, true) ~= nil
+        or rLow:find("left", 1, true) ~= nil
+        or rLow:find("disconnect", 1, true) ~= nil
+    )
+    if isAborted then
+        return
+    end
+    local reachedFinal = prevSess.Stage == "countdown"
         or prevSess.Stage == "saving"
-        or prevSess.MeConfirmed == true
+        or (prevSess.MeConfirmed == true and prevSess.ThemConfirmed == true)
+        or (closeReason == nil and prevSess.MeConfirmed == true)
         or rLow:find("complete", 1, true) ~= nil
         or rLow:find("success", 1, true) ~= nil
         or rLow:find("done", 1, true) ~= nil
@@ -260,6 +301,7 @@ local function recordSessionCompletion(prevSess, closeReason)
     -- Record any character stacks received from partner into anti-leftover ledger
     local getMap = type(prevSess.Get) == "table" and prevSess.Get or (type(prevSess.Receive) == "table" and prevSess.Receive or nil)
     if type(getMap) == "table" then
+        local gotAnyChar = false
         for k, qty in pairs(getMap) do
             local n = math.floor(tonumber(qty) or 0)
             if type(k) == "string" and n > 0 then
@@ -269,12 +311,16 @@ local function recordSessionCompletion(prevSess, closeReason)
                     M.receivedAnyIndexCount = M.receivedAnyIndexCount + n
                     M.waitingMainIndexSince = 0
                     M.lastIndexActivityAt = api.now()
+                    gotAnyChar = true
                     local tLow = string.lower(M.trim(tostring(config.TargetUsername or "")))
                     if tLow ~= "" then
                         pcall(api.remember, "qbx_idx_seen_" .. tLow, tostring(math.floor(api.time())))
                     end
                 end
             end
+        end
+        if gotAnyChar then
+            M.justReceivedIndexAt = api.now()
         end
     end
     -- Record units & items we gave in this completed trade
@@ -296,6 +342,13 @@ local function recordSessionCompletion(prevSess, closeReason)
                 else
                     M.itemsSentCount = M.itemsSentCount + n
                     M.sentItemsLedger[k] = (M.sentItemsLedger[k] or 0) + n
+                    if k == "Gems" then
+                        M.gemsSentTotal = M.gemsSentTotal + n
+                    elseif k == "Enchanted Dice" then
+                        M.diceSentTotal = M.diceSentTotal + n
+                    elseif k == "Summon Scroll" then
+                        M.scrollsSentTotal = M.scrollsSentTotal + n
+                    end
                 end
             end
         end

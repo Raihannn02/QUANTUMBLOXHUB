@@ -139,7 +139,9 @@ if not proofFresh then
             verifyHeaders["x-qbh-proof"] = savedProof
             api.remember("qbx_proof_" .. licenseKey, savedProof)
         end
-        api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+        local nowDone = tostring(math.floor(api.time()))
+        api.remember("qbx_proof_ts_" .. licenseKey, nowDone)
+        api.remember("qbx_last_ping_ts_" .. licenseKey, nowDone)
     elseif isDefinitiveReject(vStatus, vData) then
         applyRevoked(vStatus, vData)
         return
@@ -161,7 +163,9 @@ if not proofFresh then
                         verifyHeaders["x-qbh-proof"] = savedProof
                         api.remember("qbx_proof_" .. licenseKey, savedProof)
                     end
-                    api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
+                    local doneTs = tostring(math.floor(api.time()))
+                    api.remember("qbx_proof_ts_" .. licenseKey, doneTs)
+                    api.remember("qbx_last_ping_ts_" .. licenseKey, doneTs)
                     return
                 elseif isDefinitiveReject(rStatus, rData) then
                     applyRevoked(rStatus, rData)
@@ -171,27 +175,39 @@ if not proofFresh then
         end)
     end
 else
-    api.spawn(function()
-        api.wait(15 + (accountSeed % 31))
-        if S.licenseRevoked or S.tradeComplete then return end
-        local pOk, pStatus, pData = httpJson(VERIFY_URL, {
-            key = licenseKey,
-            username = username,
-            proof = savedProof ~= "" and savedProof or nil,
-            clientType = "wsrb-sdk",
-            gameId = "my-anime-mine-trade",
-        }, verifyHeaders, 2)
-        if pOk and type(pData) == "table" and pData.valid == true then
-            if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
-                savedProof = pData.offlineProof
-                verifyHeaders["x-qbh-proof"] = savedProof
-                api.remember("qbx_proof_" .. licenseKey, savedProof)
+    -- Already verified 1x: instant warm-start + throttled silent presence ping (max 1x per 20m across rejoins)
+    local nowPingCheck = api.time()
+    local lastPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
+    local lastPingTryTs = tonumber(api.recall("qbx_last_ping_try_" .. licenseKey)) or 0
+    if (nowPingCheck - lastPingTs) >= 1200 and (nowPingCheck - lastPingTryTs) >= 300 then
+        api.spawn(function()
+            api.wait(25 + (accountSeed % 91))
+            if S.licenseRevoked or S.tradeComplete then return end
+            local nowSend = api.time()
+            local latestPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
+            if (nowSend - latestPingTs) < 1200 then return end
+            api.remember("qbx_last_ping_try_" .. licenseKey, tostring(math.floor(nowSend)))
+            local pOk, pStatus, pData = httpJson(VERIFY_URL, {
+                key = licenseKey,
+                username = username,
+                proof = savedProof ~= "" and savedProof or nil,
+                clientType = "wsrb-sdk",
+                gameId = "my-anime-mine-trade",
+            }, verifyHeaders, 2)
+            if pOk and type(pData) == "table" and pData.valid == true then
+                if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
+                    savedProof = pData.offlineProof
+                    verifyHeaders["x-qbh-proof"] = savedProof
+                    api.remember("qbx_proof_" .. licenseKey, savedProof)
+                end
+                local doneTs = tostring(math.floor(api.time()))
+                api.remember("qbx_proof_ts_" .. licenseKey, doneTs)
+                api.remember("qbx_last_ping_ts_" .. licenseKey, doneTs)
+            elseif isDefinitiveReject(pStatus, pData) then
+                applyRevoked(pStatus, pData)
             end
-            api.remember("qbx_proof_ts_" .. licenseKey, tostring(math.floor(api.time())))
-        elseif isDefinitiveReject(pStatus, pData) then
-            applyRevoked(pStatus, pData)
-        end
-    end)
+        end)
+    end
 end
 
 S.setStat("License", "Active")
@@ -392,8 +408,15 @@ local function updateTrackStats()
     S.setStat("Dice", dice)
     S.setStat("Scrolls", scrolls)
     S.setStat("TradeComplete", S.tradeComplete and 1 or 0)
-    S.setStatus(S.phase .. " (" .. targetStr .. ")")
-    S.setInfo(string.format("Returned %d | Items %d | Gems %d | Dice %d | Scr %d", S.unitsReturnedCount, S.itemsSentCount, gems, dice, scrolls))
+    S.setStatus(F.formatLiveStatus(mg))
+    S.setInfo(string.format("Ret %d | Idx +%d | Sent %s | Gems %s | Dice %d | Scr %d",
+        S.unitsReturnedCount,
+        S.indexClaimedCount,
+        S.formatCompact(S.itemsSentCount),
+        S.formatCompact(gems),
+        dice,
+        scrolls
+    ))
 end
 
 pcall(updateTrackStats)
@@ -404,6 +427,7 @@ end
 pcall(updateTrackStats)
 
 local lastStatsAt = 0
+local lastPruneAt = api.now()
 local thisSess = tostring(api.session())
 if api.recall("qbx_trade_finished_sess") == thisSess then
     S.phase = "Completed"
@@ -413,11 +437,15 @@ end
 while not S.licenseRevoked and not S.tradeComplete do
     pcall(F.step)
     local nowTs = api.now()
-    if (nowTs - lastStatsAt) >= 4.0 then
+    if (nowTs - lastStatsAt) >= 3.0 then
         lastStatsAt = nowTs
         pcall(updateTrackStats)
     end
-    api.wait(1.0)
+    if (nowTs - lastPruneAt) >= 120.0 then
+        lastPruneAt = nowTs
+        pcall(S.pruneCooldowns)
+    end
+    api.wait(0.8)
 end
 pcall(updateTrackStats)
 

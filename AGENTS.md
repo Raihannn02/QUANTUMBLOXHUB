@@ -33,12 +33,12 @@ QUANTUMBLOXHUB/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
-│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.3.0 — In-Game Native HUD, 8-Slot PS Auto Trade)
+│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.0 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v14 — 1.0 Tab / Fast Z1-Z16 Burst, 100% Rewards, 24h+ Flat RAM, TradeStatus — 0 Trade)
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1.6 — Zero-Config Auto Z1-Z16, M1-M13 Mutation, Income-First Research, Plot Annex, Free Scrolls, NextPRG, 1.0 Tab — 0 Trade)
-│   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v10 — 8-Slot Batch, 1-by-1 PS Queue, Auto Leave & OFF to Finished Pool)
+│   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v11 — 2-Way 8-Slot Swap, Crew Lock Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave, 1.0 Tab)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
@@ -64,7 +64,7 @@ QUANTUMBLOXHUB/
      - Memanggil fungsi `ModuleScript` game menurunkan Luau thread identity ke `2` (`LocalScript`), sehingga pembaruan GUI pada thread yang sama gagal (`lacking capability Plugin`). Gunakan **Pure-Executor HUD Bridge** (simpan state di tabel/variabel Lua biasa dan flush hanya pada `RunService.RenderStepped` murni executor).
 
 3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id` — `v2.6.0`):**
-   - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11` Farm & Remote + `v1.3.0` Main Acc Trade PS) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
+   - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11` Farm & Remote + `v1.4.0` Main Acc Trade PS) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
    - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `License Keys` → `Loader Scripts` (`FARM & REMOTE` + `MAIN ACC TRADE (PS)` untuk Executor; `FARM SDK` + `KAITUN SDK` + `TRADE SDK` untuk Cloud SDK) → `Performance` (`DEV`, Owner-Only) → `Settings` (tanpa menu `Monitoring`; profil sidebar mendukung avatar Discord OAuth).
    - **Home Hub & Settings:** `Home Hub` menampilkan **`GLOBAL BOTS USER`** (`/api/global-stats`, total gabungan live Executor + Cloud SDK dengan pemisahan metrik Track A vs Track B) serta kartu **`SUPPORTED GAMES`** bersih tanpa badge currency. **`Settings`** menggunakan default optimal (`20s Balanced` / `180s` offline threshold) tanpa menampilkan detail backend internal.
    - **Panel `REMOTE CONTROL` (`My Anime Mine` — Profile-Centric):**
