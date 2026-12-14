@@ -59,7 +59,7 @@
       "kind": "toggle",
       "default": true,
       "section": "Kaitun Auto Mode",
-      "help": "Uses Cash to roll Miner Mutations (M1-M5) up to Target Mutation."
+      "help": "Uses Cash to roll Miner Mutations across all unlocked crew slots (M1-M13) up to Target Mutation."
     },
     {
       "key": "TargetMutation",

@@ -1252,6 +1252,17 @@ function F.stepSlow()
     -- Priority 2 Economy: Auto Research (Mandatory Zone Gate — ALWAYS uses 100% of Money, NEVER blocked by KeepMoneyReserve!)
     local savingForResearch = false
     if true then
+        local INCOME_RESEARCH_FAMS = {
+            BigNode = true,
+            NodeLevel = true,
+            OreYield = true,
+            Refine = true,
+            Force = true,
+            Crit = true,
+            NodeCount = true,
+            Regrowth = true,
+            NodeHealth = true,
+        }
         local function findCheapestOpenResearch(mgNow)
             local unlockedMap = type(mgNow.UnlockedZones) == "table" and mgNow.UnlockedZones or { Z1 = true }
             local skillsMap = type(mgNow.Skills) == "table" and mgNow.Skills or {}
@@ -1279,11 +1290,12 @@ function F.stepSlow()
                                 if curFamLv < famMax and powerGateOpen(zk, n.fam, curFamLv + 1) then
                                     local cost = getSkillCost(zk, curFamLv, n.fam)
                                     if cost < math.huge then
-                                        local entry = { zk = zk, node = n, curFamLv = curFamLv, cost = cost, coolKey = coolKey }
+                                        local rankCost = INCOME_RESEARCH_FAMS[n.fam] and cost or (cost * 2.5)
+                                        local entry = { zk = zk, node = n, curFamLv = curFamLv, cost = cost, rankCost = rankCost, coolKey = coolKey }
                                         if not cheapestAny or cost < cheapestAny.cost then
                                             cheapestAny = entry
                                         end
-                                        if cost <= curCash and (not cheapestAfford or cost < cheapestAfford.cost) then
+                                        if cost <= curCash and (not cheapestAfford or rankCost < cheapestAfford.rankCost) then
                                             cheapestAfford = entry
                                         end
                                     end
@@ -1599,13 +1611,27 @@ function F.stepSlow()
     end
 
     if not holdOptionalSpend and (config.AutoRollMutation ~= false) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
-        local slots = { "M1", "M2", "M3", "M4", "M5" }
+        local curSlotsMut = math.max(5, math.min(13, math.floor(tonumber(mg.MinerSlots) or 5)))
+        local slotEntries = {}
+        for i = 1, curSlotsMut do
+            local sk = "M" .. tostring(i)
+            local hv = mg.Holders[sk]
+            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                table.insert(slotEntries, {
+                    sk = sk,
+                    hv = hv,
+                    sc = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, hv.CharVariant, hv.CharMineSpeedLevel),
+                })
+            end
+        end
+        table.sort(slotEntries, function(a, b) return a.sc > b.sc end)
         local wantMut = string.lower(S.trim((config.TargetMutation or "Diamond")))
         local wantRank = DATA.MUTATION_ORDER[wantMut] or 5
-        if type(slots) == "table" and #slots > 0 and S.computeSpendableMoney(S.getMoney()) > 0 then
-            for _, sk in ipairs(slots) do
-                local hv = mg.Holders[sk]
-                if type(hv) == "table" and hv.CharName and not S.isCooling("mut_slot:" .. sk) then
+        if #slotEntries > 0 and S.computeSpendableMoney(S.getMoney()) > 0 then
+            for _, item in ipairs(slotEntries) do
+                local sk = item.sk
+                local hv = item.hv
+                if not S.isCooling("mut_slot:" .. sk) then
                     local curMut = string.lower(tostring(hv.CharVariant or hv.Mutation or "normal"))
                     local curRank = DATA.MUTATION_ORDER[curMut] or 1
                     if curRank < wantRank then
