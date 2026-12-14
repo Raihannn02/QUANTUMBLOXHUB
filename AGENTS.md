@@ -37,7 +37,7 @@ QUANTUMBLOXHUB/
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v14 — 1.0 Tab / Fast Z1-Z16 Burst, 100% Rewards, 24h+ Flat RAM, TradeStatus — 0 Trade)
-│   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1 — Zero-Config Auto Z1-Z16, Smart Pickaxes, Z13+ Aces, 100% Rewards, 1.0 Tab — 0 Trade)
+│   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1.5 — Zero-Config Auto Z1-Z16, All-Crew Scaling, Plot Annex, Free Scrolls, NextPRG, 1.0 Tab — 0 Trade)
 │   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v10 — 8-Slot Batch, 1-by-1 PS Queue, Auto Leave & OFF to Finished Pool)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/

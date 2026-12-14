@@ -40,7 +40,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
 2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
    - **My Anime Mine — `FARM SDK` (`v14`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Customizable 43-setting Farm SDK with fast Z1–Z16 progression, 100% zero-leftover reward claiming, `TradeStatus` (`Unlocked`/`Locked`) column, `Keep Money Reserve (%)`, `Max Level Caps`, `1.0 tab` bandwidth pacing, and 24h+ memory hygiene (0 Trade).
-   - **My Anime Mine — `KAITUN SDK` (`v1`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config autonomous Z1 → Z16 + 15K+ Gems grinder — paste `LicenseKey` and start! Automatically handles fresh Z1 bootstrap, 30s zero-teleport Hub Sell Stand, smart unlocked pickaxe tiering, dynamic 0% reserve with Research/Zone cash lock, automatic Z13+ Best Aces, and 100% reward claiming at **`1.0 tab`**.
+   - **My Anime Mine — `KAITUN SDK` (`v1.5`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config autonomous Z1 → Z16 + 15K+ Gems grinder — paste `LicenseKey` and start! Features Cheapest-First All-Crew scaling, automatic Plot Annex expansion (`MineExpandPlot`), zero-Gem Free Summon Scroll rolling (`UseFreeScrolls`), 100% Enchanted Dice preservation by default, `Z(N) → Z(N+1) · PRG XX%` + `NextPRG` Kaitun Track Stats, and **`1.0 tab`** efficiency.
    - **My Anime Mine — `TRADE SDK` (`v10`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`8-Slot Index Trade Back → Claim Index Rewards → 8-Slot Trade Items → Auto Leave & OFF`), 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), and safe `api.finish()` handoff to a configured Finished Pool.
    - **Anime Pixel Legends — `FARM SDK` (`v11`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards with 1x cached license verification.
 3. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
@@ -73,7 +73,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 | Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.11` (Farm) · `v1.3.0` (Main Trade PS) | `FARM SDK` (`v14`) · `KAITUN SDK` (`v1`) · `TRADE SDK` (`v10`) | `79389059854988` | `10740316645` | Active Public |
+| **My Anime Mine** | `v2.8.11` (Farm) · `v1.3.0` (Main Trade PS) | `FARM SDK` (`v14`) · `KAITUN SDK` (`v1.5`) · `TRADE SDK` (`v10`) | `79389059854988` | `10740316645` | Active Public |
 | **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
@@ -100,7 +100,7 @@ QUANTUMBLOXHUB/
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
 │   ├── my-anime-mine/              # Farm SDK v14 (1.0 tab, fast Z1-Z16 burst, 100% rewards, 24h+ flat RAM, TradeStatus)
-│   ├── my-anime-mine-kaitun/       # Kaitun SDK v1 (zero-config auto Z1-Z16, smart pickaxes, Z13+ Aces, 1.0 tab)
+│   ├── my-anime-mine-kaitun/       # Kaitun SDK v1.5 (zero-config auto Z1-Z16, all-crew scaling, Plot Annex, Free Scrolls, NextPRG, 1.0 tab)
 │   ├── my-anime-mine-trade/        # Dedicated Trade SDK v10 (8-Slot, 1-by-1 PS Queue, Auto Leave)
 │   └── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
 ├── assets/

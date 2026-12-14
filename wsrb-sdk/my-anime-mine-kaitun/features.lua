@@ -430,13 +430,14 @@ local function runEquipAcesPass(mg)
     end
 end
 
-local function runPickaxeBuyPass()
+local function runPickaxeBuyPass(onlyCheapDuringSave)
     local mg = S.getMineGame()
     local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
     local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
     local curSlots = math.max(5, math.min(13, math.floor(tonumber(mg.MinerSlots) or 5)))
     local maxOwned = math.min(13, curSlots + 1)
-    local spendable = S.computeSpendableMoney(S.getMoney())
+    local rawCash = S.getMoney()
+    local spendable = onlyCheapDuringSave and (rawCash * 0.20) or S.computeSpendableMoney(rawCash)
 
     -- Kaitun Smart Pickaxe Tiering: automatically prioritize highest-multiplier unlocked pickaxes
     local sorted = {}
@@ -505,7 +506,8 @@ local function runPickaxeBuyPass()
                 end
                 owned = ownedAfter
                 ownedMap = afterMap
-                spendable = S.computeSpendableMoney(S.getMoney())
+                local nextRawCash = S.getMoney()
+                spendable = onlyCheapDuringSave and (nextRawCash * 0.20) or S.computeSpendableMoney(nextRawCash)
                 boughtCopies = boughtCopies + 1
             end
             break
@@ -1239,7 +1241,7 @@ function F.stepSlow()
                 local prevZk = "Z" .. tostring(i - 1)
                 local nc = DATA.ZONE_COSTS[zk]
                 local curMoney = S.getMoney()
-                if nc and nc > 0 and isZoneResearchComplete(skillsChk, prevZk) and curMoney >= (nc * 0.50) and curMoney < nc then
+                if nc and nc > 0 and isZoneResearchComplete(skillsChk, prevZk) and curMoney >= (nc * 0.70) and curMoney < nc then
                     savingForNextZone = true
                 end
                 break
@@ -1344,6 +1346,71 @@ function F.stepSlow()
         end
     end
 
+    -- Auto Expand Plot (Annex — permanent extra rock spawns for 10-13 miners, 0 extra tab cost)
+    if not holdOptionalSpend and mg.PlotExpanded ~= true and not S.isCooling("expand_plot") then
+        if S.getMoney() > 0 then
+            S.sendGameEvent("MineExpandPlot")
+            api.wait(0.45)
+            local expandedNow = (S.getMineGame().PlotExpanded == true)
+            S.setCooldown("expand_plot", expandedNow and 300 or 180)
+        else
+            S.setCooldown("expand_plot", 180)
+        end
+    end
+
+    -- Use Free Summon Scrolls ONLY (strict 0-Gems circuit breaker: requires SummonScrolls >= 1 and verifies Gems never decrease)
+    if (config.UseFreeScrolls ~= false) and mg.TutorialDone == true and not S.sellTravelActive and not S.isCooling("free_summon") then
+        local scrollsNow = math.floor(tonumber(mg.SummonScrolls) or 0)
+        if scrollsNow >= 1 then
+            local summonedAny = false
+            local rollsToDo = math.min(2, scrollsNow)
+            for _ = 1, rollsToDo do
+                local mgBeforeSum = S.getMineGame()
+                local sBefore = math.floor(tonumber(mgBeforeSum.SummonScrolls) or 0)
+                local gBefore = tonumber(mgBeforeSum.Gems) or 0
+                if sBefore < 1 then
+                    break
+                end
+                S.sendGameEvent("MineSummon", 1)
+                api.wait(0.65)
+                local mgAfterSum = S.getMineGame()
+                local sAfter = math.floor(tonumber(mgAfterSum.SummonScrolls) or sBefore)
+                local gAfter = tonumber(mgAfterSum.Gems) or gBefore
+                if gAfter < gBefore or sAfter >= sBefore then
+                    -- Safety stop: either summon isn't unlocked yet or did not consume a scroll
+                    S.setCooldown("free_summon", 120)
+                    break
+                end
+                summonedAny = true
+            end
+            if summonedAny then
+                -- Immediately trigger Best Miner equip & Index Gem reward scan
+                S.cooldowns["equip_best"] = nil
+                S.cooldowns["claim_index"] = nil
+                S.setCooldown("free_summon", 4)
+            end
+        else
+            S.setCooldown("free_summon", 45)
+        end
+    end
+
+    -- 1x Group/Like Buff Claim check (persisted 6h cooldown when ineligible -> zero spam)
+    if mg.TutorialDone == true and mg.BuffModeClaimed ~= true and not S.isCooling("buff_mode") then
+        local lastIneligTs = tonumber(api.recall("qbx_buff_inelig_ts")) or 0
+        if (api.time() - lastIneligTs) >= 21600 then
+            S.sendGameEvent("MineBuffModeClaim")
+            api.wait(0.8)
+            if S.getMineGame().BuffModeClaimed == true then
+                S.setCooldown("buff_mode", 180)
+            else
+                api.remember("qbx_buff_inelig_ts", tostring(math.floor(api.time())))
+                S.setCooldown("buff_mode", 600)
+            end
+        else
+            S.setCooldown("buff_mode", 600)
+        end
+    end
+
     if true and not S.sellTravelActive and not S.isCooling("equip_best") then
         local iv = freshBoot and 5 or math.max(5, math.min(120, tonumber(S.getControlVal("equipBestIntervalSec", 15)) or 15))
         S.setCooldown("equip_best", iv)
@@ -1352,14 +1419,14 @@ function F.stepSlow()
         end
     end
 
-    if (S.getZoneNum(mg) >= 13) and not S.sellTravelActive and not S.isCooling("equip_aces") then
+    if (mg.AcesUnlocked == true or S.getZoneNum(mg) >= 13) and not S.sellTravelActive and not S.isCooling("equip_aces") then
         S.setCooldown("equip_aces", 10)
         runEquipAcesPass(mg)
     end
 
-    if not holdOptionalSpend and true and not S.isCooling("buy_pickaxes") then
+    if not S.isCooling("buy_pickaxes") then
         S.setCooldown("buy_pickaxes", 5)
-        runPickaxeBuyPass()
+        runPickaxeBuyPass(holdOptionalSpend)
     end
 
     if true and not S.isCooling("equip_pickaxes") then
@@ -1402,28 +1469,31 @@ function F.stepSlow()
                 if wantDmg then
                     local lv = tonumber(h.hv.CharLevel or h.hv.Level) or 1
                     if lv < dmgCap and not S.isCooling("upg:" .. h.key .. ":Damage") then
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Damage", lv = lv })
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Damage", lv = lv, sc = h.sc })
                     end
                 end
                 if wantSpd then
                     local lv = tonumber(h.hv.CharSpeedLevel) or 0
                     if lv < spdCap and not S.isCooling("upg:" .. h.key .. ":Speed") then
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Speed", lv = lv })
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Speed", lv = lv, sc = h.sc })
                     end
                 end
                 if wantMine then
                     local lv = tonumber(h.hv.CharMineSpeedLevel) or 0
                     if lv < mineCap and not S.isCooling("upg:" .. h.key .. ":Mining") then
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Mining", lv = lv })
+                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Mining", lv = lv, sc = h.sc })
                     end
                 end
             end
-            if not true then
-                table.sort(candidates, function(a, b) return a.lv < b.lv end)
-            end
+            -- Cheapest-First All-Crew Scaling: level up lowest-level stats across ALL 10-13 miners first (tie-break by strongest miner)
+            table.sort(candidates, function(a, b)
+                if a.lv ~= b.lv then return a.lv < b.lv end
+                return (a.sc or 0) > (b.sc or 0)
+            end)
             local upgradedCount = 0
+            local failedTries = 0
             for _, c in ipairs(candidates) do
-                if upgradedCount >= 6 or S.computeSpendableMoney(S.getMoney()) <= 0 then
+                if upgradedCount >= 6 or failedTries >= 3 or S.computeSpendableMoney(S.getMoney()) <= 0 then
                     break
                 end
                 local cap = (c.stat == "Damage") and dmgCap or ((c.stat == "Speed") and spdCap or mineCap)
@@ -1440,25 +1510,24 @@ function F.stepSlow()
                         else after = tonumber(hvAfter.CharMineSpeedLevel) or curLv end
                     end
                     if after <= curLv then
-                        S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 120)
+                        S.setCooldown("upg:" .. c.key .. ":" .. c.stat, 90)
                         failedStat = true
+                        failedTries = failedTries + 1
                         break
                     end
                     curLv = after
                     upgradedCount = upgradedCount + 1
                 end
-                if upgradedCount > 0 then
-                    S.setCooldown("auto_upgrade", 2.0)
-                    break
-                elseif failedStat then
-                    S.setCooldown("auto_upgrade", 12)
-                    break
-                end
+            end
+            if upgradedCount > 0 then
+                S.setCooldown("auto_upgrade", 2.0)
+            elseif failedTries > 0 then
+                S.setCooldown("auto_upgrade", 10)
             end
         end
     end
 
-    if (config.AutoRollCosmetics ~= false) and not S.isCooling("roll_enchant") then
+    if (config.AutoRollEnchant == true) and not S.isCooling("roll_enchant") then
         local dice = tonumber(mg.EnchantDice) or 0
         local wantEnch = string.lower(S.trim((config.TargetEnchant or "Quaking")))
         local wantTier = DATA.ENCHANT_ORDER[wantEnch] or 5
@@ -1529,7 +1598,7 @@ function F.stepSlow()
         S.setCooldown("colossus", 12)
     end
 
-    if not holdOptionalSpend and (config.AutoRollCosmetics ~= false) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
+    if not holdOptionalSpend and (config.AutoRollMutation ~= false) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
         local slots = { "M1", "M2", "M3", "M4", "M5" }
         local wantMut = string.lower(S.trim((config.TargetMutation or "Diamond")))
         local wantRank = DATA.MUTATION_ORDER[wantMut] or 5

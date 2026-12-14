@@ -46,12 +46,20 @@
       "help": "Stops upgrading miner Damage on Z1-Z12 once reached (0 = no limit; Z13-Z16 automatically unlocks full Lv 200 cap to clear late-game power gates)."
     },
     {
-      "key": "AutoRollCosmetics",
-      "label": "Auto Roll Mutation & Enchant",
+      "key": "UseFreeScrolls",
+      "label": "Use Free Summon Scrolls (0 Gems Spent)",
       "kind": "toggle",
       "default": true,
       "section": "Kaitun Auto Mode",
-      "help": "Automatically rolls Miner Mutations (M1-M5) and Enchant Dice up to your target tiers."
+      "help": "Uses earned Summon Scrolls (never spends Gems) to pull stronger Mythical/Exotic miners and unlock extra Index Gem rewards."
+    },
+    {
+      "key": "AutoRollMutation",
+      "label": "Auto Roll Mutation (Cash Only)",
+      "kind": "toggle",
+      "default": true,
+      "section": "Kaitun Auto Mode",
+      "help": "Uses Cash to roll Miner Mutations (M1-M5) up to Target Mutation."
     },
     {
       "key": "TargetMutation",
@@ -71,6 +79,14 @@
       ],
       "default": "Diamond",
       "section": "Kaitun Auto Mode"
+    },
+    {
+      "key": "AutoRollEnchant",
+      "label": "Auto Roll Enchant (Uses Enchanted Dice)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Kaitun Auto Mode",
+      "help": "Keep OFF to preserve 100% of Enchanted Dice for harvest, or turn ON to roll Dice up to Target Enchant."
     },
     {
       "key": "TargetEnchant",
