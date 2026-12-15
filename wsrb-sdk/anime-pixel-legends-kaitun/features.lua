@@ -1,10 +1,58 @@
--- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK: Secret Hunter Autonomous Engine
--- Best method for Secret & Divine heroes: max Gem income + 100-Gem Normal-tier Limited 10x summons + full milestone push.
+-- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK v2.0: Zero-Config Secret Hunter & Progression Engine
+-- Adaptive x50/x10/x1 summoning, Auto live banner, Bond Focus (+5K/15K/25K Gems), Smart Story (Normal->Hard->Nightmare),
+-- Auto Crest, Auto Ramen, Pet Bag Hygiene, Weak Gear Salvage, and full Trade-to-Main item protection.
 
 local S = require("./state")
 local DATA = S.DATA
 
 local F = {}
+
+local function getFarmingGoal()
+    local raw = tostring(config.FarmingGoal or "Secret Hunter")
+    if raw == "Progression (Farm)" then
+        return "progression"
+    elseif raw == "Gem Farm" then
+        return "gem_farm"
+    elseif raw == "Basic Rotation" then
+        return "basic"
+    end
+    return "secret_hunter"
+end
+
+local function resolveActiveBannerId(d)
+    local choice = string.lower(tostring(config.SummonBanner or "Auto"))
+    if choice == "standard" then
+        return nil
+    end
+    -- Detect live Limited banner from server data if present
+    local liveId = nil
+    if type(d.limitedBanner) == "string" and d.limitedBanner ~= "" then
+        liveId = d.limitedBanner
+    elseif type(d.activeBanner) == "string" and d.activeBanner ~= "" then
+        liveId = d.activeBanner
+    elseif type(d.banners) == "table" then
+        for k, v in pairs(d.banners) do
+            if type(v) == "table" and (v.active == true or v.live == true or (tonumber(v.endsAt) or 0) > api.time()) then
+                liveId = tostring(v.id or k)
+                break
+            elseif type(v) == "string" and v ~= "" then
+                liveId = v
+                break
+            end
+        end
+    end
+    if choice == "limited" then
+        return liveId
+    end
+    -- Auto: use live Limited banner when available, otherwise Standard (nil)
+    return liveId
+end
+
+local function isRaidSetPiece(g)
+    if type(g) ~= "table" then return false end
+    local raw = string.lower(tostring(g.name or g.id or g.set or ""))
+    return raw:find("maw", 1, true) ~= nil or raw:find("scythe", 1, true) ~= nil
+end
 
 local function computePriorityRoster(d)
     local teamArr = type(d.team) == "table" and d.team or {}
@@ -46,21 +94,33 @@ local function runAutoTutorial(d)
     if tutVal >= 2 or S.isCooling("finish_tutorial") then
         return
     end
-    S.setCooldown("finish_tutorial", 8)
+    S.setCooldown("finish_tutorial", 12)
     S.setStatus("Completing Tutorial (+500 Gems)")
     if tutVal < 1 then
         local okP, resP = S.safeInvoke("Tutorial", "pull")
-        if okP and type(resP) == "table" and resP.ok then
-            d.tut = 1
-            api.wait(0.35)
+        if okP and type(resP) == "table" then
+            if resP.ok then
+                d.tut = 1
+                if type(resP.team) == "table" then d.team = resP.team end
+                api.wait(0.35)
+            elseif type(resP.msg) == "string" and (string.lower(resP.msg):find("already", 1, true) or resP.used == true) then
+                d.tut = 1
+            end
         end
     end
     if (tonumber(d.tut) or 0) < 2 then
         local okD, resD = S.safeInvoke("Tutorial", "done")
-        if okD and type(resD) == "table" and resD.ok then
-            d.tut = 2
-        else
-            S.setCooldown("finish_tutorial", 15)
+        if okD and type(resD) == "table" then
+            if resD.ok then
+                d.tut = 2
+                if tonumber(resD.gems) and (tonumber(d.gems) or 0) < tonumber(resD.gems) then
+                    d.gems = tonumber(resD.gems)
+                end
+            elseif type(resD.msg) == "string" and string.lower(resD.msg):find("already", 1, true) then
+                d.tut = 2
+            else
+                S.setCooldown("finish_tutorial", 20)
+            end
         end
     end
 end
@@ -71,7 +131,26 @@ local function runRedeemCodes(d)
     end
     S.setCooldown("auto_codes", 45)
     local curLv = S.getLevel(d)
+    local candidates = {}
+    local seen = {}
+    local function pushCode(raw)
+        if type(raw) ~= "string" then return end
+        local up = string.upper(S.trim(raw))
+        if up ~= "" and #up <= 24 and not seen[up] then
+            seen[up] = true
+            table.insert(candidates, up)
+        end
+    end
     for _, code in ipairs(DATA.BUILTIN_CODES) do
+        pushCode(code)
+    end
+    local extraRaw = tostring(config.ExtraCodes or "")
+    if extraRaw ~= "" then
+        for tok in extraRaw:gmatch("[^,\r\n;]+") do
+            pushCode(tok)
+        end
+    end
+    for _, code in ipairs(candidates) do
         local st = S.redeemedCodes[code]
         local reqLv = tonumber(S.codeReqLevel[code]) or 0
         if not st and (reqLv == 0 or curLv >= reqLv) then
@@ -90,35 +169,71 @@ local function runRedeemCodes(d)
             else
                 S.redeemedCodes[code] = "permanent"
             end
-            api.wait(0.6)
+            api.wait(0.55)
         end
     end
 end
 
+local function pickNextStoryTarget(d)
+    local normalCleared = math.max(S.getWorld1StoryStage(d), tonumber(S.localClearedStage) or 0)
+    local diffId = 1
+    local targetStage = math.min(60, normalCleared + 1)
+
+    -- Advance to Hard (2) -> Nightmare (3) once Normal Stage 60 is cleared
+    if normalCleared >= 60 and type(d.story) == "table" then
+        for _, dId in ipairs({ 2, 3 }) do
+            local prog = d.story[dId] or d.story[tostring(dId)]
+            local cl = 0
+            if type(prog) == "table" then
+                for i = 1, 60 do
+                    if (tonumber(prog[i] or prog[tostring(i)]) or 0) > 0 then
+                        cl = i
+                    end
+                end
+            end
+            if cl < 60 then
+                diffId = dId
+                targetStage = cl + 1
+                break
+            end
+        end
+    end
+
+    -- Respect 10-minute loss cooldown per stage: farm previous cleared stage while upgrading team
+    local lossKey = tostring(diffId) .. ":" .. tostring(targetStage)
+    if (S.stageLossCooldowns[lossKey] or 0) > api.now() and targetStage > 1 then
+        targetStage = targetStage - 1
+    end
+    return targetStage, diffId
+end
+
 local function stepBattleAndMilestones(d)
+    local goal = getFarmingGoal()
     runAutoTutorial(d)
     runRedeemCodes(d)
 
-    -- Keep Auto Battle ON and optimal speed
+    -- Keep Auto Ults ON & Free 2x Battle Speed
     if d.auto == false and not S.isCooling("auto_battle") then
-        S.setCooldown("auto_battle", 4)
+        S.setCooldown("auto_battle", 5)
         S.safeFire("Setting", "auto", true)
     end
-    local wantSpeed = math.max(1, math.min(5, math.floor(tonumber(config.BattleSpeed) or 2)))
-    if tonumber(d.speed) and d.speed ~= wantSpeed and not S.isCooling("battle_speed") then
-        S.setCooldown("battle_speed", 8)
-        S.safeFire("Setting", "speed", wantSpeed)
+    if tonumber(d.speed) and d.speed ~= 2 and not S.isCooling("battle_speed") then
+        S.setCooldown("battle_speed", 10)
+        S.safeFire("Setting", "speed", 2)
     end
     if not S.isCooling("gear_ability") then
         S.setCooldown("gear_ability", 8)
         S.safeFire("GearAbility")
     end
 
-    -- Auto Defeat Recovery
+    -- Auto Defeat Recovery with 10-minute lost-stage cooldown
     if (S.pendingDefeat or d.defeated == true) and not S.isCooling("revive_check") then
         S.lossStreak = S.lossStreak + 1
-        if S.lossStreak >= 3 then
-            S.restUntil = api.now() + 30
+        if S.lossStreak >= 2 then
+            if S.lastStartedStage and S.lastStartedDiff then
+                S.stageLossCooldowns[tostring(S.lastStartedDiff) .. ":" .. tostring(S.lastStartedStage)] = api.now() + 600
+            end
+            S.restUntil = api.now() + 20
             S.lossStreak = 0
             S.setCooldown("revive_check", 10)
             S.safeInvoke("Revive", "giveup")
@@ -129,50 +244,64 @@ local function stepBattleAndMilestones(d)
         S.pendingDefeat = false
     end
 
-    -- Push World 1 Story -> Stage 45+ & Trade Lv 25+ & Auction Lv 50+
     if S.activeBattleOwner == "EVENT" and S.eventStartedAt > 0 and (api.now() - S.eventStartedAt) > 160 then
         S.activeBattleOwner = nil
     end
 
     local resting = api.now() < S.restUntil
-    if not resting and S.activeBattleOwner ~= "EVENT" and not S.isCooling("auto_story") then
-        local diffId = 1 -- World 1 Normal fastest clear for Story 45+ & Gem milestones
-        local cleared = S.getWorld1StoryStage(d)
-        local targetStage = math.min(60, cleared + 1)
+    local battleStillRunning = d.inStory == true or ((S.storyInFlightUntil or 0) > api.now())
+    if not resting and not battleStillRunning and S.activeBattleOwner ~= "EVENT" and not S.isCooling("auto_story") then
+        local targetStage, diffId = pickNextStoryTarget(d)
         if d.storyAuto ~= true and not S.isCooling("story_auto_set") then
-            S.setCooldown("story_auto_set", 8)
+            S.setCooldown("story_auto_set", 10)
             S.safeFire("Setting", "storyAuto", true)
         end
-        S.setCooldown("auto_story", 12)
-        if not d.inStory then
-            local okS, resS = S.safeInvoke("Story", "start", targetStage, diffId)
-            if okS and type(resS) == "table" and resS.ok then
+        S.setCooldown("auto_story", 15)
+        local okS, resS = S.safeInvoke("Story", "start", targetStage, diffId)
+        if okS and type(resS) == "table" and resS.ok then
+            S.activeBattleOwner = "STORY"
+            S.lastStartedStage = targetStage
+            S.lastStartedDiff = diffId
+            S.storyInFlightUntil = api.now() + 90
+            d.inStory = true
+        elseif targetStage > 1 then
+            local okFb, resFb = S.safeInvoke("Story", "start", targetStage - 1, diffId)
+            if okFb and type(resFb) == "table" and resFb.ok then
                 S.activeBattleOwner = "STORY"
-            elseif targetStage > 1 then
-                local okFb, resFb = S.safeInvoke("Story", "start", targetStage - 1, diffId)
-                if okFb and type(resFb) == "table" and resFb.ok then
-                    S.activeBattleOwner = "STORY"
-                else
-                    S.setCooldown("auto_story", 25)
-                end
+                S.lastStartedStage = targetStage - 1
+                S.lastStartedDiff = diffId
+                S.storyInFlightUntil = api.now() + 90
+                d.inStory = true
             else
                 S.setCooldown("auto_story", 25)
             end
         else
-            S.activeBattleOwner = "STORY"
+            S.setCooldown("auto_story", 25)
         end
     end
 
-    -- Secret Hunter High-Yield Events (Boss Rush + World Boss + Guild Boss + Secret Boss Offers)
-    if not S.isCooling("event_tick") then
-        S.setCooldown("event_tick", 14)
+    -- Progression / Gem Farm / Basic Mode Events (Boss Rush, World Boss, Raids, Elemental Rush)
+    -- Secret Hunter stays focused on Story + Bond Focus + Summons (highest Gems -> Summons/hour)
+    local curLv = S.getLevel(d)
+    local cleared = math.max(S.getWorld1StoryStage(d), tonumber(S.localClearedStage) or 0)
+    if goal ~= "secret_hunter" and (curLv >= 15 or cleared >= 10) and not battleStillRunning and not S.isCooling("event_tick") then
+        S.setCooldown("event_tick", 45)
         if type(d.wb) == "table" then
             S.safeInvoke("WorldBoss", "fight")
         end
-        local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
-        if okBr and type(resBr) == "table" and resBr.ok then
-            S.eventStartedAt = api.now()
-            S.activeBattleOwner = "EVENT"
+        if curLv >= 20 then
+            local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
+            if okBr and type(resBr) == "table" and resBr.ok then
+                S.eventStartedAt = api.now()
+                S.activeBattleOwner = "EVENT"
+            end
+        end
+        if goal == "progression" and curLv >= 40 then
+            local okC = S.safeInvoke("Raid", "create", 1, "raid_gun")
+            if okC then
+                api.wait(0.35)
+                S.safeInvoke("Raid", "start")
+            end
         end
         if type(d.guild) == "string" and d.guild ~= "" then
             S.safeInvoke("Guild", "bossstart")
@@ -181,62 +310,112 @@ local function stepBattleAndMilestones(d)
     end
 end
 
-local function stepSecretHunterSummonsAndRewards(d)
+local function stepSummonsBondsAndRewards(d)
     local nowSec = tonumber(d.now) or api.time()
+    local goal = getFarmingGoal()
+    local bannerId = resolveActiveBannerId(d)
 
     -- 1. Free Summon x10 immediately whenever ready
-    if tonumber(d.freeAt) and nowSec >= tonumber(d.freeAt) and not S.isCooling("free_summon") then
-        S.setCooldown("free_summon", 8)
-        S.setStatus("Secret Hunter · Free Summon x10")
-        local okFree, resFree = S.safeInvoke("Roll", 10, nil, "free", nil, nil)
+    if (tonumber(d.freeAt) or 0) <= nowSec and not S.isCooling("free_summon") then
+        S.setCooldown("free_summon", 15)
+        S.setStatus("Free Summon x10")
+        local okFree, resFree = S.safeInvoke("Roll", 10, bannerId, "free", nil, nil)
         if okFree and type(resFree) == "table" and resFree.ok then
             S.sessionSummons = S.sessionSummons + 10
             api.remember("qbx_aplk_summons", tostring(S.sessionSummons))
             S.setStat("Summons", S.sessionSummons)
+        else
+            S.setCooldown("free_summon", 300)
         end
     end
 
-    -- 2. Best Method Secret Hunter Gem Summon: 10x Normal tier (100 Gems/pull = 1,000/10x) on Limited/Standard banner
-    -- Maximizes total rolls per Gem for Secret & Divine (Soul King) pity & drop probability!
-    if not S.isCooling("gem_summon") then
+    -- 2. Adaptive x50 / x10 / x1 Summoning (Best Method: +57% faster pulls, 100 Gems/hero Normal tier!)
+    if goal ~= "gem_farm" and not S.isCooling("gem_summon") then
         local gems = tonumber(d.gems) or 0
         local reserve = math.max(0, math.floor(tonumber(config.KeepGemsReserve) or 0))
-        local bannerChoice = string.lower(tostring(config.SummonBanner or "Limited"))
-        local bannerId = (bannerChoice == "limited") and nil or nil
-        local cost10 = 1000
-        if gems >= (reserve + cost10) then
+        local spendable = math.max(0, gems - reserve)
+        local pullAmt = 0
+        if S.hasGemsSync then
+            if spendable >= 5000 then
+                pullAmt = 50
+            elseif spendable >= 1000 then
+                pullAmt = 10
+            elseif goal == "secret_hunter" and spendable >= 100 then
+                pullAmt = 1
+            end
+        elseif reserve == 0 then
+            pullAmt = 10
+        end
+
+        if pullAmt > 0 then
             S.setCooldown("gem_summon", 3.5)
-            S.setStatus("Secret Hunter · Summoning x10")
-            local okR, resR = S.safeInvoke("Roll", 10, bannerId, nil, nil, "normal")
+            S.setStatus(goal == "secret_hunter"
+                and ("Secret Hunter · Roll x" .. tostring(pullAmt))
+                or ("Summoning x" .. tostring(pullAmt)))
+            local okR, resR = S.safeInvoke("Roll", pullAmt, bannerId, nil, nil, "normal")
             if okR and type(resR) == "table" and resR.ok then
-                S.sessionSummons = S.sessionSummons + 10
+                S.sessionSummons = S.sessionSummons + pullAmt
                 api.remember("qbx_aplk_summons", tostring(S.sessionSummons))
                 S.setStat("Summons", S.sessionSummons)
+                if type(resR.results) == "table" then
+                    d.owned = type(d.owned) == "table" and d.owned or {}
+                    d.dupes = type(d.dupes) == "table" and d.dupes or {}
+                    for _, item in ipairs(resR.results) do
+                        if type(item) == "table" and item.key then
+                            local fk = tostring(item.key)
+                            if not d.owned[fk] then d.owned[fk] = 1 end
+                            if tonumber(item.dupe) and tonumber(item.dupe) > 0 then
+                                d.dupes[fk] = (tonumber(d.dupes[fk]) or 0) + tonumber(item.dupe)
+                            end
+                        end
+                    end
+                end
             else
-                S.setCooldown("gem_summon", 10)
+                -- Fallback from x50 -> x10 if server caps pull size
+                if pullAmt == 50 then
+                    local ok10, res10 = S.safeInvoke("Roll", 10, bannerId, nil, nil, "normal")
+                    if ok10 and type(res10) == "table" and res10.ok then
+                        S.sessionSummons = S.sessionSummons + 10
+                        api.remember("qbx_aplk_summons", tostring(S.sessionSummons))
+                        S.setStat("Summons", S.sessionSummons)
+                    else
+                        S.setCooldown("gem_summon", 20)
+                    end
+                else
+                    S.setCooldown("gem_summon", S.hasGemsSync and 12 or 25)
+                end
             end
         end
     end
 
-    -- 3. Claim all rewards (Daily, Bonus, Offline, Quests, Auction Mail, Guild)
+    -- 3. Auto Bond Focus & Claims (+5K, +15K, +25K Free Gems!)
+    if not S.isCooling("bond_claim") and type(d.team) == "table" and #d.team > 0 then
+        S.setCooldown("bond_claim", 60)
+        for _, fid in ipairs(d.team) do
+            S.safeInvoke("Bond", "claim", fid)
+            api.wait(0.15)
+        end
+    end
+
+    -- 4. Claim all free rewards (Daily, Bonus, Offline, Quests, Auction Mail, Guild & Tavern)
     if not S.isCooling("claim_all") then
         S.setCooldown("claim_all", 35)
         S.safeInvoke("Claim", "all")
-        api.wait(0.2)
+        api.wait(0.18)
         S.safeInvoke("Claim", "daily")
-        api.wait(0.2)
+        api.wait(0.18)
         S.safeInvoke("Claim", "bonus")
-        api.wait(0.2)
+        api.wait(0.18)
         S.safeInvoke("Claim", "offline")
     end
 
     if not S.isCooling("auction_mail") then
-        S.setCooldown("auction_mail", 40)
+        S.setCooldown("auction_mail", 45)
         S.safeInvoke("Auction", "claim", "all")
     end
 
     if type(d.guild) == "string" and d.guild ~= "" and not S.isCooling("guild_view") then
-        S.setCooldown("guild_view", 50)
+        S.setCooldown("guild_view", 55)
         local okV, resV = S.safeInvoke("Guild", "view")
         if okV and type(resV) == "table" and resV.ok == true then
             local g = type(resV.guild) == "table" and resV.guild or {}
@@ -262,26 +441,31 @@ local function stepSecretHunterSummonsAndRewards(d)
                 S.safeInvoke("Guild", "claim")
             end
         end
+        if goal == "progression" then
+            for slot = 1, 4 do
+                S.safeInvoke("Tavern", "collect", slot)
+            end
+        end
     end
 
-    -- 4. World Boss Bags & Guild Loot Bags: World Boss bags open ONLY if NOT reserved for Trade to Main
+    -- 5. World Boss Bags & Guild Bags (open ONLY when NOT reserved for Trade to Main)
     if not S.isCooling("open_bags") then
-        S.setCooldown("open_bags", 20)
-        local reserveWbBags = S.isDeliveryCategoryEnabled("World Boss Bags")
-        if (not reserveWbBags) and (tonumber(d.wbBags) or 0) > 0 then
+        S.setCooldown("open_bags", 25)
+        if (not S.isDeliveryCategoryEnabled("World Boss Bags")) and (tonumber(d.wbBags) or 0) > 0 then
             S.safeInvoke("WorldBoss", "openbag")
         end
-        if (tonumber(d.lootBags) or 0) > 0 then
+        if (not S.isDeliveryCategoryEnabled("Guild Bags")) and (tonumber(d.lootBags) or 0) > 0 then
             S.safeInvoke("Guild", "openbag")
         end
     end
 end
 
-local function stepProtectedCrewGearPets(d)
+local function stepZeroGemPowerAndBagHygiene(d)
+    local goal = getFarmingGoal()
     local teamArr = type(d.team) == "table" and d.team or {}
     local bestTeam, priorityRoster = computePriorityRoster(d)
 
-    -- 1. Equip strongest team
+    -- 1. Equip strongest 4 fighters
     if #bestTeam > 0 and not S.isCooling("smart_team") then
         S.setCooldown("smart_team", 20)
         local curSet = {}
@@ -297,10 +481,10 @@ local function stepProtectedCrewGearPets(d)
         end
     end
 
-    -- 2. Spend duplicates ONLY on fighters NOT reserved for Trade to Main (Secret/Divine copies stay protected!)
+    -- 2. Merge non-reserved duplicates (NEVER touches Secret/Divine copies reserved for Trade!)
     if type(d.dupes) == "table" and not S.isCooling("spend_dupes") then
         for _, fid in ipairs(priorityRoster) do
-            if not S.isFighterCopyReservedForTrade(fid) then
+            if not S.isFighterCopyReservedForTrade(fid) and not S.resolveDivineName(fid) and not S.resolveSecretFighterName(fid) then
                 local cnt = tonumber(d.dupes[fid]) or 0
                 local curGrade = type(d.owned) == "table" and tonumber(d.owned[fid]) or 0
                 if cnt > 0 and curGrade > 0 and curGrade < 5 then
@@ -312,7 +496,7 @@ local function stepProtectedCrewGearPets(d)
         end
     end
 
-    -- 3. Use XP Scrolls & Awaken team (zero Gems spent)
+    -- 3. XP Scrolls & 0-Gem Awakening (when medal owned)
     if type(d.scrolls) == "table" and #priorityRoster > 0 and not S.isCooling("use_scrolls") then
         for _, sid in ipairs({ "s", "m", "l" }) do
             local have = tonumber(d.scrolls[sid]) or 0
@@ -324,7 +508,7 @@ local function stepProtectedCrewGearPets(d)
         end
     end
 
-    if #priorityRoster > 0 and not S.isCooling("awaken_team") then
+    if goal ~= "secret_hunter" and #priorityRoster > 0 and not S.isCooling("awaken_team") then
         S.setCooldown("awaken_team", 15)
         for _, fid in ipairs(priorityRoster) do
             if not (type(d.evo) == "table" and d.evo[fid] == true) then
@@ -337,7 +521,55 @@ local function stepProtectedCrewGearPets(d)
         end
     end
 
-    -- 4. Auto Equip Best Gear (RESPECTS GearRaritiesToSend reservation BEFORE equipping!)
+    -- 4. Auto Crest (0 Gems — rolls free Crest Tokens and keeps higher rarity)
+    if not S.isCooling("roll_crest") then
+        local crestsMap = type(d.crests) == "table" and d.crests or {}
+        local function resolveCrestR(entry)
+            if type(entry) == "number" then return entry end
+            if type(entry) == "string" then return tonumber(S.crestRarityById[entry]) or 0 end
+            if type(entry) == "table" then return tonumber(entry.r or entry.rarity) or 0 end
+            return 0
+        end
+        if type(d.crestPending) == "table" and d.crestPending.k and d.crestPending.c then
+            S.setCooldown("roll_crest", 3)
+            local pFid = d.crestPending.k
+            local act = (not crestsMap[pFid] or resolveCrestR(d.crestPending.c) > resolveCrestR(crestsMap[pFid])) and "replace" or "keep"
+            local okRes, resRes = S.safeInvoke("Crest", act)
+            if okRes and type(resRes) == "table" and resRes.ok then d.crestPending = nil end
+        elseif (tonumber(d.crestTokens) or 0) > 0 and #priorityRoster > 0 then
+            for _, fid in ipairs(priorityRoster) do
+                if resolveCrestR(crestsMap[fid]) < 4 and not S.isCooling("crest_fid_" .. tostring(fid)) then
+                    S.setCooldown("roll_crest", 4)
+                    local okRoll, resRoll = S.safeInvoke("Crest", "roll", fid)
+                    if okRoll and type(resRoll) == "table" and resRoll.ok then
+                        local r = type(resRoll.res) == "table" and resRoll.res or resRoll
+                        if type(r.crest) == "string" and tonumber(r.rarity) then
+                            S.crestRarityById[r.crest] = tonumber(r.rarity)
+                        end
+                        if r.pending or type(d.crestPending) == "table" then
+                            local pickAct = (not crestsMap[fid] or (tonumber(r.rarity) or 0) > resolveCrestR(crestsMap[fid])) and "replace" or "keep"
+                            S.safeInvoke("Crest", pickAct)
+                            d.crestPending = nil
+                        end
+                    else
+                        S.setCooldown("crest_fid_" .. tostring(fid), 30)
+                    end
+                    break
+                end
+            end
+        end
+    end
+
+    -- 5. Auto Ramen (0 Gems — cooks & eats best meal for stronger team clear speed)
+    if not S.isCooling("ramen") then
+        S.setCooldown("ramen", 60)
+        S.safeInvoke("Ramen", "cook", "ramen", 1)
+        if type(d.foods) == "table" and (tonumber(d.foods.ramen) or 0) > 0 then
+            S.safeInvoke("Ramen", "eat", "ramen", 1)
+        end
+    end
+
+    -- 6. Auto Equip Best Non-Reserved Gear (reserves selected delivery rarities BEFORE auto-equip!)
     if type(d.gear) == "table" and #teamArr > 0 and not S.isCooling("best_gear") then
         S.setCooldown("best_gear", 12)
         local equipMap = type(d.equip) == "table" and d.equip or {}
@@ -370,16 +602,37 @@ local function stepProtectedCrewGearPets(d)
         end
     end
 
-    -- 5. Auto Salvage Common/Rare extra gear (NEVER touches locked, worn, pending-reforge, or reserved Mythic+ gear!)
-    if type(d.gear) == "table" and not S.isCooling("sell_gear") then
+    -- 6b. Progression Mode Gear Upgrades (only when FarmingGoal == Progression, above reserve)
+    if goal == "progression" and type(d.equip) == "table" and type(d.gear) == "table" and not S.isCooling("upg_gear") then
+        local gems = tonumber(d.gems) or 0
+        local reserve = math.max(0, math.floor(tonumber(config.KeepGemsReserve) or 0))
+        if gems > (reserve + 500) then
+            for _, fid in ipairs(teamArr) do
+                local slots = d.equip[fid]
+                if type(slots) == "table" then
+                    for _, gid in pairs(slots) do
+                        local g = d.gear[gid]
+                        if type(g) == "table" and (tonumber(g.l) or 0) < 8 then
+                            S.setCooldown("upg_gear", 6)
+                            S.safeInvoke("Gear", "upgrade", gid)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 7. Auto Salvage Weak Gear (Epic & below once bag >= 70; NEVER touches worn, locked, upgraded, Limited/Secret/Divine, raid sets, or reserved gear!)
+    if type(d.gear) == "table" and S.countTable(d.gear) >= 70 and not S.isCooling("sell_gear") then
         local worn = S.getWornGearSet(d)
         local pendingId = type(d.smithPending) == "table" and d.smithPending.id or nil
         local sellIds = {}
         for gid, g in pairs(d.gear) do
             if type(g) == "table" and not worn[gid] and not g.lk and tostring(gid) ~= tostring(pendingId or "") then
-                if not S.isGearReservedForTrade(gid, g, d, worn) and (tonumber(g.l) or 0) == 0 then
+                if not S.isGearReservedForTrade(gid, g, d, worn) and not isRaidSetPiece(g) and (tonumber(g.l) or 0) == 0 then
                     local rNum = tonumber(g.r) or 1
-                    if rNum <= 2 then -- Common & Rare only
+                    if rNum <= 3 then -- Common, Rare, Epic only
                         table.insert(sellIds, gid)
                         if #sellIds >= 40 then break end
                     end
@@ -390,28 +643,19 @@ local function stepProtectedCrewGearPets(d)
             S.setCooldown("sell_gear", 15)
             S.safeInvoke("Gear", "salvagemany", sellIds)
         else
-            S.setCooldown("sell_gear", 25)
+            S.setCooldown("sell_gear", 30)
         end
     end
 
-    -- 6. Pet Egg & Beast Egg Policy:
-    -- Regular Pet Eggs auto-open if AutoOpenPetEggs is ON and Pet Eggs are NOT reserved for delivery.
-    -- Beast Eggs NEVER auto-open when reserved in ItemsToSend.
+    -- 8. Pet Eggs & Pet Bag Hygiene (Hatch regular Pet Eggs if not reserved; Beast Eggs stay protected when reserved!)
     if not S.isCooling("hatch_pet") then
         local pe = math.floor(tonumber(d.petEggs) or 0)
-        local be = math.floor(tonumber(d.beastEggs) or 0)
-        local reservePetEggs = S.isDeliveryCategoryEnabled("Pet Eggs")
-        local reserveBeastEggs = S.isDeliveryCategoryEnabled("Beast Eggs")
-        if config.AutoOpenPetEggs ~= false and (not reservePetEggs) and pe > 0 then
+        if (not S.isDeliveryCategoryEnabled("Pet Eggs")) and pe > 0 then
             S.setCooldown("hatch_pet", 4)
             S.safeInvoke("Pet", "hatch", math.min(10, pe))
-        elseif config.AutoOpenBeastEggs == true and (not reserveBeastEggs) and be > 0 then
-            S.setCooldown("hatch_pet", 4)
-            S.safeInvoke("Pet", "beast", math.min(10, be))
         end
     end
 
-    -- 7. Auto Equip Best Retained Pet (prefers non-reserved pets so reserved Secret Pets stay ready for Trade to Main)
     if type(d.petBag) == "table" and not S.isCooling("best_pet") then
         S.setCooldown("best_pet", 20)
         local bestRetId, bestRetSc = nil, -1
@@ -428,13 +672,49 @@ local function stepProtectedCrewGearPets(d)
             S.safeInvoke("Pet", "equip", bestRetId)
         end
     end
+
+    -- Auto Sell Spare Common/Rare/Epic/Legendary Pets for extra Gems (always keeps 1 of each kind; NEVER sells Secret/Divine/shiny/starred/locked/equipped)
+    if type(d.petBag) == "table" and not S.isCooling("sell_pets") then
+        S.setCooldown("sell_pets", 30)
+        local seenKind = {}
+        if d.petId and type(d.petBag[d.petId]) == "table" and d.petBag[d.petId].id then
+            seenKind[tostring(d.petBag[d.petId].id)] = true
+        end
+        local toSell = {}
+        for pid, p in pairs(d.petBag) do
+            if type(p) == "table" and tostring(pid) ~= tostring(d.petId or "") then
+                local kindKey = tostring(p.id or p.name or pid)
+                local rNum = tonumber(p.r) or 1
+                local isSafeToSell = (rNum <= 4)
+                    and (not p.lk)
+                    and (not p.sh)
+                    and ((tonumber(p.st) or 0) == 0)
+                    and (S.resolveSecretPetName(p, pid) == nil)
+                    and (not S.isPetReservedForTrade(pid, p))
+                if not seenKind[kindKey] then
+                    seenKind[kindKey] = true
+                elseif isSafeToSell then
+                    table.insert(toSell, pid)
+                    if #toSell >= 20 then break end
+                end
+            end
+        end
+        if #toSell > 0 then
+            S.safeInvoke("Pet", "sellmany", toSell)
+        end
+    end
 end
 
 function F.step()
-    if S.licenseRevoked or not S.dataReady then
+    if S.licenseRevoked then
         return
     end
     local d = S.d
+
+    if not S.dataReady and not S.isCooling("resync_kick") then
+        S.setCooldown("resync_kick", 15)
+        S.safeFire("Resync")
+    end
 
     -- 24h+ memory hygiene sweep (every 120s)
     if not S.isCooling("gc_cooldowns") then
@@ -444,12 +724,17 @@ function F.step()
                 S.cooldowns[ck] = nil
             end
         end
+        for sk, exp in pairs(S.stageLossCooldowns) do
+            if type(exp) == "number" and exp <= nowT then
+                S.stageLossCooldowns[sk] = nil
+            end
+        end
         S.setCooldown("gc_cooldowns", 120)
     end
 
     stepBattleAndMilestones(d)
-    stepSecretHunterSummonsAndRewards(d)
-    stepProtectedCrewGearPets(d)
+    stepSummonsBondsAndRewards(d)
+    stepZeroGemPowerAndBagHygiene(d)
 end
 
 return F

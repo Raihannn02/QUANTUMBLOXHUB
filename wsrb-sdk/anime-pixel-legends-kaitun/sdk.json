@@ -5,20 +5,16 @@
   "start": "loaded",
   "sections": [
     {
-      "title": "License & Sync",
-      "help": "Redeem your key at https://quantumbloxhub.my.id before running (1x async license check + 7-day cached proof)."
+      "title": "Start & License",
+      "help": "Redeem your key at https://quantumbloxhub.my.id before running (1x async license check + 7-day cached proof). Pick your Farming Goal — all optimal gameplay routines adjust automatically."
     },
     {
-      "title": "Secret Hunter",
-      "help": "Zero-config autonomous Secret & Divine Hero hunter: pushes Story 45+, Trade Lv 25+, Auction Lv 50+, claims all rewards/codes, and maximizes 100-Gem 10x summons per Gem."
+      "title": "Summons",
+      "help": "Spend only the gems above your reserve. Auto follows the live Limited banner and adapts x50 / x10 / x1 summons automatically."
     },
     {
       "title": "Trade to Main",
       "help": "Safely deliver selected Secret/Divine copies, Beast Eggs, Pets, and Mythic+ Gear to your receiver accounts via Private Server coordinator."
-    },
-    {
-      "title": "Advanced Trade",
-      "help": "Configure active senders per receiver, retry backoff, delivery thresholds, and post-delivery return behavior."
     }
   ],
   "settings": [
@@ -26,58 +22,57 @@
       "key": "LicenseKey",
       "label": "License Key",
       "kind": "secret",
-      "section": "License & Sync",
+      "section": "Start & License",
       "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
     },
     {
-      "key": "SummonBanner",
-      "label": "Target Summon Banner",
+      "key": "FarmingGoal",
+      "label": "Farming goal",
       "kind": "choice",
-      "options": ["Limited", "Standard"],
-      "default": "Limited",
-      "section": "Secret Hunter",
-      "help": "Uses 10x Normal tier (100 Gems/pull) for maximum Secret & Divine rolls per Gem."
+      "options": [
+        "Secret Hunter",
+        "Progression (Farm)",
+        "Gem Farm",
+        "Basic Rotation"
+      ],
+      "default": "Secret Hunter",
+      "section": "Start & License",
+      "help": "Secret Hunter maximizes x50/x10/x1 summons for Secret & Divine heroes (all gems above reserve go to summons). Progression grows account power, Story (Normal/Hard/Nightmare), Raids, Boss Rush & Tavern. Gem Farm saves gems. Basic Rotation keeps materials."
+    },
+    {
+      "key": "SummonBanner",
+      "label": "Summon banner",
+      "kind": "choice",
+      "options": [
+        "Auto",
+        "Limited",
+        "Standard"
+      ],
+      "default": "Auto",
+      "section": "Summons",
+      "help": "Auto uses the live Limited banner when available, otherwise Standard. Maximizes Secret & Divine hero hunting automatically."
     },
     {
       "key": "KeepGemsReserve",
-      "label": "Keep Gems In Reserve",
+      "label": "Keep gems",
       "kind": "number",
       "min": 0,
-      "max": 100000,
+      "max": 100000000,
       "step": 500,
       "default": 0,
-      "section": "Secret Hunter",
-      "help": "Keep 0 for maximum Secret Hunter summon throughput."
+      "section": "Summons",
+      "help": "Protected gem balance never spent on summons, awakening, or upgrades. Keep 0 for maximum Secret Hunter throughput."
     },
     {
-      "key": "BattleSpeed",
-      "label": "Battle Speed",
-      "kind": "number",
-      "min": 1,
-      "max": 5,
-      "step": 1,
-      "default": 2,
-      "section": "Secret Hunter"
-    },
-    {
-      "key": "AutoOpenPetEggs",
-      "label": "Auto Open Regular Pet Eggs",
-      "kind": "toggle",
-      "default": true,
-      "section": "Secret Hunter",
-      "help": "Automatically hatches regular Pet Eggs unless Pet Eggs are reserved in Items to send."
-    },
-    {
-      "key": "AutoOpenBeastEggs",
-      "label": "Auto Open Beast Eggs (If Not Reserved)",
-      "kind": "toggle",
-      "default": false,
-      "section": "Secret Hunter",
-      "help": "Beast Eggs stay reserved whenever Beast Eggs are selected in Items to send."
+      "key": "ExtraCodes",
+      "label": "Extra codes",
+      "kind": "secret",
+      "section": "Summons",
+      "help": "Optional extra redeem codes separated by commas (on top of built-in level-aware codes 50KCCU, 100KCCU, 150KCCU, 200KCCU, 310KCCU)."
     },
     {
       "key": "MainAccountUsernames",
-      "label": "Main account username",
+      "label": "1. Main account username",
       "kind": "text",
       "format": "username_list",
       "default": "",
@@ -86,14 +81,14 @@
     },
     {
       "key": "PrivateServerLinks",
-      "label": "Private server links",
+      "label": "2. Private server links",
       "kind": "secret",
       "section": "Trade to Main",
       "help": "One Roblox private-server link or code per receiver, in the same order. This field is stored sealed."
     },
     {
       "key": "ItemsToSend",
-      "label": "Items to send",
+      "label": "3. Items to send",
       "kind": "set",
       "options": [
         "Secret and Divine copies",
@@ -101,7 +96,11 @@
         "Pet Eggs",
         "Gear",
         "Pets",
-        "World Boss Bags"
+        "World Boss Bags",
+        "Guild Bags",
+        "Mythic Tokens",
+        "Elemental Keys",
+        "Vouchers"
       ],
       "default": [
         "Secret and Divine copies",
@@ -175,7 +174,7 @@
       "max": 20,
       "step": 1,
       "default": 1,
-      "section": "Advanced Trade",
+      "section": "Trade to Main",
       "help": "Active sender limit per receiver. Silent expired visits stay reserved until verified absent. Recovery may use one extra visitor when all 20 tracked reservations are stale, preserving room in a 24-player server."
     },
     {
@@ -186,7 +185,7 @@
       "max": 120,
       "step": 1,
       "default": 5,
-      "section": "Advanced Trade",
+      "section": "Trade to Main",
       "help": "Delay before retrying a route to the assigned trade server. An uncertain transfer is not blindly repeated."
     },
     {
@@ -194,19 +193,48 @@
       "label": "Leave after delivery",
       "kind": "toggle",
       "default": true,
-      "section": "Advanced Trade",
+      "section": "Trade to Main",
       "help": "Return to farming after confirmed delivery when no selected items remain."
     },
     {
       "key": "MinItemsPerDeliveryTrip",
       "label": "Minimum items per delivery trip",
-      "kind": "number",
-      "min": 0,
-      "max": 500,
-      "step": 1,
-      "default": 0,
-      "section": "Advanced Trade",
-      "help": "0 starts immediately. A trip starts when eligible items reach this minimum total. Secret/Divine fighters, pets and gear always bypass thresholds and receive queue priority."
+      "kind": "table",
+      "section": "Trade to Main",
+      "row": "threshold",
+      "max_rows": 16,
+      "help": "Empty starts immediately. A trip starts when a category reaches its minimum or Any reaches its total. Secret/Divine fighters, pets and gear bypass thresholds and receive queue priority.",
+      "columns": [
+        {
+          "key": "category",
+          "label": "Category",
+          "kind": "choice",
+          "options": [
+            "Any",
+            "beast_eggs",
+            "pet_eggs",
+            "gear",
+            "pets",
+            "mythic_tokens",
+            "elemental_keys",
+            "guild_bags",
+            "world_bags",
+            "vouchers"
+          ],
+          "default": "Any",
+          "unique": true
+        },
+        {
+          "key": "minimum",
+          "label": "Minimum held",
+          "kind": "number",
+          "min": 1,
+          "max": 500,
+          "step": 1,
+          "default": 1
+        }
+      ],
+      "default": []
     }
   ],
   "stats": [
@@ -468,28 +496,6 @@
   "retain": [
     { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
     { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Data"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Resync"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Setting"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "SetTeam"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "GearAbility"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Story"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Roll"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Claim"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Code"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Tutorial"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Level"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Evolve"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Gear"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Pet"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Revive"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Rush"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "WorldBoss"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Guild"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Auction"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Trade"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "TradeEv"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Secret"] },
-    { "keep": ["ReplicatedStorage", "Remotes", "Battle"] }
+    { "keep": ["ReplicatedStorage", "Remotes", "*"] }
   ]
 }

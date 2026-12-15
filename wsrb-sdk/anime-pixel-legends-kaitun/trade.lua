@@ -90,58 +90,39 @@ local function findOnlineReceiverInServer()
     return nil, nil
 end
 
-local function parseMinThresholds()
-    local rawVal = config.MinItemsPerDeliveryTrip
-    if type(rawVal) == "number" then
-        local n = math.floor(rawVal)
-        return { immediate = n <= 0, anyMin = math.max(0, n), byCat = {} }
-    end
-    local raw = S.trim(tostring(rawVal or ""))
-    if raw == "" or raw == "0" then
-        return { immediate = true, anyMin = 0, byCat = {} }
-    end
-    local numOnly = tonumber(raw)
-    if numOnly and numOnly > 0 then
-        return { immediate = false, anyMin = math.floor(numOnly), byCat = {} }
-    end
-    local res = { immediate = false, anyMin = 0, byCat = {} }
-    for part in raw:gmatch("[^,\r\n;]+") do
-        local k, v = part:match("^%s*(.-)%s*[=:]%s*(%d+)%s*$")
-        if k and v then
-            local lowK = string.lower(S.trim(k))
-            local n = math.floor(tonumber(v) or 0)
-            if lowK == "any" or lowK == "total" then
-                res.anyMin = n
-            else
-                res.byCat[lowK] = n
-            end
+local function collectBagNumber(g, keys)
+    for _, k in ipairs(keys) do
+        local v = tonumber(g[k])
+        if v and v > 0 then
+            return math.floor(v)
         end
     end
-    if res.anyMin <= 0 and next(res.byCat) == nil then
-        res.immediate = true
-    end
-    return res
+    return 0
 end
 
 -- Collect all currently eligible transferable items obeying every protection rule
 function T.collectDeliverables(d)
     local g = d or S.d
     local items = {
-        fighterCopies = {}, -- { kind="copy", id=fid, canon=name, isDivine=bool, qty=n }
-        pets = {},          -- { kind="pet", id=pid, canon=name, equipped=bool }
-        gear = {},          -- { kind="gear", id=gid, rarity=rName }
+        fighterCopies = {},
+        pets = {},
+        gear = {},
         beastEggs = 0,
         petEggs = 0,
         wbBags = 0,
+        guildBags = 0,
+        mythicTokens = 0,
+        elemKeys = 0,
+        vouchers = 0,
         totalCount = 0,
-        highPriorityCount = 0, -- Secret/Divine fighters, pets, and Mythic+ gear bypass thresholds
+        highPriorityCount = 0,
     }
 
     if not S.hasReceiversConfigured() then
         return items
     end
 
-    -- 1. Secret & Divine transferable fighter copies (dupes or pack copies; unticked copies stay on farm)
+    -- 1. Secret & Divine transferable fighter copies
     if S.isDeliveryCategoryEnabled("Secret and Divine copies") then
         local seenFid = {}
         if type(g.dupes) == "table" then
@@ -183,7 +164,7 @@ function T.collectDeliverables(d)
         end
     end
 
-    -- 2. Selected Pets (locked pets stay protected; equipped pets will be confirmed-swapped before staging)
+    -- 2. Selected Pets (locked stay protected; equipped swapped/unequipped with confirmation first)
     if S.isDeliveryCategoryEnabled("Pets") and type(g.petBag) == "table" then
         for pid, p in pairs(g.petBag) do
             if S.isPetReservedForTrade(pid, p) then
@@ -198,47 +179,47 @@ function T.collectDeliverables(d)
         end
     end
 
-    -- 3. Reserved unequipped Gear (locked, worn, and pending-reforge stay protected)
+    -- 3. Reserved unequipped Gear (locked, worn, pending-reforge stay protected)
     if S.isDeliveryCategoryEnabled("Gear") and type(g.gear) == "table" then
         local worn = S.getWornGearSet(g)
         for gid, piece in pairs(g.gear) do
             if S.isGearReservedForTrade(gid, piece, g, worn) then
                 local rName = DATA.RARITY_NAMES[tonumber(piece.r) or 1] or "Common"
-                table.insert(items.gear, {
-                    id = tostring(gid),
-                    rarity = rName,
-                })
+                table.insert(items.gear, { id = tostring(gid), rarity = rName })
                 items.totalCount = items.totalCount + 1
                 items.highPriorityCount = items.highPriorityCount + 1
             end
         end
     end
 
-    -- 4. Beast Eggs
+    -- 4. Consumables & Bags
     if S.isDeliveryCategoryEnabled("Beast Eggs") then
-        local be = math.floor(tonumber(g.beastEggs) or 0)
-        if be > 0 then
-            items.beastEggs = be
-            items.totalCount = items.totalCount + be
-        end
+        items.beastEggs = collectBagNumber(g, { "beastEggs" })
+        items.totalCount = items.totalCount + items.beastEggs
     end
-
-    -- 5. Pet Eggs
     if S.isDeliveryCategoryEnabled("Pet Eggs") then
-        local pe = math.floor(tonumber(g.petEggs) or 0)
-        if pe > 0 then
-            items.petEggs = pe
-            items.totalCount = items.totalCount + pe
-        end
+        items.petEggs = collectBagNumber(g, { "petEggs" })
+        items.totalCount = items.totalCount + items.petEggs
     end
-
-    -- 6. World Boss Bags
     if S.isDeliveryCategoryEnabled("World Boss Bags") then
-        local wb = math.floor(tonumber(g.wbBags) or 0)
-        if wb > 0 then
-            items.wbBags = wb
-            items.totalCount = items.totalCount + wb
-        end
+        items.wbBags = collectBagNumber(g, { "wbBags" })
+        items.totalCount = items.totalCount + items.wbBags
+    end
+    if S.isDeliveryCategoryEnabled("Guild Bags") then
+        items.guildBags = collectBagNumber(g, { "lootBags", "guildBags" })
+        items.totalCount = items.totalCount + items.guildBags
+    end
+    if S.isDeliveryCategoryEnabled("Mythic Tokens") then
+        items.mythicTokens = collectBagNumber(g, { "mythicTokens", "mtoken" })
+        items.totalCount = items.totalCount + items.mythicTokens
+    end
+    if S.isDeliveryCategoryEnabled("Elemental Keys") then
+        items.elemKeys = collectBagNumber(g, { "elemKeys", "ekey" })
+        items.totalCount = items.totalCount + items.elemKeys
+    end
+    if S.isDeliveryCategoryEnabled("Vouchers") then
+        items.vouchers = collectBagNumber(g, { "vouchers" })
+        items.totalCount = items.totalCount + items.vouchers
     end
 
     return items
@@ -248,29 +229,38 @@ function T.shouldStartDeliveryTrip(deliv)
     if not deliv or deliv.totalCount <= 0 then
         return false, false
     end
-    -- Secret/Divine fighters, selected pets, and Mythic+ gear ALWAYS bypass thresholds & receive queue priority
+    -- Secret/Divine fighters, selected Secret Pets, and reserved Mythic+ Gear ALWAYS bypass thresholds & receive queue priority
     if deliv.highPriorityCount > 0 then
         return true, true
     end
-    local th = parseMinThresholds()
-    if th.immediate then
+
+    local rows = config.MinItemsPerDeliveryTrip
+    if type(rows) ~= "table" or #rows == 0 then
+        -- Empty table = start delivery immediately
         return true, false
     end
-    if th.anyMin > 0 and deliv.totalCount >= th.anyMin then
-        return true, false
-    end
-    local checks = {
-        ["beast eggs"] = deliv.beastEggs,
-        ["beasteggs"] = deliv.beastEggs,
-        ["pet eggs"] = deliv.petEggs,
-        ["peteggs"] = deliv.petEggs,
-        ["world boss bags"] = deliv.wbBags,
-        ["wbbags"] = deliv.wbBags,
+
+    local byCat = {
+        any = deliv.totalCount,
+        beast_eggs = deliv.beastEggs,
+        pet_eggs = deliv.petEggs,
+        gear = #deliv.gear,
+        pets = #deliv.pets,
+        mythic_tokens = deliv.mythicTokens,
+        elemental_keys = deliv.elemKeys,
+        guild_bags = deliv.guildBags,
+        world_bags = deliv.wbBags,
+        vouchers = deliv.vouchers,
     }
-    for k, minReq in pairs(th.byCat) do
-        local have = checks[k] or 0
-        if minReq > 0 and have >= minReq then
-            return true, false
+
+    for _, row in ipairs(rows) do
+        if type(row) == "table" then
+            local cat = string.lower(S.trim(tostring(row.category or "Any")))
+            local minHeld = math.max(1, math.floor(tonumber(row.minimum) or 1))
+            local have = byCat[cat] or 0
+            if have >= minHeld then
+                return true, false
+            end
         end
     end
     return false, false
@@ -344,7 +334,7 @@ local function stageTradeBatch()
         api.wait(0.22)
     end
 
-    -- Priority 4: Beast Eggs, Pet Eggs, World Boss Bags
+    -- Priority 4: Beast Eggs, Pet Eggs, World Boss Bags, Guild Bags & Consumables
     if added < maxAdds and deliv.beastEggs > 0 then
         S.safeInvoke("Trade", "add", "egg", "beast", deliv.beastEggs)
         added = added + 1
@@ -357,6 +347,26 @@ local function stageTradeBatch()
     end
     if added < maxAdds and deliv.wbBags > 0 then
         S.safeInvoke("Trade", "add", "egg", "wbbag", deliv.wbBags)
+        added = added + 1
+        api.wait(0.22)
+    end
+    if added < maxAdds and deliv.guildBags > 0 then
+        S.safeInvoke("Trade", "add", "egg", "lootbag", deliv.guildBags)
+        added = added + 1
+        api.wait(0.22)
+    end
+    if added < maxAdds and deliv.mythicTokens > 0 then
+        S.safeInvoke("Trade", "add", "egg", "mtoken", deliv.mythicTokens)
+        added = added + 1
+        api.wait(0.22)
+    end
+    if added < maxAdds and deliv.elemKeys > 0 then
+        S.safeInvoke("Trade", "add", "egg", "ekey", deliv.elemKeys)
+        added = added + 1
+        api.wait(0.22)
+    end
+    if added < maxAdds and deliv.vouchers > 0 then
+        S.safeInvoke("Trade", "add", "egg", "voucher", deliv.vouchers)
         added = added + 1
         api.wait(0.22)
     end

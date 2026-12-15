@@ -180,7 +180,7 @@ S.setStat("HealthStatus", "Healthy")
 local function updateTrackStats()
     local d = S.d
     local lv = S.getLevel(d)
-    local storyStage = S.getWorld1StoryStage(d)
+    local storyStage = math.max(S.getWorld1StoryStage(d), tonumber(S.localClearedStage) or 0)
     local gems = math.floor(tonumber(d.gems) or 0)
     local beastEggs = math.floor(tonumber(d.beastEggs) or 0)
     local petEggs = math.floor(tonumber(d.petEggs) or 0)

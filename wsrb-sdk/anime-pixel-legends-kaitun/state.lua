@@ -55,13 +55,17 @@ M.d = {
 }
 
 M.dataReady = false
+M.hasGemsSync = false
 M.invDirty = true
 M.licenseRevoked = false
 M.cooldowns = {}
+M.crestRarityById = {}
+M.stageLossCooldowns = {}
 M.redeemedCodes = {}
 M.codeReqLevel = {}
 M.sessionSummons = tonumber(api.recall("qbx_aplk_summons")) or 0
 M.sessionDeliveries = tonumber(api.recall("qbx_aplk_deliveries")) or 0
+M.localClearedStage = tonumber(api.recall("qbx_aplk_story_stage")) or 0
 M.lossStreak = 0
 M.restUntil = 0
 M.pendingDefeat = false
@@ -293,7 +297,7 @@ function M.getWorld1StoryStage(d)
     end
     local cleared = 0
     for i = 1, 60 do
-        if (tonumber(prog[i]) or 0) > 0 then
+        if (tonumber(prog[i] or prog[tostring(i)]) or 0) > 0 then
             cleared = i
         end
     end
@@ -356,6 +360,44 @@ function M.registerTradeEventHandler(fn)
     M._tradeEventHandler = fn
 end
 
+local function extractPlayerDataTable(val)
+    if type(val) ~= "table" then
+        return nil
+    end
+    if val.gems ~= nil or val.owned ~= nil or val.story ~= nil or val.tut ~= nil or val.level ~= nil or val.team ~= nil or val.gear ~= nil or val.petBag ~= nil then
+        return val
+    end
+    if type(val.data) == "table" then
+        return extractPlayerDataTable(val.data)
+    end
+    if type(val.d) == "table" then
+        return extractPlayerDataTable(val.d)
+    end
+    if type(val.state) == "table" then
+        return extractPlayerDataTable(val.state)
+    end
+    return nil
+end
+
+local function ingestDataPayload(payload)
+    local tbl = extractPlayerDataTable(payload)
+    if type(tbl) ~= "table" then
+        return false
+    end
+    if tbl.gems ~= nil then
+        M.hasGemsSync = true
+    end
+    mergeData(M.d, tbl)
+    M.dataReady = true
+    M.invDirty = true
+    if M.d.defeated == false or M.d.inStory == true then
+        M.pendingDefeat = false
+    end
+    return true
+end
+
+M.ingestDataPayload = ingestDataPayload
+
 function M.bindRemotes()
     local remotes = rs and rs:wait_for_child("Remotes", 60)
     if not remotes then
@@ -363,31 +405,55 @@ function M.bindRemotes()
     end
     M.remotes = remotes
 
-    local dataRem = remotes:child("Data")
-    if dataRem then
-        dataRem:on(function(payload)
-            if type(payload) == "table" then
-                mergeData(M.d, payload)
-                M.dataReady = true
-                M.invDirty = true
-                if M.d.defeated == false or M.d.inStory == true then
-                    M.pendingDefeat = false
+    -- Bind Data sync remote (auto-detect any RemoteEvent emitting player data table in arg 1, 2, or 3)
+    local boundDataNames = {}
+    local function tryBindDataRemote(rem)
+        if not rem then return end
+        local rname = rem:name()
+        if boundDataNames[rname] or rname == "Battle" or rname == "TradeEv" then
+            return
+        end
+        local okBind = pcall(function()
+            rem:on(function(a, b, c)
+                if not ingestDataPayload(a) and not ingestDataPayload(b) then
+                    ingestDataPayload(c)
                 end
-            end
+            end)
         end)
+        if okBind then
+            boundDataNames[rname] = true
+        end
+    end
+
+    for _, child in ipairs(remotes:children()) do
+        tryBindDataRemote(child)
     end
 
     local battleRem = remotes:child("Battle")
     if battleRem then
-        battleRem:on(function(evType, payload)
+        battleRem:on(function(evType, payload, extra)
+            if ingestDataPayload(evType) then
+                return
+            end
+            ingestDataPayload(payload)
+            ingestDataPayload(extra)
             local evLow = string.lower(tostring(evType or ""))
             if evLow == "defeat" or evLow == "revive" or evLow == "lost" or (type(payload) == "table" and payload.lost == true) then
                 M.pendingDefeat = true
-            elseif evLow == "win" or evLow == "start" or evLow == "wave" then
+                M.storyInFlightUntil = 0
+                M.d.inStory = false
+            elseif evLow == "win" or evLow == "clear" or evLow == "victory" then
                 M.pendingDefeat = false
-                if evLow == "win" then
-                    M.lossStreak = 0
+                M.lossStreak = 0
+                M.storyInFlightUntil = 0
+                M.d.inStory = false
+                if M.lastStartedStage and M.lastStartedStage > (M.localClearedStage or 0) then
+                    M.localClearedStage = M.lastStartedStage
+                    api.remember("qbx_aplk_story_stage", tostring(M.localClearedStage))
                 end
+            elseif evLow == "start" or evLow == "wave" then
+                M.pendingDefeat = false
+                M.storyInFlightUntil = api.now() + 90
             end
         end)
     end
@@ -401,9 +467,15 @@ function M.bindRemotes()
         end)
     end
 
+    -- Fire Ready immediately so server initializes player session & exits "Still loading..."
     api.spawn(function()
+        api.wait(0.3)
+        local readyRem = remotes:child("Ready")
+        if readyRem then
+            pcall(api.fire_server, readyRem)
+        end
         api.wait(0.8)
-        for _ = 1, 2 do
+        for attempt = 1, 3 do
             if M.dataReady then
                 break
             end
@@ -411,7 +483,7 @@ function M.bindRemotes()
             if resyncRem then
                 pcall(api.fire_server, resyncRem)
             end
-            api.wait(2.5)
+            api.wait(2.5 * attempt)
         end
     end)
 
