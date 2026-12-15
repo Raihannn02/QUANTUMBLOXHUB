@@ -1,0 +1,495 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB APL Kaitun — Secret Hunter",
+  "places": [127888232241302],
+  "start": "loaded",
+  "sections": [
+    {
+      "title": "License & Sync",
+      "help": "Redeem your key at https://quantumbloxhub.my.id before running (1x async license check + 7-day cached proof)."
+    },
+    {
+      "title": "Secret Hunter",
+      "help": "Zero-config autonomous Secret & Divine Hero hunter: pushes Story 45+, Trade Lv 25+, Auction Lv 50+, claims all rewards/codes, and maximizes 100-Gem 10x summons per Gem."
+    },
+    {
+      "title": "Trade to Main",
+      "help": "Safely deliver selected Secret/Divine copies, Beast Eggs, Pets, and Mythic+ Gear to your receiver accounts via Private Server coordinator."
+    },
+    {
+      "title": "Advanced Trade",
+      "help": "Configure active senders per receiver, retry backoff, delivery thresholds, and post-delivery return behavior."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License & Sync",
+      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "SummonBanner",
+      "label": "Target Summon Banner",
+      "kind": "choice",
+      "options": ["Limited", "Standard"],
+      "default": "Limited",
+      "section": "Secret Hunter",
+      "help": "Uses 10x Normal tier (100 Gems/pull) for maximum Secret & Divine rolls per Gem."
+    },
+    {
+      "key": "KeepGemsReserve",
+      "label": "Keep Gems In Reserve",
+      "kind": "number",
+      "min": 0,
+      "max": 100000,
+      "step": 500,
+      "default": 0,
+      "section": "Secret Hunter",
+      "help": "Keep 0 for maximum Secret Hunter summon throughput."
+    },
+    {
+      "key": "BattleSpeed",
+      "label": "Battle Speed",
+      "kind": "number",
+      "min": 1,
+      "max": 5,
+      "step": 1,
+      "default": 2,
+      "section": "Secret Hunter"
+    },
+    {
+      "key": "AutoOpenPetEggs",
+      "label": "Auto Open Regular Pet Eggs",
+      "kind": "toggle",
+      "default": true,
+      "section": "Secret Hunter",
+      "help": "Automatically hatches regular Pet Eggs unless Pet Eggs are reserved in Items to send."
+    },
+    {
+      "key": "AutoOpenBeastEggs",
+      "label": "Auto Open Beast Eggs (If Not Reserved)",
+      "kind": "toggle",
+      "default": false,
+      "section": "Secret Hunter",
+      "help": "Beast Eggs stay reserved whenever Beast Eggs are selected in Items to send."
+    },
+    {
+      "key": "MainAccountUsernames",
+      "label": "Main account username",
+      "kind": "text",
+      "format": "username_list",
+      "default": "",
+      "section": "Trade to Main",
+      "help": "Use the Roblox username, not the display name. Leave empty to keep items on each account. Delivery needs the coordinator and an eligible online receiver."
+    },
+    {
+      "key": "PrivateServerLinks",
+      "label": "Private server links",
+      "kind": "secret",
+      "section": "Trade to Main",
+      "help": "One Roblox private-server link or code per receiver, in the same order. This field is stored sealed."
+    },
+    {
+      "key": "ItemsToSend",
+      "label": "Items to send",
+      "kind": "set",
+      "options": [
+        "Secret and Divine copies",
+        "Beast Eggs",
+        "Pet Eggs",
+        "Gear",
+        "Pets",
+        "World Boss Bags"
+      ],
+      "default": [
+        "Secret and Divine copies",
+        "Beast Eggs"
+      ],
+      "section": "Trade to Main",
+      "help": "Choose categories for delivery. Native trade restrictions apply; locked items stay protected, and World Boss bags open if they are not reserved for delivery."
+    },
+    {
+      "key": "SecretDivineCopiesToSend",
+      "label": "Secret and Divine copies to send",
+      "kind": "set",
+      "options": [
+        "Soul King",
+        "Crimson Lioness",
+        "Number One Hero",
+        "Final Moon Fang",
+        "Absolute Despair"
+      ],
+      "default": [
+        "Soul King",
+        "Crimson Lioness",
+        "Number One Hero",
+        "Final Moon Fang",
+        "Absolute Despair"
+      ],
+      "section": "Trade to Main",
+      "help": "Choose which transferable fighter-copy items go to your receiver. Unticked copies stay on the farming account."
+    },
+    {
+      "key": "GearRaritiesToSend",
+      "label": "Gear rarities to send",
+      "kind": "set",
+      "options": [
+        "Mythic",
+        "Limited",
+        "Secret",
+        "Divine"
+      ],
+      "default": [
+        "Mythic",
+        "Limited",
+        "Secret",
+        "Divine"
+      ],
+      "section": "Trade to Main",
+      "help": "Reserves selected unequipped pieces for your receiver before automatic equipment can use them. Locked, worn and pending-reforge pieces stay protected."
+    },
+    {
+      "key": "PetsToSend",
+      "label": "Pets to send",
+      "kind": "set",
+      "options": [
+        "Cursed Queen",
+        "Wish Dragon",
+        "Ten-Tails"
+      ],
+      "default": [
+        "Cursed Queen",
+        "Wish Dragon",
+        "Ten-Tails"
+      ],
+      "section": "Trade to Main",
+      "help": "Selected equipped pets are swapped to a retained pet or unequipped before sending. The exact native swap must be confirmed first; locked pets stay protected."
+    },
+    {
+      "key": "SendersPerReceiver",
+      "label": "Advanced: senders per receiver",
+      "kind": "number",
+      "min": 1,
+      "max": 20,
+      "step": 1,
+      "default": 1,
+      "section": "Advanced Trade",
+      "help": "Active sender limit per receiver. Silent expired visits stay reserved until verified absent. Recovery may use one extra visitor when all 20 tracked reservations are stale, preserving room in a 24-player server."
+    },
+    {
+      "key": "TradeRetryMinutes",
+      "label": "Advanced: trade retry (minutes)",
+      "kind": "number",
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "default": 5,
+      "section": "Advanced Trade",
+      "help": "Delay before retrying a route to the assigned trade server. An uncertain transfer is not blindly repeated."
+    },
+    {
+      "key": "LeaveAfterDelivery",
+      "label": "Leave after delivery",
+      "kind": "toggle",
+      "default": true,
+      "section": "Advanced Trade",
+      "help": "Return to farming after confirmed delivery when no selected items remain."
+    },
+    {
+      "key": "MinItemsPerDeliveryTrip",
+      "label": "Minimum items per delivery trip",
+      "kind": "number",
+      "min": 0,
+      "max": 500,
+      "step": 1,
+      "default": 0,
+      "section": "Advanced Trade",
+      "help": "0 starts immediately. A trip starts when eligible items reach this minimum total. Secret/Divine fighters, pets and gear always bypass thresholds and receive queue priority."
+    }
+  ],
+  "stats": [
+    { "name": "License", "numeric": false },
+    { "name": "HealthStatus", "numeric": false },
+    { "name": "Level", "numeric": true },
+    { "name": "StoryStage", "numeric": true },
+    { "name": "TradeReady", "numeric": false },
+    { "name": "Gems", "numeric": true },
+    { "name": "Summons", "numeric": true },
+    { "name": "RareHoldings", "numeric": true },
+    { "name": "SecretCopies", "numeric": true },
+    { "name": "DivineCopies", "numeric": true },
+    { "name": "SecretPets", "numeric": true },
+    { "name": "BeastEggs", "numeric": true },
+    { "name": "PetEggs", "numeric": true },
+    { "name": "MythicGear", "numeric": true },
+    { "name": "Deliveries", "numeric": true }
+  ],
+  "charts": [
+    {
+      "title": "Summon Activity / Hour",
+      "kind": "line",
+      "stats": ["Summons"],
+      "agg": "gain"
+    },
+    {
+      "title": "Delivery Activity / Hour",
+      "kind": "line",
+      "stats": ["Deliveries"],
+      "agg": "gain"
+    }
+  ],
+  "track": {
+    "columns": [
+      "Level",
+      "Gems",
+      "RareHoldings",
+      "SecretCopies",
+      "BeastEggs",
+      "Deliveries"
+    ],
+    "theme": {
+      "colors": {
+        "bg": "#060A13",
+        "card": "#0B1222",
+        "text": "#EEF4FF",
+        "muted": "#8EA0BF",
+        "accent": "#38BDF8",
+        "line": "#1B2A4A",
+        "good": "#34D399",
+        "warn": "#FBBF24",
+        "bad": "#F87171",
+        "c1": "#38BDF8",
+        "c2": "#818CF8",
+        "c3": "#34D399",
+        "c4": "#FBBF24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "dots",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "card",
+            "span": 8,
+            "title": "QUANTUMBLOXHUB · ANIME PIXEL LEGENDS KAITUN (SECRET HUNTER)",
+            "items": [
+              {
+                "type": "text",
+                "text": "Rare finds, growing accounts, Secret & Divine hunter throughput, and confirmed deliveries.",
+                "style": { "color": "muted", "size": 13 }
+              }
+            ]
+          },
+          {
+            "type": "stat",
+            "span": 4,
+            "label": "Accounts Online",
+            "value": "{accounts}",
+            "sub": "{count(TradeReady = \"Yes\")|int} at trade level · {count(TradeReady != \"Yes\")|int} growing"
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 3,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Summons Completed",
+            "value": "sum(Summons)",
+            "format": "int",
+            "sub": "{rate(Summons)|compact}/h · +{gained(Summons)|int} in range"
+          },
+          {
+            "type": "stat",
+            "label": "Rare Holdings",
+            "value": "sum(RareHoldings)",
+            "format": "int",
+            "sub": "Secret copies + Soul King/Divine + Secret pets"
+          },
+          {
+            "type": "stat",
+            "label": "Confirmed Deliveries",
+            "value": "sum(Deliveries)",
+            "format": "int",
+            "sub": "+{gained(Deliveries)|int} items sent in this range"
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "COLLECTION & CURRENT STOCK",
+        "style": { "color": "muted", "size": 12 }
+      },
+      {
+        "type": "grid",
+        "columns": 12,
+        "items": [
+          {
+            "type": "stat",
+            "span": 6,
+            "label": "Secret Fighter Copies",
+            "value": "sum(SecretCopies)",
+            "format": "int",
+            "sub": "{count(SecretCopies > 0)|int} accounts hold copies · Final Moon Fang · Number One Hero · Absolute Despair · Crimson Lioness",
+            "image": 125703801858456
+          },
+          {
+            "type": "stat",
+            "span": 6,
+            "label": "Secret Pets / Rare Companions",
+            "value": "sum(SecretPets)",
+            "format": "int",
+            "sub": "{count(SecretPets > 0)|int} accounts · Cursed Queen · Wish Dragon · Ten-Tails"
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 3,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Soul King / Divine",
+            "value": "sum(DivineCopies)",
+            "format": "int",
+            "sub": "{count(DivineCopies > 0)|int} accounts hold copies",
+            "image": 111612314676531
+          },
+          {
+            "type": "card",
+            "title": "Egg Reserves",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Beast Eggs",
+                "value": "sum(BeastEggs)",
+                "format": "int",
+                "sub": "Held for delivery policy"
+              },
+              {
+                "type": "stat",
+                "label": "Pet Eggs",
+                "value": "sum(PetEggs)",
+                "format": "int",
+                "sub": "Regular eggs waiting to hatch or send"
+              }
+            ]
+          },
+          {
+            "type": "stat",
+            "label": "Mythic+ Gear",
+            "value": "sum(MythicGear)",
+            "format": "int",
+            "sub": "Eligible unequipped pieces · {count(MythicGear > 0)|int} accounts",
+            "image": 114897583276697
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "ACCOUNT MILESTONES",
+        "style": { "color": "muted", "size": 12 }
+      },
+      {
+        "type": "grid",
+        "columns": 3,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Trade Level 25+",
+            "value": "count(Level >= 25)",
+            "format": "int",
+            "sub": "{count(Level >= 25)|int} / {accounts} accounts trade-eligible"
+          },
+          {
+            "type": "stat",
+            "label": "World 1 · Story 45+",
+            "value": "count(StoryStage >= 45)",
+            "format": "int",
+            "sub": "Avg Story S{avg(StoryStage)|int}"
+          },
+          {
+            "type": "stat",
+            "label": "Auction Level 50+",
+            "value": "count(Level >= 50)",
+            "format": "int",
+            "sub": "Avg Lv {avg(Level)|int} · Max Lv {max(Level)|int}"
+          }
+        ]
+      },
+      {
+        "type": "grid",
+        "columns": 2,
+        "items": [
+          {
+            "type": "chart",
+            "title": "Summon Activity / Hour",
+            "kind": "area",
+            "stats": ["Summons"],
+            "agg": "gain",
+            "style": { "height": 210 }
+          },
+          {
+            "type": "chart",
+            "title": "Delivery Activity / Hour",
+            "kind": "area",
+            "stats": ["Deliveries"],
+            "agg": "gain",
+            "style": { "height": 210 }
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "title": "Account Radar — Top Rare Holdings",
+        "stats": [
+          "Level",
+          "Gems",
+          "RareHoldings",
+          "SecretCopies",
+          "BeastEggs",
+          "Deliveries"
+        ],
+        "sort": "RareHoldings",
+        "order": "desc",
+        "limit": 25
+      }
+    ]
+  },
+  "retain": [
+    { "keep": ["LocalPlayer"], "props": ["UserId", "DisplayName"], "attributes": true },
+    { "keep": ["Players", "*"], "class": "Player", "props": ["UserId", "DisplayName"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Data"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Resync"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Setting"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "SetTeam"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "GearAbility"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Story"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Roll"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Claim"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Code"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Tutorial"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Level"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Evolve"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Gear"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Pet"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Revive"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Rush"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "WorldBoss"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Guild"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Auction"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Trade"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "TradeEv"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Secret"] },
+    { "keep": ["ReplicatedStorage", "Remotes", "Battle"] }
+  ]
+}

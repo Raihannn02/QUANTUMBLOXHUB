@@ -43,6 +43,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
    - **My Anime Mine — `KAITUN SDK` (`v1.7`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config autonomous Z1 → Z16 + 15K+ Gems grinder — paste `LicenseKey` and start! Features automatic `MinePower`-gate Cash mutation escalation (`Rainbow` → `Unreal`), Equip-Before-Sell protection, Cheapest-First All-Crew scaling (`Lv 50` Speed/Mining + `Lv 200` Damage), Smart Income-First Research ordering (`16` pips/pass on Z11–Z16), automatic Plot Annex expansion (`MineExpandPlot`), zero-Gem Free Summon Scroll rolling (`UseFreeScrolls`), 100% Enchanted Dice preservation by default, `Z(N) → Z(N+1) · PRG XX%` + `NextPRG` Kaitun Track Stats, and **`1.0 tab`** efficiency.
    - **My Anime Mine — `TRADE SDK` (`v11`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`Simultaneous 2-Way 8-Slot Index Ping-Pong → Smart Exact-Completion Index Rewards Claim → 8-Slot Trade Items → Auto Leave & OFF`), Crew/Hotbar Lock Guard, 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), `20m` throttled license presence ping, **`1.0 tab`** efficiency, and safe `api.finish()` handoff to a configured Finished Pool.
    - **Anime Pixel Legends — `FARM SDK` (`v11`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards with 1x cached license verification.
+   - **Anime Pixel Legends — `KAITUN SDK` (`v1`)** (`wsrb-sdk/anime-pixel-legends-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config **Secret Hunter** (best 100-Gem 10x Limited summon method for Secret & Divine heroes, Story 45+ / Trade Lv 25+ / Auction Lv 50+ milestone push) + coordinated **Trade to Main** (sealed Private Server links, reserved Secret/Divine copies, Mythic+ Gear, confirmed Pet swap/unequip, Beast Eggs, 1–20 senders per receiver, priority queue, and structured Track Stats UI at **`1.0 tab`**).
 3. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
 4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your settings, attach a proxy, and start the folder.
 5. Monitor live economy & progress directly in your platform's **Track stats**.
@@ -74,7 +75,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 | Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **My Anime Mine** | `v2.8.11` (Farm) · `v1.4.0` (Main Trade PS) | `FARM SDK` (`v15`) · `KAITUN SDK` (`v1.7`) · `TRADE SDK` (`v11`) | `79389059854988` | `10740316645` | Active Public |
-| **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) | `127888232241302` | `10774764208` | Active Public |
+| **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) · `KAITUN SDK` (`v1`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
 
@@ -102,7 +103,8 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine/              # Farm SDK v15 (1.0 tab, power-gate anti-stuck Z1-Z16, equip-before-sell, Lv 50/200 caps, M1-M13 mutation, 100% rewards, TradeStatus)
 │   ├── my-anime-mine-kaitun/       # Kaitun SDK v1.7 (zero-config auto Z1-Z16, power-gate escalation, equip-before-sell, M1-M13 mutation, Plot Annex, 1.0 tab)
 │   ├── my-anime-mine-trade/        # Dedicated Trade SDK v11 (2-Way 8-Slot Swap, Crew Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave)
-│   └── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   ├── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
+│   └── anime-pixel-legends-kaitun/ # APL Kaitun SDK v1 (Secret Hunter + Trade to Main Coordinator, 1.0 tab)
 ├── assets/
 │   └── logo.png                    # Official QB logo
 ├── AGENTS.md                       # Dual-track architecture, isolation & verification rules
