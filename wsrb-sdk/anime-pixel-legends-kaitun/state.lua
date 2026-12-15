@@ -61,6 +61,7 @@ M.licenseRevoked = false
 M.cooldowns = {}
 M.crestRarityById = {}
 M.stageLossCooldowns = {}
+M.bondMaxed = {}
 M.redeemedCodes = {}
 M.codeReqLevel = {}
 M.sessionSummons = tonumber(api.recall("qbx_aplk_summons")) or 0

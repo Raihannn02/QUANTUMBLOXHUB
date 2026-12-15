@@ -54,6 +54,83 @@ local function isRaidSetPiece(g)
     return raw:find("maw", 1, true) ~= nil or raw:find("scythe", 1, true) ~= nil
 end
 
+local function getTeamHpRatio(d)
+    if type(d) ~= "table" then
+        return nil
+    end
+    local pct = tonumber(d.hpPct or d.teamHpPct)
+    if pct then
+        return pct > 1 and (pct / 100) or pct
+    end
+    local cur = tonumber(d.teamHp or d.hp)
+    local mx = tonumber(d.teamMaxHp or d.maxHp)
+    if cur and mx and mx > 0 then
+        return cur / mx
+    end
+    if type(d.rush) == "table" then
+        local rCur = tonumber(d.rush.hp or d.rush.teamHp)
+        local rMax = tonumber(d.rush.maxHp or d.rush.teamMaxHp)
+        if rCur and rMax and rMax > 0 then
+            return rCur / rMax
+        end
+    end
+    return nil
+end
+
+local function pickBondRotationFighter(d, coreSet, scoredList)
+    if S.lossStreak > 0 or S.pendingDefeat or d.defeated == true then
+        return nil
+    end
+    if type(d.owned) ~= "table" or #scoredList < 5 then
+        return nil
+    end
+    local bondsMap = (type(d.bonds) == "table" and d.bonds)
+        or (type(d.bond) == "table" and d.bond)
+        or {}
+    local bestFid = nil
+    local bestRank = -1
+
+    for _, entry in ipairs(scoredList) do
+        local fid = entry.id
+        if not coreSet[fid] and not S.bondMaxed[fid] then
+            local b = bondsMap[fid]
+            local isMaxed = false
+            local bondProg = 0
+            if type(b) == "table" then
+                local claimed = tonumber(b.claimed or b.tier or b.lv or b.level) or 0
+                local xp = tonumber(b.xp or b.exp or b.pts or b.points or b.val) or 0
+                if b.max == true or b.maxed == true or claimed >= 3 then
+                    isMaxed = true
+                else
+                    -- Prefer fighters closest to their next Bond milestone (+5K/+15K/+25K Gems)
+                    bondProg = (claimed * 50000) + xp + 1000
+                end
+            elseif type(b) == "number" then
+                if b >= 100000 then
+                    isMaxed = true
+                else
+                    bondProg = b + 1000
+                end
+            else
+                -- No Bond progress yet: eligible candidate (tie-broken by DPS score)
+                bondProg = 500
+            end
+
+            if isMaxed then
+                S.bondMaxed[fid] = true
+            else
+                -- Combine Bond closeness with a light DPS tie-breaker so slot 4 stays productive
+                local rank = (bondProg * 10) + math.min(500, entry.score)
+                if rank > bestRank then
+                    bestRank = rank
+                    bestFid = fid
+                end
+            end
+        end
+    end
+    return bestFid
+end
+
 local function computePriorityRoster(d)
     local teamArr = type(d.team) == "table" and d.team or {}
     local scored = {}
@@ -86,7 +163,7 @@ local function computePriorityRoster(d)
             table.insert(roster, id)
         end
     end
-    return best, roster
+    return best, roster, scored
 end
 
 local function runAutoTutorial(d)
@@ -244,8 +321,17 @@ local function stepBattleAndMilestones(d)
         S.pendingDefeat = false
     end
 
-    if S.activeBattleOwner == "EVENT" and S.eventStartedAt > 0 and (api.now() - S.eventStartedAt) > 160 then
-        S.activeBattleOwner = nil
+    -- Boss Rush Smart Banking Guard (bank pile safely when HP <= 40%, defeated, or rush timer elapsed)
+    if S.activeBattleOwner == "EVENT" then
+        local hpRatio = getTeamHpRatio(d)
+        local unsafeHp = (hpRatio ~= nil and hpRatio <= 0.40)
+        local timedOut = S.eventStartedAt > 0 and (api.now() - S.eventStartedAt) > 150
+        if unsafeHp or S.pendingDefeat or d.defeated == true or timedOut then
+            S.safeInvoke("Rush", "leave")
+            S.activeBattleOwner = nil
+            S.eventStartedAt = 0
+            S.setCooldown("boss_rush_try", 300)
+        end
     end
 
     local resting = api.now() < S.restUntil
@@ -280,33 +366,51 @@ local function stepBattleAndMilestones(d)
         end
     end
 
-    -- Progression / Gem Farm / Basic Mode Events (Boss Rush, World Boss, Raids, Elemental Rush)
-    -- Secret Hunter stays focused on Story + Bond Focus + Summons (highest Gems -> Summons/hour)
+    -- Hourly Boss Rush (Smart Banking) & World Boss (Lv 20+ for Secret Hunter; Lv 15+ / S10+ for other goals)
+    -- Never interrupts active Story battles or fresh Lv 1-19 Secret Hunter bootstrap
     local curLv = S.getLevel(d)
     local cleared = math.max(S.getWorld1StoryStage(d), tonumber(S.localClearedStage) or 0)
-    if goal ~= "secret_hunter" and (curLv >= 15 or cleared >= 10) and not battleStillRunning and not S.isCooling("event_tick") then
-        S.setCooldown("event_tick", 45)
-        if type(d.wb) == "table" then
-            S.safeInvoke("WorldBoss", "fight")
+    local nowSec = tonumber(d.now) or api.time()
+    local eligibleForBossEvents = (curLv >= 20) or (goal ~= "secret_hunter" and (curLv >= 15 or cleared >= 10))
+    if not resting and not battleStillRunning and S.activeBattleOwner ~= "EVENT" and eligibleForBossEvents then
+        -- 1. World Boss (extra Gems + World Boss Bags)
+        if type(d.wb) == "table" and not S.isCooling("wb_try") then
+            S.setCooldown("wb_try", 60)
+            local okWb, resWb = S.safeInvoke("WorldBoss", "fight")
+            if not (okWb and type(resWb) == "table" and resWb.ok == true) then
+                S.setCooldown("wb_try", 300)
+            end
         end
-        if curLv >= 20 then
+
+        -- 2. Hourly Boss Rush with Smart Banking (Lv 20+, Gems + Beast Eggs + Scrolls)
+        local rushReadyAt = tonumber(d.rushClearAt) or 0
+        if curLv >= 20 and rushReadyAt <= nowSec and not S.isCooling("boss_rush_try") then
+            S.setCooldown("boss_rush_try", 60)
             local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
-            if okBr and type(resBr) == "table" and resBr.ok then
+            if okBr and type(resBr) == "table" and resBr.ok == true then
                 S.eventStartedAt = api.now()
                 S.activeBattleOwner = "EVENT"
+                S.setStatus("Boss Rush (Smart Bank)")
+            else
+                S.setCooldown("boss_rush_try", 300)
             end
         end
-        if goal == "progression" and curLv >= 40 then
-            local okC = S.safeInvoke("Raid", "create", 1, "raid_gun")
-            if okC then
-                api.wait(0.35)
-                S.safeInvoke("Raid", "start")
+
+        -- 3. Progression Raids, Guild Boss & Secret Hold
+        if goal ~= "secret_hunter" and not S.isCooling("event_tick") then
+            S.setCooldown("event_tick", 60)
+            if goal == "progression" and curLv >= 40 then
+                local okC = S.safeInvoke("Raid", "create", 1, "raid_gun")
+                if okC then
+                    api.wait(0.35)
+                    S.safeInvoke("Raid", "start")
+                end
             end
+            if type(d.guild) == "string" and d.guild ~= "" then
+                S.safeInvoke("Guild", "bossstart")
+            end
+            S.safeInvoke("Secret", "hold")
         end
-        if type(d.guild) == "string" and d.guild ~= "" then
-            S.safeInvoke("Guild", "bossstart")
-        end
-        S.safeInvoke("Secret", "hold")
     end
 end
 
@@ -392,7 +496,17 @@ local function stepSummonsBondsAndRewards(d)
     if not S.isCooling("bond_claim") and type(d.team) == "table" and #d.team > 0 then
         S.setCooldown("bond_claim", 60)
         for _, fid in ipairs(d.team) do
-            S.safeInvoke("Bond", "claim", fid)
+            local okB, resB = S.safeInvoke("Bond", "claim", fid)
+            if okB and type(resB) == "table" then
+                if resB.maxed == true or resB.max == true then
+                    S.bondMaxed[fid] = true
+                elseif type(resB.msg) == "string" then
+                    local lm = string.lower(resB.msg)
+                    if lm:find("max", 1, true) or lm:find("all claimed", 1, true) then
+                        S.bondMaxed[fid] = true
+                    end
+                end
+            end
             api.wait(0.15)
         end
     end
@@ -463,21 +577,37 @@ end
 local function stepZeroGemPowerAndBagHygiene(d)
     local goal = getFarmingGoal()
     local teamArr = type(d.team) == "table" and d.team or {}
-    local bestTeam, priorityRoster = computePriorityRoster(d)
+    local bestTeam, priorityRoster, scoredRoster = computePriorityRoster(d)
 
-    -- 1. Equip strongest 4 fighters
+    -- 1. Equip strongest 3 core fighters + Active Bond Farming Rotation on Slot 4
+    -- Automatically reverts Slot 4 to 4th strongest DPS if a loss occurs (S.lossStreak >= 1)
     if #bestTeam > 0 and not S.isCooling("smart_team") then
         S.setCooldown("smart_team", 20)
+        local targetTeam = {}
+        for _, fid in ipairs(bestTeam) do
+            table.insert(targetTeam, fid)
+        end
+        if goal ~= "basic" and #targetTeam >= 4 then
+            local coreSet = {
+                [targetTeam[1]] = true,
+                [targetTeam[2]] = true,
+                [targetTeam[3]] = true,
+            }
+            local bondFid = pickBondRotationFighter(d, coreSet, scoredRoster)
+            if bondFid then
+                targetTeam[4] = bondFid
+            end
+        end
         local curSet = {}
         for _, fid in ipairs(teamArr) do curSet[fid] = true end
-        local diff = (#bestTeam ~= #teamArr)
+        local diff = (#targetTeam ~= #teamArr)
         if not diff then
-            for _, fid in ipairs(bestTeam) do
+            for _, fid in ipairs(targetTeam) do
                 if not curSet[fid] then diff = true break end
             end
         end
         if diff then
-            S.safeFire("SetTeam", bestTeam)
+            S.safeFire("SetTeam", targetTeam)
         end
     end
 

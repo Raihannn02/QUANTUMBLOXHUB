@@ -40,7 +40,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1.7 — Zero-Config Auto Z1-Z16, Power-Gate Escalation, Equip-Before-Sell, M1-M13 Mutation, NextPRG, 1.0 Tab — 0 Trade)
 │   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v11 — 2-Way 8-Slot Swap, Crew Lock Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave, 1.0 Tab)
 │   ├── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)
-│   └── anime-pixel-legends-kaitun/ # Anime Pixel Legends Kaitun SDK (v2.0 — Zero-Config Secret Hunter, Auto Banner & Trade to Main Threshold Table, 1.0 Tab)
+│   └── anime-pixel-legends-kaitun/ # Anime Pixel Legends Kaitun SDK (v2.1 — Zero-Config Secret Hunter, Lv20+ Boss Rush Smart Bank, Active Bond Rotation & Threshold Table, 1.0 Tab)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, dual-track isolation, security & verification rules
