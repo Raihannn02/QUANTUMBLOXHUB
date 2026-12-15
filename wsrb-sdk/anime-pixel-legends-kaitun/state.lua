@@ -64,6 +64,8 @@ M.stageLossCooldowns = {}
 M.bondMaxed = {}
 M.redeemedCodes = {}
 M.codeReqLevel = {}
+M.onlineCodes = {}
+M.onlineCodesJitterUntil = api.now() + math.random(15, 60)
 M.sessionSummons = tonumber(api.recall("qbx_aplk_summons")) or 0
 M.sessionDeliveries = tonumber(api.recall("qbx_aplk_deliveries")) or 0
 M.localClearedStage = tonumber(api.recall("qbx_aplk_story_stage")) or 0
@@ -237,6 +239,15 @@ function M.getWornGearSet(d)
     return worn
 end
 
+function M.isScytheOrMawGear(g)
+    if type(g) ~= "table" then
+        return false
+    end
+    local raw = string.lower(tostring(g.name or g.id or g.set or g.key or ""))
+    return raw:find("scythe", 1, true) ~= nil
+        or raw:find("maw", 1, true) ~= nil
+end
+
 function M.isSpecialGearPiece(g)
     if type(g) ~= "table" then
         return false
@@ -245,10 +256,11 @@ function M.isSpecialGearPiece(g)
     if rNum >= 6 then
         return true
     end
+    if M.isScytheOrMawGear(g) then
+        return true
+    end
     local raw = string.lower(tostring(g.name or g.id or g.set or g.key or ""))
-    return raw:find("scythe", 1, true) ~= nil
-        or raw:find("maw", 1, true) ~= nil
-        or raw:find("raid", 1, true) ~= nil
+    return raw:find("raid", 1, true) ~= nil
 end
 
 function M.isGearReservedForTrade(gid, g, d, wornSet)

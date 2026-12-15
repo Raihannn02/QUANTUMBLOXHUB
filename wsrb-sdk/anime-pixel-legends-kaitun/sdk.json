@@ -68,7 +68,28 @@
       "label": "Extra codes",
       "kind": "secret",
       "section": "Summons",
-      "help": "Optional extra redeem codes separated by commas (on top of built-in level-aware codes 50KCCU, 100KCCU, 150KCCU, 200KCCU, 310KCCU)."
+      "help": "Optional extra redeem codes separated by commas (on top of built-in & online level-aware codes)."
+    },
+    {
+      "key": "AutoFindCodesOnline",
+      "label": "Auto find new codes online",
+      "kind": "toggle",
+      "default": true,
+      "section": "Summons",
+      "help": "Uses the shared 30-minute QUANTUMBLOXHUB code cache with staggered startup jitter. Level-gated codes retry automatically when eligible."
+    },
+    {
+      "key": "SellPetsUpTo",
+      "label": "Auto sell spare pets up to",
+      "kind": "choice",
+      "options": [
+        "Off",
+        "Legendary",
+        "Mythical"
+      ],
+      "default": "Legendary",
+      "section": "Summons",
+      "help": "Sells spare duplicate pets for extra Gems while keeping 1 of each kind. Secret, Divine, shiny, starred, locked and equipped pets are ALWAYS protected."
     },
     {
       "key": "MainAccountUsernames",
@@ -251,6 +272,7 @@
     { "name": "SecretPets", "numeric": true },
     { "name": "BeastEggs", "numeric": true },
     { "name": "PetEggs", "numeric": true },
+    { "name": "ScytheMaw", "numeric": true },
     { "name": "MythicGear", "numeric": true },
     { "name": "Deliveries", "numeric": true }
   ],
@@ -413,12 +435,25 @@
             ]
           },
           {
-            "type": "stat",
-            "label": "Mythic+ Gear",
-            "value": "sum(MythicGear)",
-            "format": "int",
-            "sub": "Eligible unequipped pieces · {count(MythicGear > 0)|int} accounts",
-            "image": 114897583276697
+            "type": "card",
+            "title": "Scythe / Maw & Mythic+ Gear",
+            "items": [
+              {
+                "type": "stat",
+                "label": "Scythe / Maw (Secret Raid Gear)",
+                "value": "sum(ScytheMaw)",
+                "format": "int",
+                "sub": "{count(ScytheMaw > 0)|int} accounts hold Scythe/Maw",
+                "image": 114897583276697
+              },
+              {
+                "type": "stat",
+                "label": "Mythic+ Tradeable Gear",
+                "value": "sum(MythicGear)",
+                "format": "int",
+                "sub": "Unequipped Mythic/Limited/Secret/Divine · {count(MythicGear > 0)|int} accounts"
+              }
+            ]
           }
         ]
       },

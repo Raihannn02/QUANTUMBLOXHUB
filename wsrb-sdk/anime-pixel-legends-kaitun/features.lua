@@ -1,7 +1,7 @@
--- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK v2.3: 3-Pillar Secret Hunter Engine
--- Pillar 1: Secret & Divine Heroes (x50/x10/x1 Normal tier, Auto Limited banner, Active Bond Rotation, Fast Story)
--- Pillar 2: Scythe / Maw & Mythic+ Gear (Lv20+ Auto Raids, Lv15+ World Boss, 100% Scythe/Maw/Mythic+ Protection)
--- Pillar 3: Beast Eggs (Lv15+ Hourly Boss Rush with calibrated Smart Banking + 100% zero-hatch Beast Egg protection)
+-- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK v2.4: Complete 3-Pillar Secret Hunter Engine
+-- Pillar 1: Secret & Divine Heroes (x50/x10/x1 Normal tier, Auto Limited banner, Online Codes, Auto Guild + Tavern, Active Bond Rotation)
+-- Pillar 2: Scythe / Maw & Mythic+ Gear (Lv20+ Auto Raids, Lv15+ World Boss, Lv30+ Elemental Rush, 0-Gem Awakening, ScytheMaw Counter)
+-- Pillar 3: Beast Eggs (Lv15+ Hourly Bijuu Boss Rush with calibrated Smart Banking + 100% zero-hatch Beast Egg & SellPetsUpTo hygiene)
 
 local S = require("./state")
 local DATA = S.DATA
@@ -201,11 +201,58 @@ local function runAutoTutorial(d)
     end
 end
 
+local ONLINE_CODES_URL = "https://quantumbloxhub.my.id/api/sdk/apl-codes"
+local ONLINE_CODES_TTL_SEC = 1800
+
+local function refreshOnlineCodesIfDue()
+    if config.AutoFindCodesOnline == false then
+        return
+    end
+    if api.now() < (S.onlineCodesJitterUntil or 0) then
+        return
+    end
+    local nowWall = math.floor(api.time())
+    local lastTs = tonumber(api.recall("qbx_aplk_codes_ts")) or 0
+    if #S.onlineCodes == 0 then
+        local cachedRaw = api.recall("qbx_aplk_codes_cache")
+        if type(cachedRaw) == "string" and cachedRaw ~= "" then
+            local okD, arr = pcall(api.json_decode, cachedRaw)
+            if okD and type(arr) == "table" then
+                S.onlineCodes = arr
+            end
+        end
+    end
+    if lastTs > 0 and (nowWall - lastTs) < ONLINE_CODES_TTL_SEC then
+        return
+    end
+    if S.isCooling("online_codes_http") then
+        return
+    end
+    S.setCooldown("online_codes_http", 300)
+    api.remember("qbx_aplk_codes_ts", tostring(nowWall))
+    local ok, reply = pcall(api.http, {
+        url = ONLINE_CODES_URL,
+        method = "GET",
+        headers = {
+            ["Accept"] = "application/json",
+            ["x-qbh-client"] = "wsrb-sdk",
+        },
+    })
+    if ok and type(reply) == "table" and tonumber(reply.status) == 200 and type(reply.body) == "string" then
+        local okJ, parsed = pcall(api.json_decode, reply.body)
+        if okJ and type(parsed) == "table" and type(parsed.codes) == "table" then
+            S.onlineCodes = parsed.codes
+            api.remember("qbx_aplk_codes_cache", api.json_encode(parsed.codes))
+        end
+    end
+end
+
 local function runRedeemCodes(d)
     if S.isCooling("auto_codes") then
         return
     end
     S.setCooldown("auto_codes", 45)
+    refreshOnlineCodesIfDue()
     local curLv = S.getLevel(d)
     local candidates = {}
     local seen = {}
@@ -218,6 +265,9 @@ local function runRedeemCodes(d)
         end
     end
     for _, code in ipairs(DATA.BUILTIN_CODES) do
+        pushCode(code)
+    end
+    for _, code in ipairs(S.onlineCodes) do
         pushCode(code)
     end
     local extraRaw = tostring(config.ExtraCodes or "")
@@ -332,6 +382,13 @@ local function stepBattleAndMilestones(d)
                 S.activeEventKind = nil
                 S.eventStartedAt = 0
                 S.setCooldown("raid_try", 180)
+            end
+        elseif S.activeEventKind == "ELEM" then
+            if S.pendingDefeat or d.defeated == true or elapsed > 150 then
+                S.activeBattleOwner = nil
+                S.activeEventKind = nil
+                S.eventStartedAt = 0
+                S.setCooldown("elem_try", 300)
             end
         else
             -- Boss Rush Smart Banking: allow >= 20s for early wave kills unless HP <= 40% or defeated
@@ -485,7 +542,20 @@ local function stepBattleAndMilestones(d)
             end
         end
 
-        -- 4. Guild Boss & Secret Hold (Progression / Gem Farm / Basic)
+        -- 4. Elemental Rush (Lv 30+ extra resources & power without interrupting Story/Boss Rush)
+        if curLv >= 30 and not S.isCooling("elem_try") then
+            S.setCooldown("elem_try", 300)
+            local okEl, resEl = S.safeInvoke("Elem", "start", "er_puck")
+            if okEl and type(resEl) == "table" and resEl.ok == true then
+                S.eventStartedAt = api.now()
+                S.activeBattleOwner = "EVENT"
+                S.activeEventKind = "ELEM"
+                S.setStatus("Elemental Rush")
+                return
+            end
+        end
+
+        -- 5. Guild Boss & Secret Hold (Progression / Gem Farm / Basic)
         if goal ~= "secret_hunter" and not S.isCooling("event_tick") then
             S.setCooldown("event_tick", 60)
             if type(d.guild) == "string" and d.guild ~= "" then
@@ -610,7 +680,39 @@ local function stepSummonsBondsAndRewards(d)
         S.safeInvoke("Auction", "claim", "all")
     end
 
-    if type(d.guild) == "string" and d.guild ~= "" and not S.isCooling("guild_view") then
+    -- 4b. Auto Join Open Guild (0 Gems) so Secret Hunter unlocks Guild Rewards + Tavern Quests (up to 300K Gems!)
+    local inGuild = type(d.guild) == "string" and d.guild ~= ""
+    if not inGuild and not S.isCooling("auto_join_guild") then
+        S.setCooldown("auto_join_guild", 180)
+        local okBr, resBr = S.safeInvoke("Guild", "browse")
+        if okBr and type(resBr) == "table" and resBr.ok == true and type(resBr.list) == "table" then
+            local myPower = tonumber(d.power) or 0
+            local joined = false
+            for _, g in ipairs(resBr.list) do
+                if type(g) == "table" and g.id and g.mode == "open" then
+                    local cnt = tonumber(g.count) or 0
+                    local cap = tonumber(g.cap) or 60
+                    local reqPow = tonumber(g.minPower) or 0
+                    if cnt < cap and (reqPow <= 0 or myPower >= reqPow) then
+                        local okJ, resJ = S.safeInvoke("Guild", "join", g.id)
+                        if okJ and type(resJ) == "table" and resJ.ok == true then
+                            d.guild = tostring(g.id)
+                            inGuild = true
+                            joined = true
+                            break
+                        end
+                    end
+                end
+            end
+            if not joined then
+                S.setCooldown("auto_join_guild", 600)
+            end
+        else
+            S.setCooldown("auto_join_guild", 600)
+        end
+    end
+
+    if inGuild and not S.isCooling("guild_view") then
         S.setCooldown("guild_view", 55)
         local okV, resV = S.safeInvoke("Guild", "view")
         if okV and type(resV) == "table" and resV.ok == true then
@@ -637,9 +739,36 @@ local function stepSummonsBondsAndRewards(d)
                 S.safeInvoke("Guild", "claim")
             end
         end
-        if goal == "progression" then
-            for slot = 1, 4 do
-                S.safeInvoke("Tavern", "collect", slot)
+    end
+
+    -- 4c. Auto Tavern Quests (Collect + Send Bench Fighters for up to 300K Free Gems — active for ALL goals!)
+    if inGuild and not S.isCooling("tavern_tick") then
+        S.setCooldown("tavern_tick", 120)
+        for slot = 1, 4 do
+            S.safeInvoke("Tavern", "collect", slot)
+            api.wait(0.12)
+        end
+        -- Send idle bench fighters (never touches active 4-fighter team) on available Tavern slots
+        if type(d.owned) == "table" then
+            local teamSet = {}
+            for _, fid in ipairs(type(d.team) == "table" and d.team or {}) do
+                teamSet[tostring(fid)] = true
+            end
+            local bench = {}
+            for fid, _ in pairs(d.owned) do
+                if not teamSet[tostring(fid)] then
+                    table.insert(bench, tostring(fid))
+                end
+            end
+            if #bench >= 2 then
+                for idx = 1, 4 do
+                    local party = { bench[1], bench[2] }
+                    local okT, resT = S.safeInvoke("Tavern", "send", idx, party)
+                    if okT and type(resT) == "table" and resT.ok == true then
+                        break
+                    end
+                    api.wait(0.12)
+                end
             end
         end
     end
@@ -720,7 +849,8 @@ local function stepZeroGemPowerAndBagHygiene(d)
         end
     end
 
-    if goal ~= "secret_hunter" and #priorityRoster > 0 and not S.isCooling("awaken_team") then
+    -- 0-Gem Awakening (ONLY when free Awakening Medal is already owned — active for Secret Hunter too!)
+    if #priorityRoster > 0 and not S.isCooling("awaken_team") then
         S.setCooldown("awaken_team", 15)
         for _, fid in ipairs(priorityRoster) do
             if not (type(d.evo) == "table" and d.evo[fid] == true) then
@@ -885,8 +1015,11 @@ local function stepZeroGemPowerAndBagHygiene(d)
         end
     end
 
-    -- Auto Sell Spare Common/Rare/Epic/Legendary Pets for extra Gems (always keeps 1 of each kind; NEVER sells Secret/Divine/shiny/starred/locked/equipped)
-    if type(d.petBag) == "table" and not S.isCooling("sell_pets") then
+    -- Auto Sell Spare Pets up to configured SellPetsUpTo ("Off" / "Legendary" / "Mythical")
+    -- Always keeps 1 of each kind; NEVER sells Secret/Divine/shiny/starred/locked/equipped/reserved pets!
+    local sellPetMode = string.lower(tostring(config.SellPetsUpTo or "Legendary"))
+    local maxSellPetRarity = (sellPetMode == "mythical" and 5) or (sellPetMode == "legendary" and 4) or 0
+    if maxSellPetRarity > 0 and type(d.petBag) == "table" and not S.isCooling("sell_pets") then
         S.setCooldown("sell_pets", 30)
         local seenKind = {}
         if d.petId and type(d.petBag[d.petId]) == "table" and d.petBag[d.petId].id then
@@ -897,7 +1030,7 @@ local function stepZeroGemPowerAndBagHygiene(d)
             if type(p) == "table" and tostring(pid) ~= tostring(d.petId or "") then
                 local kindKey = tostring(p.id or p.name or pid)
                 local rNum = tonumber(p.r) or 1
-                local isSafeToSell = (rNum <= 4)
+                local isSafeToSell = (rNum <= maxSellPetRarity)
                     and (not p.lk)
                     and (not p.sh)
                     and ((tonumber(p.st) or 0) == 0)

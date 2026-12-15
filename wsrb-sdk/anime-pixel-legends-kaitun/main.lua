@@ -236,20 +236,26 @@ local function updateTrackStats()
     end
 
     local mythicGear = 0
+    local scytheMaw = 0
     if type(d.gear) == "table" then
         local worn = S.getWornGearSet(d)
         local pendingId = type(d.smithPending) == "table" and d.smithPending.id or nil
         for gid, piece in pairs(d.gear) do
-            if type(piece) == "table" and not piece.lk and not worn[tostring(gid)] and tostring(gid) ~= tostring(pendingId or "") then
-                local rName = string.lower(DATA.RARITY_NAMES[tonumber(piece.r) or 1] or "common")
-                if DATA.MYTHIC_PLUS_RARITY_SET[rName] or S.isSpecialGearPiece(piece) then
-                    mythicGear = mythicGear + 1
+            if type(piece) == "table" then
+                if S.isScytheOrMawGear(piece) or (tonumber(piece.r) or 0) >= 6 then
+                    scytheMaw = scytheMaw + 1
+                end
+                if not piece.lk and not worn[tostring(gid)] and tostring(gid) ~= tostring(pendingId or "") then
+                    local rName = string.lower(DATA.RARITY_NAMES[tonumber(piece.r) or 1] or "common")
+                    if DATA.MYTHIC_PLUS_RARITY_SET[rName] or S.isSpecialGearPiece(piece) then
+                        mythicGear = mythicGear + 1
+                    end
                 end
             end
         end
     end
 
-    local rareHoldings = secretFighterTotal + soulKingTotal + secretPets
+    local rareHoldings = secretFighterTotal + soulKingTotal + secretPets + scytheMaw
 
     S.setStat("Level", lv)
     S.setStat("StoryStage", storyStage)
@@ -262,6 +268,7 @@ local function updateTrackStats()
     S.setStat("SecretPets", secretPets)
     S.setStat("BeastEggs", beastEggs)
     S.setStat("PetEggs", petEggs)
+    S.setStat("ScytheMaw", scytheMaw)
     S.setStat("MythicGear", mythicGear)
     S.setStat("Deliveries", S.sessionDeliveries)
 
