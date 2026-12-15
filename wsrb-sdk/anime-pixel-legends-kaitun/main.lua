@@ -185,16 +185,30 @@ local function updateTrackStats()
     local beastEggs = math.floor(tonumber(d.beastEggs) or 0)
     local petEggs = math.floor(tonumber(d.petEggs) or 0)
 
-    local secretCopies = 0
-    local divineCopies = 0
+    local soulKingTotal = 0
+    local secretFighterTotal = 0
+    local countedOwned = {}
+    if type(d.owned) == "table" then
+        for fid, _ in pairs(d.owned) do
+            local key = tostring(fid)
+            if not countedOwned[key] then
+                countedOwned[key] = true
+                if S.resolveDivineName(fid) then
+                    soulKingTotal = soulKingTotal + 1
+                elseif S.resolveSecretFighterName(fid) then
+                    secretFighterTotal = secretFighterTotal + 1
+                end
+            end
+        end
+    end
     if type(d.dupes) == "table" then
         for fid, cnt in pairs(d.dupes) do
             local n = math.floor(tonumber(cnt) or 0)
             if n > 0 then
                 if S.resolveDivineName(fid) then
-                    divineCopies = divineCopies + n
+                    soulKingTotal = soulKingTotal + n
                 elseif S.resolveSecretFighterName(fid) then
-                    secretCopies = secretCopies + n
+                    secretFighterTotal = secretFighterTotal + n
                 end
             end
         end
@@ -204,9 +218,9 @@ local function updateTrackStats()
             local n = math.floor(tonumber(cnt) or 0)
             if n > 0 then
                 if S.resolveDivineName(pk) then
-                    divineCopies = divineCopies + n
+                    soulKingTotal = soulKingTotal + n
                 elseif S.resolveSecretFighterName(pk) then
-                    secretCopies = secretCopies + n
+                    secretFighterTotal = secretFighterTotal + n
                 end
             end
         end
@@ -235,7 +249,7 @@ local function updateTrackStats()
         end
     end
 
-    local rareHoldings = secretCopies + divineCopies + secretPets
+    local rareHoldings = secretFighterTotal + soulKingTotal + secretPets
 
     S.setStat("Level", lv)
     S.setStat("StoryStage", storyStage)
@@ -243,8 +257,8 @@ local function updateTrackStats()
     S.setStat("Gems", gems)
     S.setStat("Summons", S.sessionSummons)
     S.setStat("RareHoldings", rareHoldings)
-    S.setStat("SecretCopies", secretCopies)
-    S.setStat("DivineCopies", divineCopies)
+    S.setStat("SoulKing", soulKingTotal)
+    S.setStat("SecretFighter", secretFighterTotal)
     S.setStat("SecretPets", secretPets)
     S.setStat("BeastEggs", beastEggs)
     S.setStat("PetEggs", petEggs)

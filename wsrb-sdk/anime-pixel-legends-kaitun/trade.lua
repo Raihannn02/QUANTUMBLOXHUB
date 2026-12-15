@@ -36,6 +36,25 @@ local function splitTokens(raw)
     return out
 end
 
+local function normalizePrivateServerLink(raw)
+    local s = S.trim(tostring(raw or ""))
+    if s == "" then
+        return ""
+    end
+    if s:match("^share:") then
+        return s
+    end
+    local shareCode = s:match("[?&]code=([%w%-_]+)")
+    if shareCode and shareCode ~= "" then
+        return "share:" .. shareCode
+    end
+    local psCode = s:match("privateServerLinkCode=([%w%-_]+)")
+    if psCode and psCode ~= "" then
+        return psCode
+    end
+    return s
+end
+
 function T.getReceivers()
     local names = splitTokens(tostring(config.MainAccountUsernames or ""))
     local links = splitTokens(tostring(config.PrivateServerLinks or ""))
@@ -44,7 +63,7 @@ function T.getReceivers()
         table.insert(list, {
             username = uname,
             usernameLower = string.lower(uname),
-            psLink = links[i] or "",
+            psLink = normalizePrivateServerLink(links[i] or ""),
         })
     end
     return list
@@ -526,7 +545,11 @@ function T.step()
             S.setCooldown("leave_after_deliv", 20)
             S.tradeSession.confirmed = false
             S.setStatus("Delivery Confirmed · Returning to Farm")
-            pcall(api.rejoin)
+            if type(api.teleport_public) == "function" then
+                pcall(api.teleport_public, api.place_id())
+            else
+                pcall(api.rejoin)
+            end
             return true
         end
         return false
@@ -589,7 +612,7 @@ function T.step()
                     local retryMin = math.max(1, math.min(120, math.floor(tonumber(config.TradeRetryMinutes) or 5)))
                     S.setCooldown("trade_route_retry", retryMin * 60)
                     S.setStatus("Joining Trade Server -> " .. rec.username)
-                    local okJoin = pcall(api.join_private_server, rec.psLink)
+                    local okJoin = pcall(api.join_private_server, api.place_id(), rec.psLink, { stay = true })
                     if not okJoin then
                         T.releaseQueueSlot()
                     end

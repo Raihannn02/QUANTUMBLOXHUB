@@ -246,8 +246,8 @@
     { "name": "Gems", "numeric": true },
     { "name": "Summons", "numeric": true },
     { "name": "RareHoldings", "numeric": true },
-    { "name": "SecretCopies", "numeric": true },
-    { "name": "DivineCopies", "numeric": true },
+    { "name": "SoulKing", "numeric": true },
+    { "name": "SecretFighter", "numeric": true },
     { "name": "SecretPets", "numeric": true },
     { "name": "BeastEggs", "numeric": true },
     { "name": "PetEggs", "numeric": true },
@@ -271,10 +271,10 @@
   "track": {
     "columns": [
       "Level",
+      "StoryStage",
       "Gems",
-      "RareHoldings",
-      "SecretCopies",
-      "BeastEggs",
+      "SoulKing",
+      "SecretFighter",
       "Deliveries"
     ],
     "theme": {
@@ -364,10 +364,10 @@
           {
             "type": "stat",
             "span": 6,
-            "label": "Secret Fighter Copies",
-            "value": "sum(SecretCopies)",
+            "label": "Secret Fighters",
+            "value": "sum(SecretFighter)",
             "format": "int",
-            "sub": "{count(SecretCopies > 0)|int} accounts hold copies · Final Moon Fang · Number One Hero · Absolute Despair · Crimson Lioness",
+            "sub": "{count(SecretFighter > 0)|int} accounts hold Secret · Final Moon Fang · Number One Hero · Absolute Despair · Crimson Lioness",
             "image": 125703801858456
           },
           {
@@ -387,9 +387,9 @@
           {
             "type": "stat",
             "label": "Soul King / Divine",
-            "value": "sum(DivineCopies)",
+            "value": "sum(SoulKing)",
             "format": "int",
-            "sub": "{count(DivineCopies > 0)|int} accounts hold copies",
+            "sub": "{count(SoulKing > 0)|int} accounts hold Soul King",
             "image": 111612314676531
           },
           {
@@ -481,10 +481,10 @@
         "title": "Account Radar — Top Rare Holdings",
         "stats": [
           "Level",
+          "StoryStage",
           "Gems",
-          "RareHoldings",
-          "SecretCopies",
-          "BeastEggs",
+          "SoulKing",
+          "SecretFighter",
           "Deliveries"
         ],
         "sort": "RareHoldings",

@@ -67,6 +67,8 @@ M.codeReqLevel = {}
 M.sessionSummons = tonumber(api.recall("qbx_aplk_summons")) or 0
 M.sessionDeliveries = tonumber(api.recall("qbx_aplk_deliveries")) or 0
 M.localClearedStage = tonumber(api.recall("qbx_aplk_story_stage")) or 0
+M.storyProbed = false
+M.wasInStory = false
 M.lossStreak = 0
 M.restUntil = 0
 M.pendingDefeat = false
@@ -289,17 +291,22 @@ end
 
 function M.getWorld1StoryStage(d)
     local g = d or M.d
-    if type(g.story) ~= "table" then
-        return 0
-    end
-    local prog = g.story[1] or g.story["1"]
-    if type(prog) ~= "table" then
-        return 0
-    end
-    local cleared = 0
-    for i = 1, 60 do
-        if (tonumber(prog[i] or prog[tostring(i)]) or 0) > 0 then
-            cleared = i
+    local cleared = tonumber(M.localClearedStage) or 0
+    if type(g.story) == "table" then
+        local prog = g.story[1] or g.story["1"]
+        if type(prog) == "table" then
+            for i = 1, 60 do
+                if (tonumber(prog[i] or prog[tostring(i)]) or 0) > 0 and i > cleared then
+                    cleared = i
+                end
+            end
+        else
+            -- Flat table format: g.story[stage] = stars
+            for i = 1, 60 do
+                if (tonumber(g.story[i] or g.story[tostring(i)]) or 0) > 0 and i > cleared then
+                    cleared = i
+                end
+            end
         end
     end
     return cleared
@@ -443,18 +450,20 @@ function M.bindRemotes()
                 M.pendingDefeat = true
                 M.storyInFlightUntil = 0
                 M.d.inStory = false
-            elseif evLow == "win" or evLow == "clear" or evLow == "victory" then
+            elseif evLow == "win" or evLow == "clear" or evLow == "victory" or evLow == "story_win" or evLow == "stage_clear" or evLow == "complete" or (type(payload) == "table" and (payload.won == true or payload.win == true or payload.cleared == true)) then
                 M.pendingDefeat = false
                 M.lossStreak = 0
                 M.storyInFlightUntil = 0
                 M.d.inStory = false
-                if M.lastStartedStage and M.lastStartedStage > (M.localClearedStage or 0) then
+                M.wasInStory = false
+                if M.lastStartedStage and M.lastStartedDiff == 1 and M.lastStartedStage > (M.localClearedStage or 0) then
                     M.localClearedStage = M.lastStartedStage
                     api.remember("qbx_aplk_story_stage", tostring(M.localClearedStage))
                 end
             elseif evLow == "start" or evLow == "wave" then
                 M.pendingDefeat = false
                 M.storyInFlightUntil = api.now() + 90
+                M.wasInStory = true
             end
         end)
     end

@@ -334,9 +334,47 @@ local function stepBattleAndMilestones(d)
         end
     end
 
+    -- Detect natural Story clear when inStory transitions true -> false without defeat
+    if S.wasInStory and d.inStory == false and not S.pendingDefeat and d.defeated ~= true then
+        S.wasInStory = false
+        if S.lastStartedStage and S.lastStartedDiff == 1 and S.lastStartedStage > (S.localClearedStage or 0) then
+            S.localClearedStage = S.lastStartedStage
+            api.remember("qbx_aplk_story_stage", tostring(S.localClearedStage))
+        end
+    end
+
     local resting = api.now() < S.restUntil
     local battleStillRunning = d.inStory == true or ((S.storyInFlightUntil or 0) > api.now())
     if not resting and not battleStillRunning and S.activeBattleOwner ~= "EVENT" and not S.isCooling("auto_story") then
+        -- 1-time startup discovery if d.story wasn't replicated yet: probe next unlocked Normal stages cleanly
+        if not S.storyProbed and S.getWorld1StoryStage(d) == 0 then
+            S.storyProbed = true
+            local highestOk = 0
+            for probeSt = 1, 45 do
+                local okP, resP = S.safeInvoke("Story", "start", probeSt, 1)
+                if okP and type(resP) == "table" and resP.ok == true then
+                    highestOk = probeSt
+                    if probeSt > 1 and (probeSt - 1) > (S.localClearedStage or 0) then
+                        S.localClearedStage = probeSt - 1
+                        api.remember("qbx_aplk_story_stage", tostring(S.localClearedStage))
+                    end
+                    api.wait(0.18)
+                else
+                    break
+                end
+            end
+            if highestOk >= 1 then
+                S.activeBattleOwner = "STORY"
+                S.lastStartedStage = highestOk
+                S.lastStartedDiff = 1
+                S.storyInFlightUntil = api.now() + 90
+                S.wasInStory = true
+                d.inStory = true
+                S.setCooldown("auto_story", 15)
+                return
+            end
+        end
+
         local targetStage, diffId = pickNextStoryTarget(d)
         if d.storyAuto ~= true and not S.isCooling("story_auto_set") then
             S.setCooldown("story_auto_set", 10)
@@ -349,7 +387,12 @@ local function stepBattleAndMilestones(d)
             S.lastStartedStage = targetStage
             S.lastStartedDiff = diffId
             S.storyInFlightUntil = api.now() + 90
+            S.wasInStory = true
             d.inStory = true
+            if diffId == 1 and targetStage > 1 and (targetStage - 1) > (S.localClearedStage or 0) then
+                S.localClearedStage = targetStage - 1
+                api.remember("qbx_aplk_story_stage", tostring(S.localClearedStage))
+            end
         elseif targetStage > 1 then
             local okFb, resFb = S.safeInvoke("Story", "start", targetStage - 1, diffId)
             if okFb and type(resFb) == "table" and resFb.ok then
@@ -357,6 +400,7 @@ local function stepBattleAndMilestones(d)
                 S.lastStartedStage = targetStage - 1
                 S.lastStartedDiff = diffId
                 S.storyInFlightUntil = api.now() + 90
+                S.wasInStory = true
                 d.inStory = true
             else
                 S.setCooldown("auto_story", 25)
