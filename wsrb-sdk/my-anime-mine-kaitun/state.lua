@@ -724,18 +724,28 @@ function M.getCharRarity(name)
     if meta and meta.r then
         return meta.r
     end
-    return "Common"
+    -- Unknown newly-added game character: never classify as Common so AutoSell never trashes new update units!
+    return "Unknown"
 end
 
 function M.isRarePlus(rar)
+    if rar == "Unknown" then
+        return true
+    end
     local r = DATA.RARITY_ORDER[rar] or 1
     return r >= 6 -- Mythical / Exotic / Secret / Divine / Limited / Scaled
 end
 
 function M.getCharScore(name, lv, var, mspd)
     local meta = DATA.CHARS and DATA.CHARS[name]
-    local tier = meta and meta.t or 1
-    local rarRank = DATA.RARITY_ORDER[M.getCharRarity(name)] or 1
+    local rar = (meta and meta.r) or "Unknown"
+    local curZ = M.getZoneNum(M.getMineGame())
+    local tier = (meta and tonumber(meta.t)) or (curZ * 8)
+    if rar == "Scaled" then
+        -- Scaled miners dynamically match the player's highest unlocked zone reference power
+        tier = math.max(tier, curZ * 8)
+    end
+    local rarRank = (rar == "Unknown") and 6 or (DATA.RARITY_ORDER[rar] or 1)
     local varRank = DATA.MUTATION_ORDER[string.lower(tostring(var or "normal"))] or 1
     return tier * 10000 + rarRank * 500 + (tonumber(lv) or 1) * 20 + varRank * 40 + (tonumber(mspd) or 1) * 5
 end
