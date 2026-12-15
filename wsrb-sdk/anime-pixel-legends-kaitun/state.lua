@@ -73,6 +73,7 @@ M.lossStreak = 0
 M.restUntil = 0
 M.pendingDefeat = false
 M.activeBattleOwner = nil
+M.activeEventKind = nil
 M.eventStartedAt = 0
 
 -- Trade session runtime state (managed by trade.lua)
@@ -236,6 +237,20 @@ function M.getWornGearSet(d)
     return worn
 end
 
+function M.isSpecialGearPiece(g)
+    if type(g) ~= "table" then
+        return false
+    end
+    local rNum = tonumber(g.r) or 1
+    if rNum >= 6 then
+        return true
+    end
+    local raw = string.lower(tostring(g.name or g.id or g.set or g.key or ""))
+    return raw:find("scythe", 1, true) ~= nil
+        or raw:find("maw", 1, true) ~= nil
+        or raw:find("raid", 1, true) ~= nil
+end
+
 function M.isGearReservedForTrade(gid, g, d, wornSet)
     if type(g) ~= "table" then
         return false
@@ -254,6 +269,9 @@ function M.isGearReservedForTrade(gid, g, d, wornSet)
     local pendingId = type((d or M.d).smithPending) == "table" and (d or M.d).smithPending.id or nil
     if pendingId and tostring(pendingId) == tostring(gid) then
         return false
+    end
+    if M.isSpecialGearPiece(g) then
+        return true
     end
     local rName = DATA.RARITY_NAMES[tonumber(g.r) or 1] or "Common"
     return M.listContainsCI(config.GearRaritiesToSend, rName)
@@ -462,7 +480,7 @@ function M.bindRemotes()
                 end
             elseif evLow == "start" or evLow == "wave" then
                 M.pendingDefeat = false
-                M.storyInFlightUntil = api.now() + 90
+                M.storyInFlightUntil = api.now() + 45
                 M.wasInStory = true
             end
         end)

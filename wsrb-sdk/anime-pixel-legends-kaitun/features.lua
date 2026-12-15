@@ -1,6 +1,7 @@
--- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK v2.0: Zero-Config Secret Hunter & Progression Engine
--- Adaptive x50/x10/x1 summoning, Auto live banner, Bond Focus (+5K/15K/25K Gems), Smart Story (Normal->Hard->Nightmare),
--- Auto Crest, Auto Ramen, Pet Bag Hygiene, Weak Gear Salvage, and full Trade-to-Main item protection.
+-- QUANTUMBLOXHUB — Anime Pixel Legends KAITUN SDK v2.3: 3-Pillar Secret Hunter Engine
+-- Pillar 1: Secret & Divine Heroes (x50/x10/x1 Normal tier, Auto Limited banner, Active Bond Rotation, Fast Story)
+-- Pillar 2: Scythe / Maw & Mythic+ Gear (Lv20+ Auto Raids, Lv15+ World Boss, 100% Scythe/Maw/Mythic+ Protection)
+-- Pillar 3: Beast Eggs (Lv15+ Hourly Boss Rush with calibrated Smart Banking + 100% zero-hatch Beast Egg protection)
 
 local S = require("./state")
 local DATA = S.DATA
@@ -49,9 +50,7 @@ local function resolveActiveBannerId(d)
 end
 
 local function isRaidSetPiece(g)
-    if type(g) ~= "table" then return false end
-    local raw = string.lower(tostring(g.name or g.id or g.set or ""))
-    return raw:find("maw", 1, true) ~= nil or raw:find("scythe", 1, true) ~= nil
+    return S.isSpecialGearPiece(g)
 end
 
 local function getTeamHpRatio(d)
@@ -321,16 +320,29 @@ local function stepBattleAndMilestones(d)
         S.pendingDefeat = false
     end
 
-    -- Boss Rush Smart Banking Guard (bank pile safely when HP <= 40%, defeated, or rush timer elapsed)
+    -- Active Boss Event Smart Banking & Cleanup Guard (separates Boss Rush vs Raid cleanly)
     if S.activeBattleOwner == "EVENT" then
+        local elapsed = S.eventStartedAt > 0 and (api.now() - S.eventStartedAt) or 0
         local hpRatio = getTeamHpRatio(d)
         local unsafeHp = (hpRatio ~= nil and hpRatio <= 0.40)
-        local timedOut = S.eventStartedAt > 0 and (api.now() - S.eventStartedAt) > 150
-        if unsafeHp or S.pendingDefeat or d.defeated == true or timedOut then
-            S.safeInvoke("Rush", "leave")
-            S.activeBattleOwner = nil
-            S.eventStartedAt = 0
-            S.setCooldown("boss_rush_try", 300)
+        if S.activeEventKind == "RAID" then
+            if S.pendingDefeat or d.defeated == true or elapsed > 150 then
+                S.safeInvoke("Raid", "leave")
+                S.activeBattleOwner = nil
+                S.activeEventKind = nil
+                S.eventStartedAt = 0
+                S.setCooldown("raid_try", 180)
+            end
+        else
+            -- Boss Rush Smart Banking: allow >= 20s for early wave kills unless HP <= 40% or defeated
+            local timedOut = elapsed > 160
+            if unsafeHp or S.pendingDefeat or d.defeated == true or timedOut then
+                S.safeInvoke("Rush", "leave")
+                S.activeBattleOwner = nil
+                S.activeEventKind = nil
+                S.eventStartedAt = 0
+                S.setCooldown("boss_rush_try", 300)
+            end
         end
     end
 
@@ -367,10 +379,10 @@ local function stepBattleAndMilestones(d)
                 S.activeBattleOwner = "STORY"
                 S.lastStartedStage = highestOk
                 S.lastStartedDiff = 1
-                S.storyInFlightUntil = api.now() + 90
+                S.storyInFlightUntil = api.now() + 45
                 S.wasInStory = true
                 d.inStory = true
-                S.setCooldown("auto_story", 15)
+                S.setCooldown("auto_story", 12)
                 return
             end
         end
@@ -380,13 +392,13 @@ local function stepBattleAndMilestones(d)
             S.setCooldown("story_auto_set", 10)
             S.safeFire("Setting", "storyAuto", true)
         end
-        S.setCooldown("auto_story", 15)
+        S.setCooldown("auto_story", 12)
         local okS, resS = S.safeInvoke("Story", "start", targetStage, diffId)
         if okS and type(resS) == "table" and resS.ok then
             S.activeBattleOwner = "STORY"
             S.lastStartedStage = targetStage
             S.lastStartedDiff = diffId
-            S.storyInFlightUntil = api.now() + 90
+            S.storyInFlightUntil = api.now() + 45
             S.wasInStory = true
             d.inStory = true
             if diffId == 1 and targetStage > 1 and (targetStage - 1) > (S.localClearedStage or 0) then
@@ -399,25 +411,72 @@ local function stepBattleAndMilestones(d)
                 S.activeBattleOwner = "STORY"
                 S.lastStartedStage = targetStage - 1
                 S.lastStartedDiff = diffId
-                S.storyInFlightUntil = api.now() + 90
+                S.storyInFlightUntil = api.now() + 45
                 S.wasInStory = true
                 d.inStory = true
             else
-                S.setCooldown("auto_story", 25)
+                S.setCooldown("auto_story", 20)
             end
         else
-            S.setCooldown("auto_story", 25)
+            S.setCooldown("auto_story", 20)
         end
     end
 
-    -- Hourly Boss Rush (Smart Banking) & World Boss (Lv 20+ for Secret Hunter; Lv 15+ / S10+ for other goals)
-    -- Never interrupts active Story battles or fresh Lv 1-19 Secret Hunter bootstrap
+    -- 3-Pillar Boss Events (never interrupts active Story battles or fresh Lv 1-14 bootstrap)
+    -- Pillar 3: Lv 15+ Hourly Boss Rush (Beast Eggs + Gems, Smart Banking)
+    -- Pillar 2: Lv 15+ World Boss (World Boss Bags + Gems) & Lv 20+ Auto Raids (Scythe / Maw Secret Raid Gear!)
     local curLv = S.getLevel(d)
     local cleared = math.max(S.getWorld1StoryStage(d), tonumber(S.localClearedStage) or 0)
     local nowSec = tonumber(d.now) or api.time()
-    local eligibleForBossEvents = (curLv >= 20) or (goal ~= "secret_hunter" and (curLv >= 15 or cleared >= 10))
+    local eligibleForBossEvents = (curLv >= 15) or (goal ~= "secret_hunter" and cleared >= 10)
     if not resting and not battleStillRunning and S.activeBattleOwner ~= "EVENT" and eligibleForBossEvents then
-        -- 1. World Boss (extra Gems + World Boss Bags)
+        -- 1. Hourly Boss Rush (Lv 15+ live-verified! Primary Beast Eggs + Gems source)
+        local rushReadyAt = tonumber(d.rushClearAt) or 0
+        if curLv >= 15 and rushReadyAt <= nowSec and not S.isCooling("boss_rush_try") then
+            S.setCooldown("boss_rush_try", 60)
+            local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
+            if okBr and type(resBr) == "table" and resBr.ok == true then
+                S.eventStartedAt = api.now()
+                S.activeBattleOwner = "EVENT"
+                S.activeEventKind = "RUSH"
+                S.setStatus("Boss Rush · Hunting Beast Eggs")
+                return
+            else
+                S.setCooldown("boss_rush_try", 300)
+            end
+        end
+
+        -- 2. Auto Raids for Scythe / Maw & Secret Raid Gear (Lv 20+ for Secret Hunter & Progression, zero Gems spent!)
+        if (goal == "secret_hunter" or goal == "progression") and curLv >= 20 and not S.isCooling("raid_try") then
+            S.setCooldown("raid_try", 180)
+            local wantDiff = (curLv >= 50 and 3) or (curLv >= 35 and 2) or 1
+            local okC, resC = S.safeInvoke("Raid", "create", wantDiff, "raid_gun")
+            if not (okC and type(resC) == "table" and resC.ok == true) and wantDiff > 1 then
+                okC, resC = S.safeInvoke("Raid", "create", 1, "raid_gun")
+            end
+            if okC and type(resC) == "table" and resC.ok == true then
+                api.wait(0.35)
+                local okSt, resSt = S.safeInvoke("Raid", "start")
+                if okSt and type(resSt) == "table" and resSt.ok == true then
+                    S.eventStartedAt = api.now()
+                    S.activeBattleOwner = "EVENT"
+                    S.activeEventKind = "RAID"
+                    S.setStatus("Raid · Hunting Scythe / Gear")
+                    return
+                else
+                    -- Always clean up lobby so World Boss / Story are never blocked!
+                    S.safeInvoke("Raid", "leave")
+                    S.setCooldown("raid_try", 300)
+                end
+            else
+                if okC and type(resC) == "table" and type(resC.msg) == "string" and string.lower(resC.msg):find("already in a party", 1, true) then
+                    S.safeInvoke("Raid", "leave")
+                end
+                S.setCooldown("raid_try", 300)
+            end
+        end
+
+        -- 3. World Boss (Lv 15+ extra Gems + World Boss Bags + Rare Gear)
         if type(d.wb) == "table" and not S.isCooling("wb_try") then
             S.setCooldown("wb_try", 60)
             local okWb, resWb = S.safeInvoke("WorldBoss", "fight")
@@ -426,30 +485,9 @@ local function stepBattleAndMilestones(d)
             end
         end
 
-        -- 2. Hourly Boss Rush with Smart Banking (Lv 20+, Gems + Beast Eggs + Scrolls)
-        local rushReadyAt = tonumber(d.rushClearAt) or 0
-        if curLv >= 20 and rushReadyAt <= nowSec and not S.isCooling("boss_rush_try") then
-            S.setCooldown("boss_rush_try", 60)
-            local okBr, resBr = S.safeInvoke("Rush", "start", "bijuu")
-            if okBr and type(resBr) == "table" and resBr.ok == true then
-                S.eventStartedAt = api.now()
-                S.activeBattleOwner = "EVENT"
-                S.setStatus("Boss Rush (Smart Bank)")
-            else
-                S.setCooldown("boss_rush_try", 300)
-            end
-        end
-
-        -- 3. Progression Raids, Guild Boss & Secret Hold
+        -- 4. Guild Boss & Secret Hold (Progression / Gem Farm / Basic)
         if goal ~= "secret_hunter" and not S.isCooling("event_tick") then
             S.setCooldown("event_tick", 60)
-            if goal == "progression" and curLv >= 40 then
-                local okC = S.safeInvoke("Raid", "create", 1, "raid_gun")
-                if okC then
-                    api.wait(0.35)
-                    S.safeInvoke("Raid", "start")
-                end
-            end
             if type(d.guild) == "string" and d.guild ~= "" then
                 S.safeInvoke("Guild", "bossstart")
             end

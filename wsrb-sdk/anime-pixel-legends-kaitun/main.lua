@@ -242,7 +242,7 @@ local function updateTrackStats()
         for gid, piece in pairs(d.gear) do
             if type(piece) == "table" and not piece.lk and not worn[tostring(gid)] and tostring(gid) ~= tostring(pendingId or "") then
                 local rName = string.lower(DATA.RARITY_NAMES[tonumber(piece.r) or 1] or "common")
-                if DATA.MYTHIC_PLUS_RARITY_SET[rName] then
+                if DATA.MYTHIC_PLUS_RARITY_SET[rName] or S.isSpecialGearPiece(piece) then
                     mythicGear = mythicGear + 1
                 end
             end
