@@ -167,27 +167,45 @@ end
 local HUB_SELL_STAND_FALLBACK = vector.create(-5982.7, 503.4, -5999.9)
 local HUB_SELL_ANCHOR_FALLBACK = vector.create(-5977.7, 503.4, -5999.9)
 
-local function travelToSellStand()
+local function isParkedAtSellStand()
     local info = S.getSellStandInfo()
     if info and S.isNearSellStand(info) then
         return true
     end
     local curPos = api.position()
-    if curPos and vector.magnitude(curPos - HUB_SELL_ANCHOR_FALLBACK) <= 12 then
+    if curPos and vector.magnitude(curPos - HUB_SELL_ANCHOR_FALLBACK) <= 16 then
         return true
     end
-    -- Teleport to Hub only when not already parked near SellStand
-    S.sendGameEvent("MineTeleport", "Hub")
-    api.wait(1.0)
-    info = S.getSellStandInfo()
+    return false
+end
+
+local function isInsideHubRegion()
+    local curPos = api.position()
+    if curPos and vector.magnitude(curPos - HUB_SELL_ANCHOR_FALLBACK) <= 450 then
+        return true
+    end
+    local okInHub, attrInHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
+    return okInHub and attrInHub == true
+end
+
+local function travelToSellStand()
+    if isParkedAtSellStand() then
+        return true
+    end
+    -- Only fire MineTeleport("Hub") when actually away from Hub (avoid re-streaming Hub from Hub Spawn!)
+    if not isInsideHubRegion() then
+        S.sendGameEvent("MineTeleport", "Hub")
+        api.wait(1.8)
+    end
+    local info = S.getSellStandInfo()
     local targetStandPos = (info and info.standPos) or HUB_SELL_STAND_FALLBACK
     local targetAnchorPos = (info and info.anchorPos) or HUB_SELL_ANCHOR_FALLBACK
-    local targetRange = (info and info.range) or 14
+    local targetRange = (info and info.range) or 16
 
     local function nearTarget()
         local pos = api.position()
         if not pos then return false end
-        return vector.magnitude(pos - targetAnchorPos) <= math.max(4, targetRange - 3)
+        return vector.magnitude(pos - targetAnchorPos) <= math.max(6, targetRange - 1)
     end
 
     if nearTarget() then
@@ -196,11 +214,13 @@ local function travelToSellStand()
 
     pcall(api.place, targetStandPos)
     api.wait(0.75)
-    info = S.getSellStandInfo()
-    if info then
-        targetStandPos = info.standPos
-        targetAnchorPos = info.anchorPos
-        targetRange = info.range
+    if not nearTarget() then
+        -- Retry once in case late Hub teleport snapped position back to Hub Spawn
+        info = S.getSellStandInfo()
+        targetStandPos = (info and info.standPos) or HUB_SELL_STAND_FALLBACK
+        targetAnchorPos = (info and info.anchorPos) or HUB_SELL_ANCHOR_FALLBACK
+        pcall(api.place, targetStandPos)
+        api.wait(0.75)
     end
     return nearTarget()
 end
@@ -301,9 +321,9 @@ local function runSellPass()
         and (not isFreshBootstrapNeeded(mg))
 
     -- Anti-Rejoin & Anti-Hub-Hop Flood (cheap-scripts):
-    -- 1. If already in Hub, sell immediately. If still at Plot on Z2+ with Cash > 0, never stream the entire Hub map for < 25 items unless >= 180s elapsed.
-    local okInHub, attrInHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
-    local alreadyInHub = okInHub and attrInHub == true
+    -- 1. If already parked at Sell Stand (or inside Hub), sell immediately with zero teleport.
+    -- 2. If still at Plot on Z2+ with Cash > 0, avoid streaming the Hub map for tiny batches unless >= 180s elapsed.
+    local alreadyInHub = isParkedAtSellStand() or isInsideHubRegion()
     local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
     local sinceLastSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
     if (not alreadyInHub) and S.getZoneNum(mg) >= 2 and S.getMoney() > 0 and (not isFreshBootstrapNeeded(mg)) then
@@ -1136,9 +1156,8 @@ function F.stepSlow()
         if not S.isCooling("auto_sell") then
             local cfgIv = math.max(15, math.min(300, tonumber(120) or 120))
             local isZ1Zero = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
-            local okHubSell, attrHubSell = pcall(api.get_attribute, S.lp, "MineInTradeHub")
-            local parkedInHub = okHubSell and attrHubSell == true
-            -- When already parked at Sell Stand (zero MineTeleport / zero streaming cost), sell every 15s for 2x faster Z1-Z16 cash compounding!
+            local parkedInHub = isParkedAtSellStand() or isInsideHubRegion()
+            -- When already parked at Sell Stand / inside Hub (zero MineTeleport / zero streaming cost), sell every 15s for 8x faster Z1-Z16 cash compounding!
             local iv = isZ1Zero and 15 or (parkedInHub and math.min(cfgIv, 15) or cfgIv)
             -- Staggered Anti-Rejoin Stream Guard: wait 45-70s after join before Hub teleport so mass restarts stay at 1.0 tab
             local okUidS, uidS = pcall(api.get, S.lp, "UserId")
