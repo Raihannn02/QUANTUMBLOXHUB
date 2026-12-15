@@ -43,7 +43,7 @@
       "step": 1,
       "default": 0,
       "section": "Kaitun Auto Mode",
-      "help": "Stops upgrading miner Damage on Z1-Z12 once reached (0 = no limit; Z13-Z16 automatically unlocks full Lv 200 cap to clear late-game power gates)."
+      "help": "Stops upgrading miner Damage on Z1-Z8 once reached (0 = no limit; Z9-Z16 automatically unlocks full Lv 200 cap to clear late-game power gates)."
     },
     {
       "key": "UseFreeScrolls",
@@ -59,7 +59,7 @@
       "kind": "toggle",
       "default": true,
       "section": "Kaitun Auto Mode",
-      "help": "Uses Cash to roll Miner Mutations across all unlocked crew slots (M1-M13), automatically escalating above Target Mutation whenever a Zone MinePower gate requires higher crew DPS."
+      "help": "Uses Cash to roll Miner Mutations across all unlocked crew slots (M1-M13), automatically scaling up by zone (Z6+ Frozen -> Z9+ Nightmare -> Z11+ Unreal -> Z14+ Unleashed/Paradox) to shatter late-game MinePower & Cash gates."
     },
     {
       "key": "TargetMutation",
