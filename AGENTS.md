@@ -36,7 +36,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.0 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
-│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v14 — 1.0 Tab / Fast Z1-Z16 Burst, 100% Rewards, 24h+ Flat RAM, TradeStatus — 0 Trade)
+│   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1.7 — Zero-Config Auto Z1-Z16, Power-Gate Escalation, Equip-Before-Sell, M1-M13 Mutation, NextPRG, 1.0 Tab — 0 Trade)
 │   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v11 — 2-Way 8-Slot Swap, Crew Lock Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave, 1.0 Tab)
 │   └── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11 — sdk.json, main.lua, state.lua, data.lua, features.lua)

@@ -280,36 +280,37 @@
       "step": 1,
       "default": 0,
       "section": "Upgrades & Mutation",
-      "help": "Stops upgrading miner Damage once a miner reaches this level (0 = no limit)."
+      "help": "Stops upgrading miner Damage once a miner reaches this level (0 = no limit). Automatically unlocks Lv 200 on Zone 10+ or when blocked by a MinePower research gate."
     },
     {
       "key": "MaxWalkSpeedLevel",
       "label": "Max Walk Speed Level (0 = No Limit)",
       "kind": "number",
       "min": 0,
-      "max": 100,
+      "max": 50,
       "step": 1,
       "default": 0,
       "section": "Upgrades & Mutation",
-      "help": "Stops upgrading miner Walk Speed once a miner reaches this level (0 = no limit)."
+      "help": "Stops upgrading miner Walk Speed once a miner reaches this level (0 = server max Lv 50)."
     },
     {
       "key": "MaxMiningSpeedLevel",
       "label": "Max Mining Speed Level (0 = No Limit)",
       "kind": "number",
       "min": 0,
-      "max": 100,
+      "max": 50,
       "step": 1,
       "default": 0,
       "section": "Upgrades & Mutation",
-      "help": "Stops upgrading miner Mining Speed once a miner reaches this level (0 = no limit)."
+      "help": "Stops upgrading miner Mining Speed once a miner reaches this level (0 = server max Lv 50)."
     },
     {
       "key": "AutoRollMutation",
       "label": "Auto Roll Mutation Until Target",
       "kind": "toggle",
       "default": false,
-      "section": "Upgrades & Mutation"
+      "section": "Upgrades & Mutation",
+      "help": "Uses Cash only (0 Gems/Dice) to roll miner mutations. When blocked by a MinePower research gate, automatically expands across M1-M13 up to Unreal."
     },
     {
       "key": "TargetMutation",
@@ -346,7 +347,8 @@
         "M9",
         "M10",
         "M11",
-        "M12"
+        "M12",
+        "M13"
       ],
       "default": [
         "M1"

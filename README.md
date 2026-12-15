@@ -39,7 +39,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
 2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
-   - **My Anime Mine — `FARM SDK` (`v14`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Customizable 43-setting Farm SDK with fast Z1–Z16 progression, 100% zero-leftover reward claiming, `TradeStatus` (`Unlocked`/`Locked`) column, `Keep Money Reserve (%)`, `Max Level Caps`, `1.0 tab` bandwidth pacing, and 24h+ memory hygiene (0 Trade).
+   - **My Anime Mine — `FARM SDK` (`v15`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Customizable 43-setting Farm SDK with anti-stuck `MinePower`-gate escalation (`Lv 200` Damage + Cash-only `M1–M13` Mutation up to `Unreal`), Equip-Before-Sell protection, aligned `Lv 50` Speed/Mining server caps, Income-First Research (`16` pips/pass on Z11–Z16), Top-Tier Pickaxe filter, Auto Expand Plot, 100% zero-leftover reward claiming, `TradeStatus` (`Unlocked`/`Locked`) column, `1.0 tab` bandwidth pacing, and 24h+ memory hygiene (0 Trade).
    - **My Anime Mine — `KAITUN SDK` (`v1.7`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config autonomous Z1 → Z16 + 15K+ Gems grinder — paste `LicenseKey` and start! Features automatic `MinePower`-gate Cash mutation escalation (`Rainbow` → `Unreal`), Equip-Before-Sell protection, Cheapest-First All-Crew scaling (`Lv 50` Speed/Mining + `Lv 200` Damage), Smart Income-First Research ordering (`16` pips/pass on Z11–Z16), automatic Plot Annex expansion (`MineExpandPlot`), zero-Gem Free Summon Scroll rolling (`UseFreeScrolls`), 100% Enchanted Dice preservation by default, `Z(N) → Z(N+1) · PRG XX%` + `NextPRG` Kaitun Track Stats, and **`1.0 tab`** efficiency.
    - **My Anime Mine — `TRADE SDK` (`v11`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`Simultaneous 2-Way 8-Slot Index Ping-Pong → Smart Exact-Completion Index Rewards Claim → 8-Slot Trade Items → Auto Leave & OFF`), Crew/Hotbar Lock Guard, 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), `20m` throttled license presence ping, **`1.0 tab`** efficiency, and safe `api.finish()` handoff to a configured Finished Pool.
    - **Anime Pixel Legends — `FARM SDK` (`v11`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards with 1x cached license verification.
@@ -73,7 +73,7 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 | Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.8.11` (Farm) · `v1.4.0` (Main Trade PS) | `FARM SDK` (`v14`) · `KAITUN SDK` (`v1.7`) · `TRADE SDK` (`v11`) | `79389059854988` | `10740316645` | Active Public |
+| **My Anime Mine** | `v2.8.11` (Farm) · `v1.4.0` (Main Trade PS) | `FARM SDK` (`v15`) · `KAITUN SDK` (`v1.7`) · `TRADE SDK` (`v11`) | `79389059854988` | `10740316645` | Active Public |
 | **Anime Pixel Legends** | `v1.3.10` | `FARM SDK` (`v11`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
@@ -99,7 +99,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.4.0 — Main Acc Trade PS, Cross-Zone 8-Slot + 2-Way Swap)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.3.10)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
-│   ├── my-anime-mine/              # Farm SDK v14 (1.0 tab, fast Z1-Z16 burst, 100% rewards, 24h+ flat RAM, TradeStatus)
+│   ├── my-anime-mine/              # Farm SDK v15 (1.0 tab, power-gate anti-stuck Z1-Z16, equip-before-sell, Lv 50/200 caps, M1-M13 mutation, 100% rewards, TradeStatus)
 │   ├── my-anime-mine-kaitun/       # Kaitun SDK v1.7 (zero-config auto Z1-Z16, power-gate escalation, equip-before-sell, M1-M13 mutation, Plot Annex, 1.0 tab)
 │   ├── my-anime-mine-trade/        # Dedicated Trade SDK v11 (2-Way 8-Slot Swap, Crew Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave)
 │   └── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
