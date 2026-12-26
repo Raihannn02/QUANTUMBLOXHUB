@@ -308,7 +308,7 @@ if psCode ~= "" then
                     S.phase = posLabel
                     S.setStat("Phase", posLabel)
                     S.setStatus(posLabel .. " — Waiting PS Slot")
-                    api.wait(12)
+                    api.wait(math.max(12, math.min(45, tonumber(qData.retryAfterSec) or 12)))
                 else
                     failCount = failCount + 1
                     if failCount >= 2 then

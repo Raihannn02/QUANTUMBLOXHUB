@@ -59,6 +59,9 @@ local function createTelemetry(STATE, defaultGameId)
     local consecutiveErrors = 0
     local nextAllowedPushAt = 0
     local pendingEvents = {}
+    -- Pace requested by the server so the whole fleet stays inside the hosting quota
+    local routineNotBefore = 0
+    local eventNotBefore = 0
     local flushScheduled = false
     local httpInFlight = false
     local lastPlayersHash = ""
@@ -406,6 +409,12 @@ local function createTelemetry(STATE, defaultGameId)
             if type(rawBody) == "string" and #rawBody > 2 then
                 local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
                 if okDec and type(parsed) == "table" then
+                    local nextSec = tonumber(parsed.nextPushSec)
+                    if nextSec then
+                        nextSec = math.clamp(nextSec, MIN_INTERVAL, 900)
+                        routineNotBefore = os.clock() + nextSec
+                        eventNotBefore = os.clock() + math.max(20, nextSec / 3)
+                    end
                     if parsed.degraded == true then
                         nextAllowedPushAt = os.clock() + math.max(cfg.idleInterval, 120)
                     end
@@ -532,7 +541,7 @@ local function createTelemetry(STATE, defaultGameId)
             item.autoCompletedControls = extra.autoCompletedControls
         end
         table.insert(pendingEvents, item)
-        while #pendingEvents > 12 do
+        while #pendingEvents > 30 do
             table.remove(pendingEvents, 1)
         end
 
@@ -546,6 +555,10 @@ local function createTelemetry(STATE, defaultGameId)
                 end
                 local liveCfg = readConfig()
                 if not liveCfg or #pendingEvents == 0 then
+                    return
+                end
+                -- Not allowed yet: keep the event queued, the heartbeat loop delivers it
+                if httpInFlight or os.clock() < math.max(eventNotBefore, nextAllowedPushAt) then
                     return
                 end
                 local ev = table.remove(pendingEvents, 1)
@@ -600,10 +613,10 @@ local function createTelemetry(STATE, defaultGameId)
                 if cfg and requestFn then
                     local now = os.clock()
                     local elapsed = now - telemetry.lastPushAt
-                    local hasPendingEvent = #pendingEvents > 0
+                    local hasPendingEvent = #pendingEvents > 0 and now >= eventNotBefore
                     local dueInitial = (telemetry.lastPushAt == 0)
-                    local dueIdle = (elapsed >= cfg.idleInterval)
-                    local dueActiveCheck = (elapsed >= cfg.activeInterval) and ((now - lastCheckedAt) >= cfg.activeInterval)
+                    local dueIdle = (elapsed >= cfg.idleInterval) and now >= routineNotBefore
+                    local dueActiveCheck = now >= routineNotBefore and (elapsed >= cfg.activeInterval) and ((now - lastCheckedAt) >= cfg.activeInterval)
 
                     if (dueInitial or hasPendingEvent or dueIdle or dueActiveCheck) and not httpInFlight and now >= nextAllowedPushAt then
                         lastCheckedAt = now

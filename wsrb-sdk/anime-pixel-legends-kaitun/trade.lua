@@ -582,7 +582,7 @@ function T.step()
             else
                 local pos = (type(qData) == "table" and tonumber(qData.position)) or 2
                 S.setStatus("Trade Queue #" .. tostring(pos) .. " -> " .. receiverInServer.username)
-                S.setCooldown("trade_ask", 15)
+                S.setCooldown("trade_ask", math.max(15, math.min(45, type(qData) == "table" and tonumber(qData.retryAfterSec) or 15)))
                 return false
             end
         end
