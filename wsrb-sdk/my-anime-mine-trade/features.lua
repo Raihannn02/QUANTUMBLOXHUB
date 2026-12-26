@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB — My Anime Mine Dedicated Trade SDK Engine (v11)
+-- QUANTUMBLOXHUB — My Anime Mine Dedicated Trade SDK Engine (v12)
 -- Strict 4-Phase Priority (100% Concept Preserved — Zero Items Skipped):
 --   Phase 1: INDEX_TRADE_BACK (Accept + Simultaneous 2-Way Ping-Pong Return Per Session, Zero Leftover Units, Crew/Hotbar Lock Guard)
 --   Phase 2: CLAIM_INDEX_REWARDS (Smart Exact-Completion Sweep Across Z1-Z16 + Limited/Exclusive/Scaled Before Items)
@@ -46,24 +46,6 @@ local function listContainsCI(list, val)
         end
     end
     return false
-end
-
-local function resolveTargetPlayer()
-    local targetName = string.lower(S.trim(tostring(config.TargetUsername or "")))
-    if targetName == "" or not S.playersSvc then
-        return nil, nil
-    end
-    for _, p in ipairs(S.playersSvc:children()) do
-        if p ~= S.lp and string.lower(p:name()) == targetName then
-            local okUid, uid = pcall(function()
-                return p:get("UserId")
-            end)
-            if okUid and tonumber(uid) then
-                return tonumber(uid), p:name()
-            end
-        end
-    end
-    return nil, nil
 end
 
 local function countMapKeys(tbl)
@@ -449,6 +431,55 @@ end
 
 local doneCandidateSince = 0
 local lastConfirmRetryAt = 0
+local busyWithoutSessionSince = 0
+local lastTargetHintAt = -math.huge
+local BUSY_STUCK_SEC = 45
+
+-- Runs even when the rest of the step cannot: an unanswered request keeps this account busy for the whole server
+local function answerPendingRequest(nowT)
+    for i = #S.pendingTradeRequests, 1, -1 do
+        if nowT - (S.pendingTradeRequests[i].ReceivedAt or 0) > 25 then
+            table.remove(S.pendingTradeRequests, i)
+        end
+    end
+    if config.AutoAcceptTrade ~= true or S.currentTradeSession or #S.pendingTradeRequests == 0 then
+        return false
+    end
+    local req = table.remove(S.pendingTradeRequests, 1)
+    S.resolveTarget()
+    local accept = S.isTargetSender(req.SenderName, req.SenderUserId)
+    if accept then
+        doneCandidateSince = 0
+        S.everMetTarget = true
+        S.targetUid = S.targetUid or req.SenderUserId
+        S.targetSeenAt = nowT
+        S.lastTradeActivityAt = nowT
+    else
+        warn(string.format("[QBX-TRADE] Declined trade from %s (%s): not the configured Target Username",
+            tostring(req.SenderName), tostring(req.SenderUserId)))
+    end
+    S.sendGameEvent("MineTradeRespond", accept, req.RequestId)
+    return true
+end
+
+-- The server says we are in a trade but no session ever reached us: only a fresh join clears that state
+local function recoverStuckBusy(nowT)
+    local ok, busy = pcall(api.get_attribute, S.lp, "MineTradeBusy")
+    if not ok or busy ~= true or S.currentTradeSession or #S.pendingTradeRequests > 0 then
+        busyWithoutSessionSince = 0
+        return false
+    end
+    if busyWithoutSessionSince == 0 then
+        busyWithoutSessionSince = nowT
+    end
+    if nowT - busyWithoutSessionSince < BUSY_STUCK_SEC then
+        return false
+    end
+    busyWithoutSessionSince = 0
+    S.phase = "Rejoining (Trade Stuck)"
+    S.rejoinServer()
+    return true
+end
 
 function F.formatLiveStatus(mg)
     local p = tostring(S.phase or "Waiting Target")
@@ -463,6 +494,8 @@ function F.formatLiveStatus(mg)
         return string.format("Trade Locked (Z%d/16)", S.getZoneNum(mg))
     elseif p == "Syncing Trade" then
         return "Syncing Trade State..."
+    elseif p == "Syncing Data" then
+        return "Syncing Player Data..."
     elseif p == "Waiting Target" then
         return "Waiting Target (@" .. targetStr .. ")"
     elseif p == "Waiting Main Index" then
@@ -497,7 +530,14 @@ function F.formatLiveStatus(mg)
 end
 
 function F.step()
-    if S.licenseRevoked or S.tradeComplete or not (S.handshakeDone and S.dataReady) then
+    if S.licenseRevoked or S.tradeComplete then
+        return
+    end
+    if not (S.handshakeDone and S.dataReady) then
+        S.phase = "Syncing Data"
+        return
+    end
+    if answerPendingRequest(api.now()) or recoverStuckBusy(api.now()) then
         return
     end
 
@@ -521,30 +561,10 @@ function F.step()
         end
     end
 
-    local targetUid = resolveTargetPlayer()
+    local targetUid, otherNames = S.resolveTarget()
     local targetLower = string.lower(S.trim(tostring(config.TargetUsername or "")))
     if targetUid then
         S.everMetTarget = true
-    end
-
-    -- Prune expired pending requests (>25s)
-    for i = #S.pendingTradeRequests, 1, -1 do
-        if nowT - (S.pendingTradeRequests[i].ReceivedAt or 0) > 25 then
-            table.remove(S.pendingTradeRequests, i)
-        end
-    end
-
-    -- FIFO Accept incoming trade from TargetUsername (or any if TargetUsername is empty)
-    if config.AutoAcceptTrade == true and not S.currentTradeSession and #S.pendingTradeRequests > 0 then
-        local req = table.remove(S.pendingTradeRequests, 1)
-        local senderLower = string.lower(tostring(req.SenderName or ""))
-        if targetLower == "" or senderLower == targetLower then
-            doneCandidateSince = 0
-            S.everMetTarget = true
-            S.lastTradeActivityAt = nowT
-            S.sendGameEvent("MineTradeRespond", true, req.RequestId)
-            return
-        end
     end
 
     local indexUnits = collectEligibleIndexUnits(mg)
@@ -562,6 +582,7 @@ function F.step()
     -- If currently inside a trade session, handle it immediately (including Simultaneous 2-Way Swap!)
     if type(S.currentTradeSession) == "table" and S.currentTradeSession.SessionId then
         doneCandidateSince = 0
+        S.targetSeenAt = nowT
         if #indexUnits > 0 then
             S.phase = "Index Ping-Pong"
         elseif indexDone and S.indexRewardsSweepDone and #itemEntries > 0 then
@@ -578,6 +599,11 @@ function F.step()
         doneCandidateSince = 0
         S.waitingMainIndexSince = 0
         S.phase = "Waiting Target"
+        if nowT - lastTargetHintAt >= 60 then
+            lastTargetHintAt = nowT
+            warn(string.format("[QBX-TRADE] Target @%s is not in this server. Players here: %s",
+                targetLower, #otherNames > 0 and table.concat(otherNames, ", ") or "none"))
+        end
         return
     end
 

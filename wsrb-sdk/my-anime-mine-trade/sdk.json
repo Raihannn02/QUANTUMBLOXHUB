@@ -34,7 +34,7 @@
       "format": "username",
       "default": "",
       "section": "License & Server",
-      "help": "Bot will accept trades from and trade Index/Items to this Roblox username."
+      "help": "Main account @username (not the display name). Bot only trades with this account."
     },
     {
       "key": "PrivateServerUrl",
@@ -344,7 +344,7 @@
     "view": [
       {
         "type": "text",
-        "text": "Dedicated My Anime Mine Trade SDK v11 — 4-Phase Harvest: Simultaneous 2-Way Index Ping-Pong -> Smart Index Reward Claim -> Trade Items -> Auto Leave.",
+        "text": "Dedicated My Anime Mine Trade SDK v12 — 4-Phase Harvest: Simultaneous 2-Way Index Ping-Pong -> Smart Index Reward Claim -> Trade Items -> Auto Leave.",
         "style": {
           "color": "muted",
           "size": 13

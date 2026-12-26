@@ -1,7 +1,7 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine: Main Acc Trade (v1.4.0)
+    QUANTUMBLOXHUB — My Anime Mine: Main Acc Trade (v1.4.1)
     Track A (Windows & Mobile Executor) — Dedicated In-Game UI Module (No Web Remote Control)
-    Companion to Track B Bot Trade SDK (SDK - AM - TRADE v11) for Private Server (PS) Ping-Pong Trading.
+    Companion to Track B Bot Trade SDK (SDK - AM - TRADE v12) for Private Server (PS) Ping-Pong Trading.
 
     Key Features:
       - 100% Auto Detect Player (PS): automatically locks onto bots in the Private Server one by one.
@@ -23,7 +23,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.4.0"
+local MODULE_VERSION = "v1.4.1"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -255,6 +255,10 @@ function M.init(ctx)
     local DEFAULT_TRADE_DELAY = 1.2
     local FAST_SWAP_NEXT_DELAY = 0.65
     local PING_PONG_RETURN_WAIT = 3.2
+    local BOT_WAIT_HINT_SEC = 20
+    local BOT_SKIP_AFTER_SEC = 60
+    local BOT_SKIP_FOR_SEC = 45
+    local SESSION_STALE_SEC = 100
 
     local ALL_RARITIES = {
         "Common", "Uncommon", "Rare", "Epic", "Legendary",
@@ -483,6 +487,9 @@ function M.init(ctx)
 
     -- Active Trade Session Tracking
     local currentSession = nil
+    local lastSessionSyncAt = 0
+    local botWaitSince = {}
+    local botSkipUntil = {}
     local lastClosedSessionId = 0
     local lastClosedReason = nil
     local sessionReachedSaving = false
@@ -1050,6 +1057,7 @@ function M.init(ctx)
         end
 
         currentSession = session
+        lastSessionSyncAt = os.clock()
         sessionReadyAfterAt = os.clock() + (tonumber(session.ReadyAfter) or 0)
         sessionConfirmAfterAt = os.clock() + (tonumber(session.ConfirmAfter) or 0)
         if session.Stage == "saving" or session.Stage == "countdown" then
@@ -1126,6 +1134,10 @@ function M.init(ctx)
     end)
 
     bindGameEvent("MineTradeClosed", function(reason, sessionId)
+        -- Some closes arrive without an id: they still end the session that is open
+        if type(sessionId) ~= "number" then
+            sessionId = currentSession and currentSession.SessionId
+        end
         if type(sessionId) ~= "number" then return end
         lastClosedSessionId = math.max(lastClosedSessionId, sessionId)
         lastClosedReason = reason
@@ -1291,6 +1303,8 @@ function M.init(ctx)
             end)
         end
 
+        botWaitSince[leavingUid] = nil
+        botSkipUntil[leavingUid] = nil
         if stats.activeBotUserId == leavingUid then
             if finishedBotIds[leavingUid] then
                 stats.botsCompleted = stats.botsCompleted + 1
@@ -1406,7 +1420,14 @@ function M.init(ctx)
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             local okBot, botReason = getPlayerTradeStatus(targetPlayer)
             if not okBot then
-                setStatus(string.format("[%s] Waiting for %s: %s", batchLabel, formatPlayerTag(targetPlayer), tostring(botReason)))
+                local since = botWaitSince[targetPlayer.UserId] or os.clock()
+                botWaitSince[targetPlayer.UserId] = since
+                local waited = math.floor(os.clock() - since)
+                local hint = ""
+                if waited >= BOT_WAIT_HINT_SEC then
+                    hint = string.format(" (%ds). Set Target Username in the SDK to: %s", waited, LocalPlayer.Name)
+                end
+                setStatus(string.format("[%s] Waiting for %s: %s%s", batchLabel, formatPlayerTag(targetPlayer), tostring(botReason), hint))
                 return "wait"
             end
 
@@ -1433,11 +1454,13 @@ function M.init(ctx)
 
         if not isStillValid() then return "stopped" end
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
-            setStatus(string.format("[%s] Request timeout — retrying...", batchLabel))
+            botWaitSince[targetPlayer.UserId] = botWaitSince[targetPlayer.UserId] or os.clock()
+            setStatus(string.format("[%s] Bot did not accept. SDK Target Username must be: %s", batchLabel, LocalPlayer.Name))
             return "timeout"
         end
 
         -- 3. Stage Index units (ONLY Characters — ZERO items! Bot may simultaneously stage return units!)
+        botWaitSince[targetPlayer.UserId] = nil
         local activeSessionId = currentSession.SessionId
         sessionReachedSaving = false
         lastClosedReason = nil
@@ -1552,7 +1575,23 @@ function M.init(ctx)
     -- Main Auto Detect PS Ping-Pong Loop
     -- =========================================================================
     local function pickNextBotInPS(orderedZones)
-        local bots = getOtherPlayersInServer()
+        local bots = {}
+        local skipped = {}
+        for _, p in ipairs(getOtherPlayersInServer()) do
+            local since = botWaitSince[p.UserId]
+            if since and (os.clock() - since) >= BOT_SKIP_AFTER_SEC then
+                botSkipUntil[p.UserId] = os.clock() + BOT_SKIP_FOR_SEC
+                botWaitSince[p.UserId] = nil
+                if stats.activeBotUserId == p.UserId then
+                    stats.activeBotUserId = nil
+                end
+            end
+            table.insert((botSkipUntil[p.UserId] or 0) > os.clock() and skipped or bots, p)
+        end
+        -- An unresponsive bot must not hold up the others, but it is retried when it is the only one left
+        if #bots == 0 then
+            bots = skipped
+        end
         -- 1. Keep current locked bot if still in server
         if stats.activeBotUserId then
             local cur = findPlayerByUserId(stats.activeBotUserId)
@@ -1603,6 +1642,13 @@ function M.init(ctx)
                     task.wait(1.5)
                 elseif currentSession ~= nil then
                     -- Currently in an active trade (e.g. receiving ping-pong return or items from bot)
+                    if os.clock() - lastSessionSyncAt > SESSION_STALE_SEC then
+                        local staleSid = currentSession.SessionId
+                        lastClosedSessionId = math.max(lastClosedSessionId, staleSid)
+                        currentSession = nil
+                        lastIncomingSnapshot = nil
+                        sendGameEvent("MineTradeCancel", staleSid)
+                    end
                     setStatus("In active trade — Receiving return / bot items...")
                     task.wait(0.4)
                 elseif #pendingRequestQueue > 0 and cfg.autoAccept then

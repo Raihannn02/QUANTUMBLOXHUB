@@ -236,23 +236,63 @@ local function parsePrivateServerCode(raw)
 end
 
 local function isTargetInServer()
-    local want = string.lower(S.trim(tostring(config.TargetUsername or "")))
-    if want == "" or not S.playersSvc then
-        return false
-    end
-    for _, p in ipairs(S.playersSvc:children()) do
-        if p ~= S.lp and string.lower(p:name()) == want then
-            return true
-        end
-    end
-    return false
+    return S.resolveTarget() ~= nil
 end
+
+-- Resolve the target's UserId once so requests match even when the display name differs from the username
+local function resolveTargetUserId()
+    local name = S.trim(tostring(config.TargetUsername or ""))
+    if name == "" then
+        return
+    end
+    local memKey = "qbx_target_uid_" .. string.lower(name)
+    S.targetUid = tonumber(api.recall(memKey))
+    if S.targetUid then
+        return
+    end
+    for attempt = 1, 3 do
+        local ok, reply = pcall(api.http, {
+            url = DASHBOARD_URL .. "/api/roblox/avatar?username=" .. name,
+            method = "GET",
+            headers = { ["Accept"] = "application/json" },
+        })
+        if ok and type(reply) == "table" and tonumber(reply.status) == 200 then
+            local okDec, data = pcall(api.json_decode, reply.body)
+            local uid = okDec and type(data) == "table" and tonumber(data.userId) or nil
+            if uid then
+                S.targetUid = uid
+                api.remember(memKey, tostring(math.floor(uid)))
+                return
+            end
+        elseif ok and type(reply) == "table" and tonumber(reply.status) == 404 then
+            warn("[QBX-TRADE] Roblox username not found: @" .. name .. " (use the @username, not the display name)")
+            return
+        end
+        api.wait(attempt * 2)
+    end
+end
+resolveTargetUserId()
 
 local psCode = parsePrivateServerCode(config.PrivateServerUrl)
 local targetLowInit = string.lower(S.trim(tostring(config.TargetUsername or "")))
 local psQueueHeaders = { ["x-qbh-client"] = "wsrb-sdk" }
 if psCode ~= "" then
     S.psQueueKey = (targetLowInit ~= "" and targetLowInit or "any") .. "|" .. psCode
+end
+
+S.rejoinServer = function()
+    local lastTs = tonumber(api.recall("qbx_stuck_rejoin_ts")) or 0
+    if (api.time() - lastTs) < 300 then
+        return
+    end
+    api.remember("qbx_stuck_rejoin_ts", tostring(math.floor(api.time())))
+    warn("[QBX-TRADE] Trade state stuck on the server, rejoining")
+    if psCode ~= "" then
+        pcall(api.join_private_server, PLACE_ID, psCode)
+    else
+        pcall(api.rejoin)
+    end
+    api.wait(6)
 end
 
 S.releasePsQueue = function()
@@ -358,7 +398,7 @@ if psCode ~= "" then
 end
 
 -- 4. Strict Join Handshake (Workspace.CanLoad + RequestData.JoinHandlerReady + ConfirmLoad)
-api.spawn(function()
+local function runJoinHandshake()
     local sess = tostring(api.session())
     local canLoad = S.workspace and (S.workspace:child("CanLoad") or S.workspace:wait_for_child("CanLoad", 15))
     local reqData = remotes:child("RequestData") or remotes:wait_for_child("RequestData", 15)
@@ -387,7 +427,21 @@ api.spawn(function()
         if confirmLoad then pcall(api.fire_server, confirmLoad) end
         api.remember("qbx_mam_trade_loaded", sess)
     end
+end
+api.spawn(function()
+    -- The trade loop waits for this flag, so an error in the handshake must never leave it unset
+    local ok, err = pcall(runJoinHandshake)
+    if not ok then
+        warn("[QBX-TRADE] Join handshake error: " .. tostring(err))
+    end
     S.handshakeDone = true
+    while not S.dataReady and not S.licenseRevoked do
+        api.wait(15)
+        local reqData = remotes:child("RequestData")
+        if not S.dataReady and reqData then
+            pcall(api.fire_server, reqData)
+        end
+    end
 end)
 
 -- 5. Track Stats Updater
@@ -434,9 +488,14 @@ if api.recall("qbx_trade_finished_sess") == thisSess then
     S.tradeComplete = true
 end
 
+local lastStepError = nil
 while not S.licenseRevoked and not S.tradeComplete do
-    pcall(F.step)
+    local stepOk, stepErr = pcall(F.step)
     local nowTs = api.now()
+    if not stepOk and tostring(stepErr) ~= lastStepError then
+        lastStepError = tostring(stepErr)
+        warn("[QBX-TRADE] Step error: " .. lastStepError)
+    end
     if (nowTs - lastStatsAt) >= 3.0 then
         lastStatsAt = nowTs
         pcall(updateTrackStats)

@@ -64,6 +64,7 @@ M.releasePsQueue = function() end
 M.everMetTarget = false
 M.lastTradeActivityAt = api.now()
 M.lastIndexActivityAt = api.now()
+M.rejoinServer = function() end
 M.phase = "Waiting Target"
 M.tradeComplete = false
 
@@ -122,6 +123,70 @@ end
 
 function M.setCooldown(key, sec)
     M.cooldowns[key] = api.now() + (tonumber(sec) or 5)
+end
+
+-- Target identity is the UserId: trade requests carry the sender's display name, which can differ from the username
+M.targetUid = nil
+M.targetSeenAt = -math.huge
+M.targetListed = false
+
+local function targetLower()
+    return string.lower(M.trim(tostring(config.TargetUsername or "")))
+end
+
+local function ownUserId()
+    local ok, uid = pcall(api.get, lp, "UserId")
+    return ok and tonumber(uid) or nil
+end
+
+-- Returns the target UserId while the target is in this server, plus the names of the other players
+function M.resolveTarget()
+    local want = targetLower()
+    local others = {}
+    if want == "" then
+        return nil, others
+    end
+    local myUid = ownUserId()
+    local okList, list = pcall(function()
+        return playersSvc:children()
+    end)
+    local listedUid = nil
+    for _, p in ipairs(okList and type(list) == "table" and list or {}) do
+        -- A player can leave mid-loop, so every read is guarded on its own
+        local okName, name = pcall(function() return p:name() end)
+        local okUid, uid = pcall(function() return p:get("UserId") end)
+        name = okName and tostring(name) or ""
+        uid = okUid and tonumber(uid) or nil
+        if p ~= lp and (uid == nil or uid ~= myUid) then
+            if string.lower(name) == want or (uid ~= nil and uid == M.targetUid) then
+                M.targetUid = uid or M.targetUid
+                listedUid = M.targetUid
+            elseif name ~= "" then
+                table.insert(others, name)
+            end
+        end
+    end
+    if listedUid then
+        M.targetListed = true
+        M.targetSeenAt = api.now()
+        return listedUid, others
+    end
+    -- The player list never showed the target, but the target has been trading with us recently
+    if not M.targetListed and M.targetUid and (api.now() - M.targetSeenAt) < 600 then
+        return M.targetUid, others
+    end
+    return nil, others
+end
+
+function M.isTargetSender(name, uid)
+    if targetLower() == "" then
+        return true
+    end
+    -- Display names are not unique: a known UserId always wins over the name
+    if M.targetUid and uid then
+        return uid == M.targetUid
+    end
+    return uid == nil and string.lower(tostring(name or "")) == targetLower()
 end
 
 function M.pruneCooldowns()
