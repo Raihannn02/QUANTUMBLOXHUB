@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Clean Workspace HUD & Top-Center Runtime Pill (v4.2.0)
+    QUANTUMBLOXHUB — Clean Workspace HUD & Top-Center Runtime Pill (v4.3.0)
     Modern, clean, responsive Midnight Navy + Sky Cyan overlay using assets/logo.png.
 
     Features:
@@ -10,7 +10,9 @@
           * Compact Pill chip + adaptive UIScale on narrow split screens (0 HUD obstruction)
           * Compact single-column full Dashboard (< 640px) with 0.30 min UIScale & viewport drag-clamp
           * Ghost Mode transparency toggle in Quick-Peek for 6+ multi-tab cloud phones
-      - Single-Item Sidebar: focused "Dashboard" item + live Roblox Headshot Avatar card (Desktop).
+      - Sidebar: "Dashboard" + optional settings pages (api.addPages) + live Roblox Headshot Avatar card (Desktop).
+        Compact layout shows the same pages as a swipeable tab strip.
+      - Toast messages (api.toast) for one-shot actions and warnings.
       - Pure-Executor HUD Bridge: stats flushed strictly on executor RenderStepped thread.
       - Full STATE.connect & STATE.onCleanup teardown (0 zombie threads, 0 console errors).
 ]]
@@ -299,6 +301,265 @@ local function createHeadlessHudStub()
         isMinimized = function() return true end,
         isExpanded = function() return false end,
         onExpand = noop,
+        toast = noop,
+    }
+end
+
+-- Settings pages: adds nav items below "Dashboard" (wide) or a tab strip (compact) and one
+-- scrolling page area. `render(view, pageId)` fills view.frame; it runs again on layout change.
+local function attachPages(d, pageList, render)
+    local STATE, card, sidebar, content = d.STATE, d.card, d.sidebar, d.content
+    local SCROLLBAR = 6
+    local current = "dashboard"
+    local renderedFor = nil
+    local items = {}
+
+    local navScroll = Instance.new("ScrollingFrame")
+    navScroll.Name = "SettingsNav"
+    navScroll.Size = UDim2.new(1, -18, 1, -(88 + 74))
+    navScroll.Position = UDim2.fromOffset(12, 88)
+    navScroll.BackgroundTransparency = 1
+    navScroll.BorderSizePixel = 0
+    navScroll.ScrollBarThickness = 2
+    navScroll.ScrollBarImageColor3 = COLORS.Border
+    navScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+    navScroll.CanvasSize = UDim2.fromOffset(0, #pageList * 33)
+    navScroll.Parent = sidebar
+
+    local strip = Instance.new("ScrollingFrame")
+    strip.Name = "SettingsTabs"
+    strip.Size = UDim2.new(1, -28, 0, 32)
+    strip.Position = UDim2.fromOffset(14, d.TOPBAR_H + 6)
+    strip.BackgroundTransparency = 1
+    strip.BorderSizePixel = 0
+    strip.ScrollBarThickness = 0
+    strip.ScrollingDirection = Enum.ScrollingDirection.X
+    strip.Visible = false
+    strip.Parent = card
+
+    local page = Instance.new("Frame")
+    page.Name = "SettingsPage"
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.Parent = card
+
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1, 0, 0, 24)
+    title.BackgroundTransparency = 1
+    applyFont(title, FONTS.Bold, 20, COLORS.TextPrimary)
+    title.TextXAlignment = Enum.TextXAlignment.Left
+    title.Parent = page
+
+    local sub = Instance.new("TextLabel")
+    sub.Size = UDim2.new(1, 0, 0, 16)
+    sub.Position = UDim2.fromOffset(0, 26)
+    sub.BackgroundTransparency = 1
+    applyFont(sub, FONTS.Medium, 11, COLORS.TextMuted)
+    sub.TextXAlignment = Enum.TextXAlignment.Left
+    sub.TextTruncate = Enum.TextTruncate.AtEnd
+    sub.Parent = page
+
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = "SettingsScroll"
+    scroll.BackgroundTransparency = 1
+    scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = SCROLLBAR
+    scroll.ScrollBarImageColor3 = COLORS.AccentCyan
+    scroll.ScrollingDirection = Enum.ScrollingDirection.Y
+    scroll.Parent = page
+
+    local function paintNav()
+        local compact = d.isCompact()
+        for id, it in pairs(items) do
+            local on = id == current
+            for _, b in ipairs({ it.nav, it.tab }) do
+                b.button.BackgroundTransparency = on and 0 or 1
+                b.button.TextColor3 = on and COLORS.TextPrimary or COLORS.TextMuted
+                b.stroke.Transparency = on and 0.45 or 1
+            end
+        end
+        d.dashNavBtn.BackgroundTransparency = current == "dashboard" and 0 or 1
+        d.dashStroke.Transparency = current == "dashboard" and 0.45 or 1
+        d.navAccent.Visible = current == "dashboard"
+        strip.Visible = compact
+        d.pageTitle.Visible = not compact
+    end
+
+    local function show(id)
+        current = id
+        local isDash = id == "dashboard"
+        content.Visible = isDash
+        page.Visible = not isDash
+        paintNav()
+        if isDash then
+            return
+        end
+        local compact = d.isCompact()
+        local width
+        if compact then
+            width = d.COMPACT_W - 28
+            page.Size = UDim2.new(1, -28, 1, -(d.TOPBAR_H + 54))
+            page.Position = UDim2.fromOffset(14, d.TOPBAR_H + 44)
+            scroll.Size = UDim2.fromScale(1, 1)
+            scroll.Position = UDim2.fromOffset(0, 0)
+        else
+            width = d.WIDE_W - (d.SIDEBAR_W + 36)
+            page.Size = UDim2.new(1, -(d.SIDEBAR_W + 36), 1, -(d.TOPBAR_H + 26))
+            page.Position = UDim2.fromOffset(d.SIDEBAR_W + 18, d.TOPBAR_H + 16)
+            scroll.Size = UDim2.new(1, 0, 1, -52)
+            scroll.Position = UDim2.fromOffset(0, 52)
+        end
+        title.Visible = not compact
+        sub.Visible = not compact
+        for _, p in ipairs(pageList) do
+            if p.id == id then
+                title.Text = p.title
+                sub.Text = p.sub or ""
+            end
+        end
+        local key = id .. (compact and ":c" or ":w")
+        if renderedFor ~= key then
+            renderedFor = key
+            render({ frame = scroll, width = width - SCROLLBAR - 6, compact = compact }, id)
+        end
+    end
+
+    local function navButton(parent, text, x, y, w, h, align)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.fromOffset(w, h)
+        b.Position = UDim2.fromOffset(x, y)
+        b.BackgroundColor3 = COLORS.CardHover
+        b.BackgroundTransparency = 1
+        b.BorderSizePixel = 0
+        b.AutoButtonColor = false
+        b.Text = text
+        applyFont(b, FONTS.SemiBold, 12, COLORS.TextMuted)
+        b.TextXAlignment = align
+        b.Parent = parent
+        addCorner(b, 8)
+        return { button = b, stroke = addStroke(b, COLORS.AccentCyan, 1, 1) }
+    end
+
+    local tabX = 0
+    local function addItem(id, text, index)
+        local it = {}
+        if index then
+            it.nav = navButton(navScroll, "    " .. text, 1, (index - 1) * 33 + 1, d.SIDEBAR_W - 28, 30, Enum.TextXAlignment.Left)
+            it.badge = Instance.new("TextLabel")
+            it.badge.Size = UDim2.fromOffset(34, 30)
+            it.badge.Position = UDim2.new(1, -42, 0, 0)
+            it.badge.BackgroundTransparency = 1
+            it.badge.Text = ""
+            applyFont(it.badge, FONTS.Bold, 11, COLORS.Success)
+            it.badge.TextXAlignment = Enum.TextXAlignment.Right
+            it.badge.Parent = it.nav.button
+        end
+        local w = #text * 8 + 26
+        it.tab = navButton(strip, text, tabX + 1, 1, w, 30, Enum.TextXAlignment.Center)
+        it.nav = it.nav or it.tab
+        tabX = tabX + w + 5
+        items[id] = it
+        STATE.connect(it.tab.button.MouseButton1Click, function() show(id) end)
+        if index then
+            STATE.connect(it.nav.button.MouseButton1Click, function() show(id) end)
+        end
+    end
+    addItem("dashboard", "Dashboard", nil)
+    for i, p in ipairs(pageList) do
+        addItem(p.id, p.title, i)
+    end
+    strip.CanvasSize = UDim2.fromOffset(tabX, 0)
+
+    local dashHit = Instance.new("TextButton")
+    dashHit.Size = UDim2.fromScale(1, 1)
+    dashHit.BackgroundTransparency = 1
+    dashHit.Text = ""
+    dashHit.Parent = d.dashNavBtn
+    STATE.connect(dashHit.MouseButton1Click, function() show("dashboard") end)
+
+    d.restoreBtn.Text = "Open Dashboard & Settings"
+    d.setLayoutListener(function() show(current) end)
+    show("dashboard")
+
+    return {
+        show = show,
+        setBadge = function(id, count)
+            local it = items[id]
+            if it and it.badge then
+                it.badge.Text = count > 0 and tostring(count) .. " on" or ""
+            end
+        end,
+    }
+end
+
+-- Small message at the bottom of the screen. push() only queues, so it is safe from any thread;
+-- flush() runs on the executor RenderStepped loop.
+local function createToast(screenGui, getViewportSize)
+    local queue, hideAt = {}, 0
+    local box, titleLbl, bodyLbl
+
+    local function build()
+        box = Instance.new("Frame")
+        box.Name = "Toast"
+        box.AnchorPoint = Vector2.new(0.5, 1)
+        box.Position = UDim2.new(0.5, 0, 1, -18)
+        box.BackgroundColor3 = COLORS.Surface
+        box.BorderSizePixel = 0
+        box.ZIndex = 20
+        box.Parent = screenGui
+        addCorner(box, 10)
+        addStroke(box, COLORS.AccentCyan, 1.2, 0.4)
+        titleLbl = Instance.new("TextLabel")
+        titleLbl.Size = UDim2.new(1, -24, 0, 16)
+        titleLbl.Position = UDim2.fromOffset(12, 7)
+        bodyLbl = Instance.new("TextLabel")
+        bodyLbl.Size = UDim2.new(1, -24, 1, -28)
+        bodyLbl.Position = UDim2.fromOffset(12, 23)
+        applyFont(titleLbl, FONTS.Bold, 12, COLORS.AccentCyan)
+        applyFont(bodyLbl, FONTS.Medium, 11, COLORS.TextSecondary)
+        for _, l in ipairs({ titleLbl, bodyLbl }) do
+            l.BackgroundTransparency = 1
+            l.TextWrapped = true
+            l.ZIndex = 21
+            l.TextXAlignment = Enum.TextXAlignment.Left
+            l.TextYAlignment = Enum.TextYAlignment.Top
+            l.Parent = box
+        end
+    end
+
+    return {
+        push = function(titleText, bodyText, seconds)
+            if #queue < 5 then
+                table.insert(queue, {
+                    title = tostring(titleText or ""),
+                    body = tostring(bodyText or ""),
+                    time = math.clamp(tonumber(seconds) or 3, 2, 8),
+                })
+            end
+        end,
+        flush = function(now)
+            if now < hideAt then
+                return
+            end
+            local item = table.remove(queue, 1)
+            if not item then
+                if box and box.Visible then
+                    box.Visible = false
+                end
+                return
+            end
+            if not box then
+                build()
+            end
+            local vp = getViewportSize()
+            local w = math.clamp(vp.X - 20, 160, 340)
+            local lines = math.clamp(math.ceil(#item.body * 6.4 / (w - 24)), 1, 4)
+            box.Size = UDim2.fromOffset(w, 32 + lines * 14)
+            titleLbl.Text = item.title
+            bodyLbl.Text = item.body
+            box.Visible = true
+            hideAt = now + item.time
+        end,
     }
 end
 
@@ -505,7 +766,7 @@ function HUD.create(STATE, UI, opts)
     navHeading.TextXAlignment = Enum.TextXAlignment.Left
     navHeading.Parent = sidebar
 
-    -- Single Menu Item: Dashboard
+    -- Menu Item: Dashboard (settings pages are added below it by attachPages)
     local dashNavBtn = Instance.new("Frame")
     dashNavBtn.Name = "DashboardNavItem"
     dashNavBtn.Size = UDim2.new(1, -24, 0, 44)
@@ -514,7 +775,7 @@ function HUD.create(STATE, UI, opts)
     dashNavBtn.BorderSizePixel = 0
     dashNavBtn.Parent = sidebar
     addCorner(dashNavBtn, 10)
-    addStroke(dashNavBtn, COLORS.AccentCyan, 1, 0.45)
+    local dashStroke = addStroke(dashNavBtn, COLORS.AccentCyan, 1, 0.45)
 
     local navAccent = Instance.new("Frame")
     navAccent.Size = UDim2.new(0, 3, 0, 22)
@@ -1039,6 +1300,7 @@ function HUD.create(STATE, UI, opts)
     local ghostMode = false
     local compactCardActive = nil
     local compactPillActive = nil
+    local layoutListener = nil
     local expandListeners = {}
     local savedWidePos = card.Position
     local savedMiniPos = UDim2.new(0.5, 0, 0, 6)
@@ -1153,6 +1415,9 @@ function HUD.create(STATE, UI, opts)
         end
         if not minimized then
             card.Size = UDim2.fromOffset(activeCardW, activeCardH)
+        end
+        if layoutListener then
+            layoutListener()
         end
     end
 
@@ -1435,6 +1700,8 @@ function HUD.create(STATE, UI, opts)
         end
     end)
 
+    local toast = createToast(screenGui, getViewportSize)
+
     -- Pure-Executor HUD Bridge State (flushed strictly on executor RenderStepped)
     local pendingTiles = nil
     local tilesDirty = false
@@ -1454,6 +1721,8 @@ function HUD.create(STATE, UI, opts)
         end
         frames = frames + 1
         local now = os.clock()
+
+        toast.flush(now)
 
         if pendingVersion ~= nil and pendingVersion ~= appliedVersion then
             appliedVersion = pendingVersion
@@ -1594,6 +1863,42 @@ function HUD.create(STATE, UI, opts)
         if type(fn) == "function" then
             table.insert(expandListeners, fn)
         end
+    end
+
+    -- Queued and shown from RenderStepped, so game-module threads may call it
+    api.toast = toast.push
+
+    api.theme = {
+        COLORS = COLORS,
+        FONTS = FONTS,
+        addCorner = addCorner,
+        addStroke = addStroke,
+        applyFont = applyFont,
+    }
+
+    -- pageList: { { id =, title =, sub = } }; render(view, pageId) fills view.frame
+    function api.addPages(pageList, render)
+        return attachPages({
+            STATE = STATE,
+            card = card,
+            sidebar = sidebar,
+            content = content,
+            pageTitle = pageTitle,
+            dashNavBtn = dashNavBtn,
+            dashStroke = dashStroke,
+            navAccent = navAccent,
+            restoreBtn = restoreBtn,
+            WIDE_W = WIDE_W,
+            COMPACT_W = COMPACT_W,
+            SIDEBAR_W = SIDEBAR_W,
+            TOPBAR_H = TOPBAR_H,
+            isCompact = function()
+                return compactCardActive == true
+            end,
+            setLayoutListener = function(fn)
+                layoutListener = fn
+            end,
+        }, pageList, render)
     end
 
     return api

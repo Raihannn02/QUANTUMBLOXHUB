@@ -270,7 +270,7 @@ local function launchVerifiedGame()
         return
     end
 
-    -- Shared Telemetry Sender (adaptive heartbeat + piggybacked Remote Config sync)
+    -- Shared Telemetry Sender (adaptive heartbeat)
     local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
     if okTel and type(createTelemetry) == "function" then
         STATE.telemetry = createTelemetry(STATE, entry.id)
@@ -287,6 +287,13 @@ local function launchVerifiedGame()
     local okHud, HUD = pcall(fetchModule, "core/hud.lua")
     if not okHud then
         HUD = nil
+    end
+
+    -- In-game settings pages + per-account settings file (only the HUD-controlled farm modules use it)
+    local Settings = nil
+    if entry.minimalistHud == true then
+        local okSettings, loaded = pcall(fetchModule, "core/settings.lua")
+        Settings = okSettings and loaded or nil
     end
 
     -- Muat & Inisialisasi Modul Map Terisolasi
@@ -307,6 +314,7 @@ local function launchVerifiedGame()
             WindUI = WindUI,
             Telemetry = STATE.telemetry,
             HUD = HUD,
+            Settings = Settings,
             version = entry.version or HUB_VERSION,
             gameEntry = entry,
             debug = true,

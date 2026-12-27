@@ -24,6 +24,230 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
 
+-- =============================================================================
+-- In-game HUD settings (rendered and saved by core/settings.lua).
+-- Keys are the ones applyControls reads. zoneOptions() returns the live zone list.
+-- =============================================================================
+local function buildSettingsSchema(zoneOptions)
+    local RARITIES = { "Common", "Uncommon", "Rare", "Epic", "Legendary", "Mythical", "Exotic", "Limited", "Exclusive", "Scaled" }
+    local function zoneKey(text)
+        if string.lower(text) == "all zones" or string.upper(text) == "ALL" then
+            return "ALL"
+        end
+        local n = text:match("(%d+)")
+        return n and ("Z" .. n) or ""
+    end
+    local function rarityName(text)
+        return string.lower(text) == "mythic" and "Mythical" or text
+    end
+    local function tiers(names, firstTier)
+        local out = {}
+        for i, name in ipairs(names) do
+            out[i] = { value = name, label = name .. " (tier " .. (firstTier + i - 1) .. ")" }
+        end
+        return out
+    end
+    local function minerSlots()
+        local out = {}
+        for i = 1, 12 do
+            out[i] = "M" .. i
+        end
+        return out
+    end
+    local ENCHANTS = {}
+    for name, tier in ("Blazing1 Glacial2 Quaking3 Surging4 Radiant5 Thundering6 Cataclysmic7 Sundering8 Timeless9 Sovereign10 Spellbound10 Eclipsing11 Colossal12 Worldforged13 Starfall14 Cosmic15"):gmatch("(%a+)(%d+)") do
+        table.insert(ENCHANTS, { value = name, label = name .. " (tier " .. tier .. ")" })
+    end
+
+    return {
+        { id = "trade", title = "Trade", sub = "Target player, Auto Trade Index and Auto Trade Items", sections = {
+            { title = "Target", fields = {
+                { kind = "player", key = "targetPlayer", label = "Target Player", desc = "Type a username or tap a player in this server.", placeholder = "Username" },
+                { kind = "toggle", key = "autoDetectPrivateServerPlayer", label = "Auto Detect Player (Private Server)", desc = "Finds the trade-open player by itself and ignores Target Player. Also accepts and confirms that player's trades." },
+                { kind = "toggle", key = "autoAcceptTrade", label = "Auto Accept Trade", desc = "Accepts trade requests from the target player." },
+                { kind = "toggle", key = "autoReady", label = "Auto Ready & Confirm", desc = "Presses Ready and Confirm once the items are in the trade." },
+                { kind = "choice", key = "tradePriority", label = "Trade Priority", desc = "Which one runs first when Index and Items are both on.", default = "index_first", options = {
+                    { value = "index_first", label = "Index first" }, { value = "item_first", label = "Items first" } } },
+            } },
+            { title = "Auto Trade Index", fields = {
+                { kind = "toggle", key = "autoTradeIndex", label = "Auto Trade Index", desc = "Sends owned units that match the zones and rarities below, up to 8 slots per trade." },
+                { kind = "multi", key = "tradeIndexZones", label = "Zones", desc = "Nothing is sent until you pick at least one zone.", options = function()
+                    local list = zoneOptions()
+                    table.insert(list, 1, { value = "ALL", label = "All Zones" })
+                    return list
+                end, normalize = zoneKey, all = "ALL" },
+                { kind = "multi", key = "rarityFilters", label = "Unit Rarities", desc = "Leave empty to send every rarity.", options = RARITIES, normalize = rarityName, empty = "All rarities" },
+                { kind = "choice", key = "tradeIndexAmountMode", label = "Amount Per Unit", default = "1", options = {
+                    { value = "1", label = "1 of each" }, { value = "custom", label = "Custom amount" }, { value = "all", label = "All owned" } } },
+                { kind = "number", key = "tradeIndexAmount", label = "Custom Amount", desc = "Used when Amount Per Unit is Custom amount.", min = 1, max = 999, default = 1 },
+                { kind = "toggle", key = "autoClaimIndexRewards", label = "Auto Claim Index Rewards", desc = "Claims unlocked Index milestone rewards." },
+            } },
+            { title = "Auto Trade Items", fields = {
+                { kind = "toggle", key = "autoTradeItems", label = "Auto Trade Items", desc = "Sends the items selected below to the target player." },
+                { kind = "items", key = "tradeItemRules", label = "Items To Send", desc = "Tap an item to select it. All sends the whole stock.", max = 60, options = {
+                    "Gems", "Enchanted Dice", "Summon Scroll", "Godly Dice", "Halloween Dice", "Mega Scroll", "Ace Key", "Gear Key", "Food Key",
+                    "Ore Elixir I", "Ore Elixir II", "Ore Elixir III", "Character Luck Potion", "Character Luck Potion II", "Ore Luck Potion", "Ore Luck Potion II",
+                    "Mutation Luck Potion I", "Mutation Luck Potion II", "Mutation Luck Potion III", "Enchant Luck Potion", "Mythic Luck Potion",
+                    "Haste Potion", "Haste Potion II", "Crit Elixir", "Crit Elixir II", "Extra Token Potion" } },
+            } },
+        } },
+        { id = "mining", title = "Mining", sub = "Rocks, chest and crew focus", sections = {
+            { title = "Mining Farm", fields = {
+                { kind = "toggle", key = "autoTapRock", label = "Auto Tap Rocks (Any Distance)", desc = "Taps the rocks on your plot from anywhere." },
+                { kind = "choice", key = "tapTarget", label = "Tap Target", default = "lowest_hp", options = {
+                    { value = "lowest_hp", label = "Lowest HP" }, { value = "highest_hp", label = "Highest HP" } } },
+                { kind = "number", key = "tapIntervalSec", label = "Tap Interval", min = 0.2, max = 5, step = 0.1, decimals = 1, unit = "s", default = 0.5 },
+                { kind = "toggle", key = "autoTakeChest", label = "Auto Take Chest (Remote)", desc = "Collects ores and units from your plot chest from anywhere." },
+                { kind = "number", key = "takeChestIntervalSec", label = "Take Chest Interval", min = 1, max = 60, unit = "s", default = 5 },
+                { kind = "toggle", key = "autoFocusCrew", label = "Auto Focus Crew on Special Rocks", desc = "Sends all miners to Motherlode, Colossus and special rocks." },
+                { kind = "toggle", key = "autoCompleteTutorial", label = "Auto Tutorial (New Accounts)", desc = "Completes the starting tutorial on a new account." },
+            } },
+        } },
+        { id = "sell", title = "Sell", sub = "Ores, junk and bag characters", sections = {
+            { title = "Auto Sell", fields = {
+                { kind = "toggle", key = "autoSellOres", label = "Auto Sell Ores (Hub Hop)", desc = "Goes to the Sell Stand, sells the ores and comes back." },
+                { kind = "number", key = "sellIntervalSec", label = "Sell Interval", min = 5, max = 120, step = 5, unit = "s", default = 10 },
+                { kind = "toggle", key = "stayAtSellStand", label = "Stay at Sell Stand", desc = "Stays at the Sell Stand. Auto Tap keeps working." },
+                { kind = "toggle", key = "autoSellJunk", label = "Also Sell Crate Junk" },
+            } },
+            { title = "Characters", fields = {
+                { kind = "toggle", key = "autoSellUnits", label = "Also Sell Bag Characters", desc = "Sells bag characters of the rarities selected below." },
+                { kind = "multi", key = "sellCharacterRarities", label = "Character Rarities To Sell", desc = "No character is sold until you pick a rarity.", options = RARITIES, normalize = rarityName },
+                { kind = "toggle", key = "protectUpgradedUnits", label = "Keep Leveled / Mutated Characters", desc = "Never sells leveled, mutated, shiny, warped or Slot Bar units.", default = true, guard = true },
+                { kind = "toggle", key = "pauseSellDuringTrade", label = "Pause Selling During Trades", default = true, guard = true },
+            } },
+        } },
+        { id = "crew", title = "Crew", sub = "Miners, pickaxes, upgrades and mutations", sections = {
+            { title = "Crew Management", fields = {
+                { kind = "toggle", key = "autoEquipBestMiners", label = "Auto Equip Best Miners" },
+                { kind = "number", key = "equipBestIntervalSec", label = "Equip Best Interval", min = 5, max = 120, step = 5, unit = "s", default = 15 },
+                { kind = "action", key = "equipBestNowNonce", label = "Equip Best Miners Now", button = "Equip" },
+                { kind = "action", key = "previewBetterMinerNonce", label = "Preview Better Miner", desc = "Shows your strongest unequipped miner. Changes nothing.", button = "Preview" },
+                { kind = "toggle", key = "autoBuyPickaxes", label = "Auto Buy Selected Pickaxes" },
+                { kind = "multi", key = "pickaxesToBuy", label = "Pickaxes To Buy", options = {
+                    "Stone Pickaxe", "Iron Pickaxe", "Gold Pickaxe", "Quartz Pickaxe", "Sapphire Pickaxe", "Sapphire Quartz Pickaxe", "Tidehook Pickaxe",
+                    "Emerald Pickaxe", "Ruby Pickaxe", "Sunstone Pickaxe", "Riftcleaver Pickaxe", "Topaz Pickaxe", "Dawnwing Pickaxe", "Chrysoberyl Pickaxe",
+                    "Sunwheel Pickaxe", "Zircon Pickaxe", "Thundercoil Pickaxe", "Rhodolite Pickaxe", "Heartpiercer Pickaxe", "Anvilheart Pickaxe",
+                    "Soulflare Pickaxe", "Lanternfang Pickaxe", "Gloomwing Pickaxe", "Koifin Pickaxe", "Foxfire Pickaxe", "Dragonrise Pickaxe",
+                    "Anchorfluke Pickaxe", "Nightcross Pickaxe", "Krakenmaw Pickaxe", "Glasswing Pickaxe", "Snapjaw Pickaxe", "Lotusbloom Pickaxe",
+                    "Floebreaker Pickaxe", "Rimecutter Pickaxe", "Wintercrown Pickaxe" } },
+                { kind = "number", key = "maxOwnedPerPickaxe", label = "Max Owned Per Pickaxe", min = 1, max = 30, default = 8 },
+                { kind = "toggle", key = "autoEquipBestPickaxes", label = "Auto Equip Best Pickaxes", desc = "Gives your best pickaxes to the placed miners." },
+                { kind = "toggle", key = "smartGrowthTrainOne", label = "Smart Growth (Train One Miner)", desc = "Upgrades your strongest miner first." },
+                { kind = "toggle", key = "autoEquipBestAces", label = "Auto Equip Best Aces + Ace Keys (Z13+)" },
+            } },
+            { title = "Auto Upgrade (Cheapest First)", fields = {
+                { kind = "toggle", key = "upgradeDamage", label = "Upgrade Damage" },
+                { kind = "number", key = "maxDamageLevel", label = "Max Damage Level", min = 0, max = 200, step = 5, zero = "No limit", default = 0 },
+                { kind = "toggle", key = "upgradeWalkSpeed", label = "Upgrade Walk Speed" },
+                { kind = "number", key = "maxWalkSpeedLevel", label = "Max Walk Speed Level", min = 0, max = 100, step = 5, zero = "No limit", default = 0 },
+                { kind = "toggle", key = "upgradeMiningSpeed", label = "Upgrade Mining Speed" },
+                { kind = "number", key = "maxMiningSpeedLevel", label = "Max Mining Speed Level", min = 0, max = 100, step = 5, zero = "No limit", default = 0 },
+                { kind = "number", key = "keepMoneyReservePct", label = "Keep Money Reserve", desc = "Part of your cash the upgrades never spend.", min = 0, max = 90, step = 5, unit = "%", default = 0 },
+            } },
+            { title = "Mutation Roll", fields = {
+                { kind = "toggle", key = "autoRollMutation", label = "Auto Roll Until Target", desc = "Needs a target mutation and at least one miner slot." },
+                { kind = "choice", key = "targetMutation", label = "Target Mutation (Or Better)", clearable = true, open = true,
+                    options = tiers({ "Bronze", "Diamond", "Platinum", "Rainbow", "Frozen", "Inferno", "Nightmare", "Unreal", "Unleashed", "Paradox" }, 2) },
+                { kind = "multi", key = "minerSlotsToRoll", label = "Miner Slots To Roll", options = minerSlots() },
+            } },
+        } },
+        { id = "summon", title = "Summon", sub = "Summon scrolls and enchants", sections = {
+            { title = "Summon & Enchant", fields = {
+                { kind = "toggle", key = "autoSummon", label = "Auto Summon (Uses Scrolls)" },
+                { kind = "toggle", key = "rollSummonX10", label = "Roll / Summon x10", desc = "Uses x10 when the game allows it and you own at least 10." },
+                { kind = "toggle", key = "autoRollEnchant", label = "Auto Roll Enchant Until Target", desc = "Rolls Enchanted Dice until the target enchant below." },
+                { kind = "choice", key = "targetEnchant", label = "Target Enchant (Or Better)", clearable = true, open = true, options = ENCHANTS },
+                { kind = "toggle", key = "autoEquipBestEnchants", label = "Auto Equip Best Enchants" },
+            } },
+        } },
+        { id = "progress", title = "Progress", sub = "Research, zones, plot and travel", sections = {
+            { title = "Research", fields = {
+                { kind = "toggle", key = "autoResearch", label = "Auto Research (Cheapest First)" },
+                { kind = "toggle", key = "autoUpgradeTapPower", label = "Auto Upgrade Tap Power" },
+                { kind = "toggle", key = "autoBuyMinerSlots", label = "Auto Buy Miner Slots" },
+            } },
+            { title = "Zones", fields = {
+                { kind = "toggle", key = "autoUnlockBestZone", label = "Auto Unlock & Move To Best Zone" },
+                { kind = "toggle", key = "autoColossusMaxLevel", label = "Auto Colossus (Max Level)" },
+                { kind = "choice", key = "travelZone", label = "Travel Zone", default = "Z1", options = zoneOptions, normalize = zoneKey, open = true },
+                { kind = "action", key = "travelZoneNowNonce", label = "Travel To Selected Zone", button = "Travel" },
+            } },
+            { title = "Plot & Gear", fields = {
+                { kind = "toggle", key = "autoExpandPlotAnnex", label = "Auto Expand Plot (Annex)" },
+                { kind = "toggle", key = "autoEquipBestGear", label = "Auto Equip Best Gear" },
+                { kind = "action", key = "teleportToPlotNonce", label = "Teleport To Plot", button = "Teleport" },
+                { kind = "action", key = "teleportToHubNonce", label = "Teleport To Hub", button = "Teleport" },
+            } },
+        } },
+        { id = "rewards", title = "Rewards", sub = "Codes, daily rewards, events and trials", sections = {
+            { title = "Free Rewards", fields = {
+                { kind = "toggle", key = "autoRedeemCodes", label = "Auto Redeem Codes", desc = "Redeems the known active codes once per session." },
+                { kind = "toggle", key = "autoDailySpin", label = "Auto Daily Spin" },
+                { kind = "toggle", key = "autoClaimMailbox", label = "Auto Claim Mailbox" },
+                { kind = "toggle", key = "autoClaimDailyQuests", label = "Auto Claim Daily Quests" },
+                { kind = "toggle", key = "autoEventClaim", label = "Auto Event Claim" },
+                { kind = "toggle", key = "smartTrial", label = "Smart Trial", desc = "Starts the Infinity Trial (Z10+) when it is unlocked and not maxed." },
+                { kind = "toggle", key = "autoClaimTrial", label = "Auto Claim Trial" },
+            } },
+            { title = "Custom Code", fields = {
+                { kind = "text", key = "customCodeInput", label = "Code", placeholder = "Enter a code", max = 48 },
+                { kind = "action", key = "redeemCustomCodeNonce", label = "Redeem This Code", button = "Redeem" },
+            } },
+        } },
+        { id = "system", title = "System", sub = "AFK, performance and reconnect", sections = {
+            { title = "Performance", fields = {
+                { kind = "toggle", key = "antiAfk", label = "Anti AFK", desc = "Prevents the 20-minute idle kick." },
+                { kind = "toggle", key = "fpsBoost", label = "FPS Boost", desc = "Turns off particles, trails, beams, shadows and post effects." },
+                { kind = "toggle", key = "lowGraphics", label = "Low Graphics", desc = "Plain materials and minimum quality for many accounts at once." },
+                { kind = "toggle", key = "autoReconnect", label = "Auto Reconnect", desc = "Rejoins after errors 256, 277 and 279." },
+            } },
+        } },
+    }
+end
+
+-- Kept outside M.init, which is close to Luau's 200-register limit
+local function startHudSettings(ctx, STATE, hudView, deps)
+    local Settings = ctx.Settings
+    if not Settings then
+        local ok, fetched = pcall(function()
+            return loadstring(deps.fetch(BASE_URL .. "/core/settings.lua", 5, 0.8))()
+        end)
+        Settings = ok and fetched or nil
+    end
+    if type(Settings) ~= "table" then
+        warn("[QBX] core/settings.lua could not be loaded")
+        deps.notify("Settings", "Settings could not be loaded. Run the script again.", 8)
+        return
+    end
+    Settings.create(STATE, hudView, {
+        gameId = "my-anime-mine",
+        schema = buildSettingsSchema(function()
+            local list = {}
+            for _, zone in ipairs(deps.zoneList) do
+                table.insert(list, { value = zone.key, label = zone.label })
+            end
+            return list
+        end),
+        apply = deps.apply,
+        fromControls = function(controls)
+            -- Very old web profiles stored one zone instead of a list
+            if (type(controls.tradeIndexZones) ~= "table" or #controls.tradeIndexZones == 0)
+                and type(controls.tradeIndexZone) == "string" and controls.tradeIndexZone ~= "" then
+                controls.tradeIndexZones = { controls.tradeIndexZone }
+            end
+            return controls
+        end,
+        toControls = function(values)
+            if values.autoDetectPrivateServerPlayer then
+                values.targetPlayer = ""
+            end
+            return values
+        end,
+        notify = deps.notify,
+    })
+end
+
 local M = {}
 
 function M.init(ctx)
@@ -112,7 +336,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v2.8.11"
+    local HUB_VERSION = ctx.version or "v2.9.0"
 
     -- Isolated state for My Anime Mine
     STATE.mam = STATE.mam or {}
@@ -2933,8 +3157,7 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Minimalist 4-Metric In-Game HUD + Web Remote Control Bridge (v2.0.0)
-    -- All feature controls are managed live from https://quantumbloxhub.my.id
+    -- In-Game HUD: live stats + settings pages (core/settings.lua, one file per account)
     -- =========================================================================
     local HUD = ctx.HUD
     if not HUD then
@@ -2950,6 +3173,9 @@ function M.init(ctx)
         gameName = "My Anime Mine",
         version = HUB_VERSION,
     }) or nil
+    if hudView and type(hudView.toast) == "function" then
+        STATE.notify = hudView.toast
+    end
 
     local function setCardDesc(key, text)
         queueUI(key, text)
@@ -6189,7 +6415,7 @@ function M.init(ctx)
         end)
     end
 
-    local function applyRemoteControls(controls)
+    local function applyControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
         end
@@ -6313,7 +6539,7 @@ function M.init(ctx)
             mam.autoTradeIndex = true
             startAutoTradeLoop()
         elseif not nextIndex and mam.autoTradeIndex then
-            stopAutoTrade("Disabled via Web Remote Control")
+            stopAutoTrade("Turned off in the HUD")
         end
 
         -- 6. Auto Claimed Rewards Index
@@ -6322,23 +6548,35 @@ function M.init(ctx)
             mam.autoClaimIndexRewards = true
             startAutoClaimIndexRewardsLoop()
         elseif not nextClaimIndex and mam.autoClaimIndexRewards then
-            stopAutoClaimIndexRewards("Disabled via Web Remote Control")
+            stopAutoClaimIndexRewards("Turned off in the HUD")
         end
 
         -- 7. Profile Checklist Auto Trade Items (FIX 3: Qty = 0 -> Send All, Qty > 0 -> exact amount)
+        local nextItemTrade = controls.autoTradeItems == true
         if type(controls.tradeItemRules) == "table" then
-            mam.tradeItemRulesRaw = controls.tradeItemRules
-            table.clear(mam.itemQueue)
-            syncItemQueueFromProfileRules()
+            -- Restart the queue only when the rules change or the toggle turns on. Any other HUD change
+            -- must keep the remaining amounts, or a half-sent item would start over.
+            local parts = {}
+            for _, rule in ipairs(controls.tradeItemRules) do
+                if type(rule) == "table" and rule.enabled == true then
+                    table.insert(parts, tostring(rule.name) .. "=" .. tostring(rule.amount))
+                end
+            end
+            local signature = table.concat(parts, "|")
+            if signature ~= mam.tradeItemRulesSignature or (nextItemTrade and not mam.wantAutoTradeItem) then
+                mam.tradeItemRulesSignature = signature
+                mam.tradeItemRulesRaw = controls.tradeItemRules
+                table.clear(mam.itemQueue)
+                syncItemQueueFromProfileRules()
+            end
         end
 
-        local nextItemTrade = controls.autoTradeItems == true
         mam.wantAutoTradeItem = nextItemTrade
         if nextItemTrade and not mam.autoTradeItem then
             mam.autoTradeItem = true
             startAutoTradeItemLoop()
         elseif not nextItemTrade and mam.autoTradeItem then
-            stopAutoTradeItem("Disabled via Web Remote Control")
+            stopAutoTradeItem("Turned off in the HUD")
         end
 
         -- Resolve Private Server Auto-Detect target AFTER rarities, zones, and trade toggles are applied
@@ -6654,34 +6892,16 @@ function M.init(ctx)
             mam.lowGraphics = nextLowGfx
             STATE.spawn(function() PR.setLowGraphics(nextLowGfx) end)
         end
-
-        -- 11. Update Minimalist HUD Web Control status
-        if hudView then
-            local activeList = {}
-            if mam.autoAcceptTrade then table.insert(activeList, "Accept") end
-            if mam.autoReady then table.insert(activeList, "Ready") end
-            if mam.autoTradeIndex then table.insert(activeList, "Index") end
-            if mam.autoTradeItem then table.insert(activeList, "Items") end
-            if mam.autoTapRock or mam.autoTakeChest or mam.autoFocusCrew then table.insert(activeList, "Mining") end
-            if nowSellActive then table.insert(activeList, "Sell") end
-            if mam.autoEquipBestMiners or mam.autoBuyPickaxes or mam.autoEquipBestPickaxes or mam.autoEquipBestAces then table.insert(activeList, "Crew") end
-            if nowUpgradeActive then table.insert(activeList, "Upgrade") end
-            if mam.autoRollMutation then table.insert(activeList, "Mutation") end
-            if mam.autoSummon or mam.autoRollEnchant or mam.autoEquipBestEnchants then table.insert(activeList, "Summon") end
-            if nowProgressActive then table.insert(activeList, "Progress") end
-            if nowRewardsActive or mam.autoClaimIndexRewards or mam.autoDeclineGiftRequests then table.insert(activeList, "Rewards") end
-            if mam.antiAfk or mam.fpsBoost or mam.lowGraphics or mam.autoReconnect then table.insert(activeList, "Perf") end
-            if #activeList > 0 then
-                hudView.setWebStatus("Web Control: Active (" .. table.concat(activeList, ", ") .. ")", true)
-            else
-                hudView.setWebStatus("Web Control: Connected (Standby)", false)
-            end
-        end
     end
 
-    if Telemetry and type(Telemetry.onRemoteConfig) == "function" then
-        Telemetry.onRemoteConfig(applyRemoteControls)
-    end
+    -- Settings come only from the in-game HUD (saved per account in the executor workspace)
+    startHudSettings(ctx, STATE, hudView, {
+        fetch = httpGetWithRetry,
+        zoneList = zoneList,
+        apply = applyControls,
+        notify = queueNotify,
+    })
+
     -- =========================================================================
     -- Live Telemetry (Reuses Core Telemetry FPS — zero duplicate RenderStepped)
     -- =========================================================================
@@ -7107,7 +7327,7 @@ function M.init(ctx)
         end)
     end
 
-    print(string.format("[QBX] My Anime Mine %s (Web-Controlled + Minimalist HUD) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
+    print(string.format("[QBX] My Anime Mine %s (In-Game HUD Settings) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
 end
 
 -- Standalone compatibility when executed directly without main.lua router

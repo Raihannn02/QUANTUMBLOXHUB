@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.3.10 — Web-Controlled + Minimalist HUD)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.4.0 — In-Game HUD Settings)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -17,6 +17,213 @@ local RunService = game:GetService("RunService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
+
+-- =============================================================================
+-- In-game HUD settings (rendered and saved by core/settings.lua).
+-- Only settings the engines below really read are listed. Keys match apl.cfg.
+-- =============================================================================
+local function buildSettingsSchema()
+    local RARITIES = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
+    local GRADES = { "D", "C", "B", "A", "S", "SS" }
+    local MEALS = { "taiyaki", "onigiri", "dango", "ramen", "meatbone", "sushi", "firecurry", "shavedice", "dragonbun", "parfait" }
+    return {
+        { id = "starter", title = "Starter", sub = "Tutorial and codes", sections = {
+            { title = "Auto Tutorial", fields = {
+                { kind = "toggle", key = "finishTutorial", label = "Auto Tutorial", desc = "Runs the free x10 summon, claims the +500 Gems and closes the tutorial." },
+            } },
+            { title = "Auto Claim Codes", fields = {
+                { kind = "toggle", key = "autoClaimCodes", label = "Auto Claim Codes", desc = "Claims the known active codes and your extra codes. Retries level-locked codes when you level up." },
+                { kind = "text", key = "extraCodes", label = "Extra Codes (Optional)", max = 200, placeholder = "CODE1, CODE2, CODE3" },
+                { kind = "action", key = "claimAvailableCodesNonce", label = "Claim Available Codes", button = "Claim" },
+            } },
+        } },
+        { id = "farm", title = "Farm", sub = "Story, battle and recovery", sections = {
+            { title = "Autonomous Progression", fields = {
+                { kind = "toggle", key = "adaptiveProgression", label = "Adaptive Progression", desc = "Keeps battles running and pushes your progression." },
+                { kind = "action", key = "recalculateProgressionNonce", label = "Reset Loss Counter And Rest", desc = "Clears the loss streak and any active rest.", button = "Reset" },
+            } },
+            { title = "Auto Story", fields = {
+                { kind = "toggle", key = "autoStory", label = "Auto Story (Clears + Advances Stages)" },
+                { kind = "choice", key = "storyDifficulty", label = "Difficulty", options = { "Normal", "Hard", "Nightmare", "Abyss" }, default = "Normal" },
+                { kind = "toggle", key = "replaySameStage", label = "Replay Same Stage", desc = "Farms the stage selected below instead of advancing." },
+                { kind = "toggle", key = "fallbackInfiniteWaves", label = "Fall Back To Infinite Waves" },
+                { kind = "number", key = "stageToReplay", label = "Stage To Replay", min = 1, max = 200, default = 1 },
+            } },
+            { title = "Battle", fields = {
+                { kind = "number", key = "battleSpeed", label = "Battle Speed (Server Capped)", min = 1, max = 5, unit = "x", default = 2 },
+                { kind = "toggle", key = "keepAutoBattleOn", label = "Keep Auto Battle On" },
+                { kind = "action", key = "leaveToInfiniteWavesNonce", label = "Leave To Infinite Waves", desc = "Exit current story/event battle and return to Infinite Waves.", button = "Leave" },
+            } },
+            { title = "Battle Planning", fields = {
+                { kind = "choice", key = "modePriority", label = "Mode Priority", options = { "Story First", "Infinite First", "Event First", "Balanced" }, default = "Story First" },
+                { kind = "toggle", key = "storyPowerGate", label = "Story Power Gate" },
+                { kind = "number", key = "storyRecommendedPowerPct", label = "Story Recommended Power (%)", min = 50, max = 300, step = 5, unit = "%", default = 100 },
+                { kind = "toggle", key = "retryDefeat", label = "Retry Defeat (Native Try Again)" },
+                { kind = "toggle", key = "useOwnedReviveTokens", label = "Use Owned Revive Tokens" },
+                { kind = "number", key = "keepReviveTokens", label = "Keep Revive Tokens", min = 0, max = 500, default = 0 },
+                { kind = "toggle", key = "restAfterRepeatedLosses", label = "Rest After Repeated Losses" },
+                { kind = "number", key = "lossesBeforeRest", label = "Losses Before Rest", min = 1, max = 20, default = 3 },
+                { kind = "number", key = "restDurationSec", label = "Rest Duration (Seconds)", min = 15, max = 1800, step = 10, unit = "s", default = 120 },
+                { kind = "toggle", key = "waveResetFarm", label = "Wave Reset Farm" },
+                { kind = "number", key = "resetAfterWave", label = "Reset After Wave", min = 5, max = 500, step = 10, default = 50 },
+                { kind = "toggle", key = "autoGearAbilities", label = "Auto Gear Abilities" },
+            } },
+        } },
+        { id = "economy", title = "Economy", sub = "Summon, rewards, gem reserve and crafting", sections = {
+            { title = "Summon", fields = {
+                { kind = "toggle", key = "autoFreeSummon", label = "Auto Free Summon (When Ready)" },
+                { kind = "toggle", key = "autoSummonWithGems", label = "Auto Summon With Gems" },
+                { kind = "choice", key = "summonAmount", label = "Summon Amount", options = { "1", "3", "10" }, default = "1" },
+                { kind = "number", key = "keepGemsInReserve", label = "Keep Gems In Reserve", min = 0, max = 10000000, step = 500, default = 0 },
+                { kind = "action", key = "summonNowNonce", label = "Summon Now", desc = "Trigger one immediate summon using current banner & amount.", button = "Summon" },
+                { kind = "number", key = "sessionSummonLimit", label = "Session Summon Limit", min = 0, max = 10000, step = 50, zero = "Unlimited", default = 0 },
+                { kind = "toggle", key = "stopGemSummonsOnNewFighter", label = "Stop Gem Summons On A New Fighter" },
+                { kind = "action", key = "resetSessionSummonCounterNonce", label = "Reset Session Summon Limit Counter", button = "Reset" },
+                { kind = "choice", key = "summonBanner", label = "Summon Banner", options = { "Standard", "Limited", "Secret" }, default = "Standard" },
+                { kind = "choice", key = "limitedBanner", label = "Limited Banner", options = { "Auto (First Live Banner)", "Banner 1", "Banner 2", "Banner 3" }, default = "Auto (First Live Banner)" },
+            } },
+            { title = "Rewards", fields = {
+                { kind = "toggle", key = "autoClaimRewards", label = "Auto Claim Quests, Achievements And Rewards" },
+                { kind = "action", key = "claimEverythingNowNonce", label = "Claim Everything Now", button = "Claim" },
+            } },
+            { title = "Resource Reserves", fields = {
+                { kind = "number", key = "globalGemReserve", label = "Global Gem Reserve", desc = "Gems that no summon or upgrade may spend.", min = 0, max = 10000000, step = 500, default = 0 },
+            } },
+            { title = "Gear Crafting", fields = {
+                { kind = "toggle", key = "autoCraftSelectedGear", label = "Auto Craft Selected Gear" },
+                { kind = "multi", key = "gearTypesToCraft", label = "Gear Types To Craft", options = { "Weapon", "Armor", "Helmet", "Boots", "Accessory", "Relic" } },
+                { kind = "number", key = "ownedCopiesToKeepPerGearType", label = "Owned Copies To Keep Per Selected Type", min = 1, max = 50, default = 2 },
+                { kind = "number", key = "keepMapFragmentsInReserve", label = "Keep Map Fragments In Reserve", min = 0, max = 100000, step = 100, default = 0 },
+            } },
+        } },
+        { id = "event", title = "Event", sub = "Boss Rush, raids and world bosses", sections = {
+            { title = "Boss Rush", fields = {
+                { kind = "toggle", key = "autoBossRush", label = "Auto Boss Rush (When Off Cooldown)" },
+                { kind = "choice", key = "bossRushTarget", label = "Boss Rush", options = { "bijuu", "hollow", "titan", "demon", "yonko" }, default = "bijuu" },
+                { kind = "action", key = "startBossRushNowNonce", label = "Start Boss Rush Now", button = "Start" },
+                { kind = "action", key = "leaveBossRushNonce", label = "Leave Boss Rush", button = "Leave" },
+            } },
+            { title = "Automatic Events", fields = {
+                { kind = "toggle", key = "autoRaid", label = "Auto Raid (Solo Or Your Party)" },
+                { kind = "toggle", key = "autoElementalRush", label = "Auto Elemental Rush (Free Wins Only)" },
+                { kind = "toggle", key = "autoWorldBoss", label = "Auto World Boss" },
+                { kind = "toggle", key = "autoGuildBoss", label = "Auto Guild Boss (3 Daily Attempts)" },
+                { kind = "toggle", key = "autoSecretBossOffers", label = "Auto Secret Boss Offers" },
+                { kind = "choice", key = "raidBoss", label = "Raid Boss", options = { "raid_gun", "raid_flame", "raid_frost", "raid_shadow", "raid_void" }, default = "raid_gun" },
+                { kind = "choice", key = "raidDifficulty", label = "Raid Difficulty", options = { "1 - NORMAL", "2 - HARD", "3 - NIGHTMARE", "4 - ABYSS" }, default = "1 - NORMAL" },
+                { kind = "choice", key = "elementalBoss", label = "Elemental Boss", options = { "er_puck", "er_ignis", "er_volt", "er_terra", "er_umbra" }, default = "er_puck" },
+            } },
+        } },
+        { id = "heroes", title = "Heroes", sub = "Grades, crests, pets, team and gear", sections = {
+            { title = "Grades + Levels", fields = {
+                { kind = "toggle", key = "autoSpendDuplicates", label = "Auto Spend Duplicates (+1 Grade)" },
+                { kind = "toggle", key = "autoUseXpScrolls", label = "Auto Use XP Scrolls On Team" },
+                { kind = "choice", key = "scrollSize", label = "Scroll Size", options = { "Small", "Medium", "Large" }, default = "Small" },
+                { kind = "number", key = "keepScrollsInReserve", label = "Keep Scrolls In Reserve", min = 0, max = 100000, step = 100, default = 0 },
+                { kind = "number", key = "scrollTargetLevel", label = "Scroll Target Level", min = 0, max = 500, step = 10, zero = "No target", default = 0 },
+                { kind = "toggle", key = "spendDuplicatesOnTeamOnly", label = "Spend Duplicates On Team Only", default = true, guard = true },
+                { kind = "number", key = "keepDuplicatesPerFighter", label = "Keep Duplicates Per Fighter", min = 0, max = 50, default = 0 },
+                { kind = "toggle", key = "autoAwakenTeam", label = "Auto Awaken Team (Uses Evolution Materials)" },
+                { kind = "number", key = "keepGemsForAutoUpgrades", label = "Keep Gems For Auto Upgrades", min = 0, max = 10000000, step = 500, default = 0 },
+                { kind = "toggle", key = "autoUpgradeEquippedGear", label = "Auto Upgrade Equipped Team Gear" },
+                { kind = "number", key = "gearUpgradeTarget", label = "Gear Upgrade Target", min = 1, max = 100, default = 10 },
+            } },
+            { title = "Crests", fields = {
+                { kind = "toggle", key = "autoRollCrests", label = "Auto Roll Crests For Your Team" },
+                { kind = "number", key = "crestKeepRarity", label = "Keep At Rarity", desc = "1 Common, 2 Epic, 3 Legendary, 4 Mythic, 5 Secret.", min = 1, max = 5, default = 4 },
+                { kind = "number", key = "keepCrestTokensInReserve", label = "Keep Crest Tokens In Reserve", min = 0, max = 100000, step = 100, default = 0 },
+            } },
+            { title = "Pets", fields = {
+                { kind = "toggle", key = "autoHatchPetEggs", label = "Auto Hatch Pet And Beast Eggs" },
+            } },
+            { title = "Smart Team", fields = {
+                { kind = "toggle", key = "autoEquipSmartTeam", label = "Auto Equip Smart Team" },
+                { kind = "number", key = "minTeamPowerGainPct", label = "Minimum Team Power Gain (%)", min = 0, max = 100, unit = "%", default = 1 },
+                { kind = "action", key = "equipSmartTeamNowNonce", label = "Equip Smart Team Now", button = "Equip" },
+            } },
+            { title = "Smart Gear + Blacksmith", fields = {
+                { kind = "toggle", key = "autoEquipBestGear", label = "Auto Equip Best Gear (Native Team Power)" },
+                { kind = "toggle", key = "autoReforgeEquippedGear", label = "Auto Reforge Equipped Gear" },
+                { kind = "choice", key = "reforgeTargetTier", label = "Reforge Target Tier", options = GRADES, default = "A" },
+                { kind = "number", key = "keepOreInReserve", label = "Keep Ore In Reserve", min = 0, max = 100000, step = 100, default = 0 },
+                { kind = "toggle", key = "autoCraftAwakeningMedals", label = "Auto Craft Awakening Medals For Team" },
+                { kind = "toggle", key = "autoSalvageExtraGear", label = "Auto Salvage Extra Unupgraded Gear" },
+                { kind = "multi", key = "gearSalvageRarities", label = "Gear Salvage Rarities", options = RARITIES },
+            } },
+            { title = "Smart Pets", fields = {
+                { kind = "toggle", key = "autoEquipBestPet", label = "Auto Equip Best Pet (Native Team Power)" },
+                { kind = "toggle", key = "autoFuseLowRarityPets", label = "Auto Fuse Extra Low-Rarity Pets" },
+                { kind = "multi", key = "petFuseFodderRarities", label = "Pet Fuse Fodder Rarities", options = RARITIES },
+                { kind = "toggle", key = "autoSellLowRarityPets", label = "Auto Sell Extra Low-Rarity Pets" },
+                { kind = "multi", key = "petSaleRarities", label = "Pet Sale Rarities", options = RARITIES },
+            } },
+            { title = "Best Potential Training", fields = {
+                { kind = "toggle", key = "trainFutureUpgradeWithScrolls", label = "Train A Future Upgrade With Owned Scrolls" },
+                { kind = "number", key = "potentialTrainingTargetLevel", label = "Potential Training Target Level", min = 1, max = 500, step = 10, default = 60 },
+            } },
+            { title = "Auto Sell Gear", fields = {
+                { kind = "toggle", key = "autoSellGear", label = "Auto Sell Gear By Rarity And Grade" },
+                { kind = "multi", key = "gearRaritiesToSell", label = "Gear Rarities To Sell", options = RARITIES },
+                { kind = "multi", key = "gearGradesToSell", label = "Gear Grades To Sell", options = GRADES },
+                { kind = "toggle", key = "keepBestCopyPerGearType", label = "Keep Best Copy Per Gear Type", default = true, guard = true },
+                { kind = "toggle", key = "keepUpgradedGear", label = "Keep Upgraded Gear", default = true, guard = true },
+            } },
+        } },
+        { id = "guild", title = "Guild", sub = "Guild, tavern and cooking", sections = {
+            { title = "Guild Automation", fields = {
+                { kind = "toggle", key = "autoJoinGuild", label = "Auto Join Configured Guild" },
+                { kind = "text", key = "guildIdToJoin", label = "Guild ID To Join", max = 64, placeholder = "Enter Guild ID..." },
+                { kind = "toggle", key = "autoGuildClaimsCheckIn", label = "Auto Guild Check-In, Quests, Milestones & Chest" },
+                { kind = "toggle", key = "dailyGuildDonation", label = "Daily Guild Donation" },
+                { kind = "choice", key = "dailyDonationAmount", label = "Daily Donation Amount (Gems)", options = { "1000", "10000", "100000" }, default = "1000" },
+                { kind = "toggle", key = "autoGuildShop", label = "Auto Guild Shop" },
+                { kind = "multi", key = "guildShopItems", label = "Guild Shop Items", options = { "25 Crest Tokens", "5 Large XP Scrolls", "500 Ore", "Pet Egg", "Elemental Key", "Guild Loot Bag", "Mythic Token" } },
+                { kind = "number", key = "keepGuildTokens", label = "Keep Guild Tokens", min = 0, max = 100000, step = 100, default = 0 },
+            } },
+            { title = "Tavern and Rewards", fields = {
+                { kind = "toggle", key = "autoTavernQuests", label = "Auto Tavern Quests (Bench Fighters)" },
+                { kind = "choice", key = "longestTavernExpeditionHours", label = "Longest Tavern Expedition (Hours)", options = { "1", "2", "4", "8", "12" }, default = "4" },
+                { kind = "toggle", key = "autoOpenGuildAndWbBags", label = "Auto Open Guild And World Boss Bags" },
+            } },
+            { title = "Cooking", fields = {
+                { kind = "toggle", key = "autoCookSelectedMeals", label = "Auto Cook Selected Meals" },
+                { kind = "choice", key = "mealsToCook", label = "Meals To Cook", options = MEALS, default = "onigiri" },
+                { kind = "number", key = "keepCookedMealsInBag", label = "Keep Cooked Meals In Bag", min = 0, max = 100, default = 2 },
+                { kind = "toggle", key = "autoEatWhenMealExpires", label = "Auto Eat When Meal Expires" },
+                { kind = "choice", key = "mealToEat", label = "Meal To Eat", options = MEALS, default = "onigiri" },
+            } },
+        } },
+        { id = "auction", title = "Auction", sub = "Auction mail", sections = {
+            { title = "Auction Mail", fields = {
+                { kind = "toggle", key = "auctionAutoClaimMail", label = "Auto Claim Auction Mail" },
+                { kind = "number", key = "auctionPollIntervalSec", label = "Mail Check Interval", min = 5, max = 120, step = 5, unit = "s", default = 15 },
+            } },
+        } },
+        { id = "trade", title = "Trade", sub = "Accept, ready and request", sections = {
+            { title = "Auto Accept", fields = {
+                { kind = "toggle", key = "tradeAutoAccept", label = "Auto Accept Trade Requests" },
+                { kind = "choice", key = "tradeAcceptFrom", label = "Accept From", options = { "Whitelist", "Anyone" }, default = "Whitelist" },
+                { kind = "text", key = "tradeWhitelistUsernames", label = "Whitelist Usernames", desc = "Separate names with commas.", max = 300, placeholder = "username1, username2" },
+                { kind = "toggle", key = "tradeAutoDeclineOutsideWhitelist", label = "Auto Decline Players Outside Whitelist" },
+            } },
+            { title = "Auto Ready", fields = {
+                { kind = "toggle", key = "tradeAutoReady", label = "Auto Ready" },
+                { kind = "number", key = "tradeTradesBeforeReset", label = "Trades Before Reset", min = 0, max = 100, zero = "Unlimited", default = 0 },
+                { kind = "action", key = "resetTradeReadyCounterNonce", label = "Reset Ready Counter", button = "Reset" },
+            } },
+            { title = "Auto Request", fields = {
+                { kind = "toggle", key = "tradeAutoRequest", label = "Auto Request Trade" },
+                { kind = "player", key = "tradeRequestUsername", label = "Trade Request Username" },
+                { kind = "number", key = "tradeRequestIntervalSec", label = "Trade Request Interval", min = 10, max = 300, step = 5, unit = "s", default = 60 },
+            } },
+        } },
+        { id = "system", title = "System", sub = "AFK protection", sections = {
+            { title = "General", fields = {
+                { kind = "toggle", key = "antiAfk", label = "Anti AFK", desc = "Prevents the 20-minute idle kick." },
+            } },
+        } },
+    }
+end
 
 local M = {}
 
@@ -127,7 +334,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.3.10"
+    local HUB_VERSION = ctx.version or "v1.4.0"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}
@@ -2146,7 +2353,7 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Minimalist In-Game HUD + Web Remote Config Bridge
+    -- In-Game HUD: live stats + settings pages (core/settings.lua, one file per account)
     -- =========================================================================
     local HUD = ctx.HUD
     if not HUD then
@@ -2162,6 +2369,9 @@ function M.init(ctx)
         gameName = "Anime Pixel Legends",
         version = HUB_VERSION,
     }) or nil
+    if hudView and type(hudView.toast) == "function" then
+        STATE.notify = hudView.toast
+    end
 
     local function handleOneShotNonce(cfg, key, fn)
         local n = math.floor(tonumber(cfg[key]) or 0)
@@ -2171,7 +2381,32 @@ function M.init(ctx)
         end
     end
 
-    local function applyRemoteControls(controls)
+    local settingsSchema = buildSettingsSchema()
+
+    -- True when a setting on one of these pages changed since the last apply. Engine loops read
+    -- apl.cfg live, so an unrelated change must not restart them (a restart acts immediately).
+    local function pagesChanged(name, cfg, pageIds)
+        local parts = {}
+        for _, page in ipairs(settingsSchema) do
+            if table.find(pageIds, page.id) then
+                for _, section in ipairs(page.sections) do
+                    for _, field in ipairs(section.fields) do
+                        if field.key and field.kind ~= "action" then
+                            local v = cfg[field.key]
+                            table.insert(parts, type(v) == "table" and table.concat(v, ",") or tostring(v))
+                        end
+                    end
+                end
+            end
+        end
+        local signature = table.concat(parts, "|")
+        apl.pageSignatures = apl.pageSignatures or {}
+        local differs = apl.pageSignatures[name] ~= signature
+        apl.pageSignatures[name] = signature
+        return differs
+    end
+
+    local function applyControls(controls)
         if type(controls) ~= "table" or not STATE.alive() then
             return
         end
@@ -2180,25 +2415,39 @@ function M.init(ctx)
         apl.antiAfkEnabled = (controls.antiAfk == true)
 
         local wantFarm = nextApl.adaptiveProgression or nextApl.autoStory or nextApl.keepAutoBattleOn or nextApl.autoGearAbilities or nextApl.waveResetFarm or nextApl.retryDefeat or nextApl.useOwnedReviveTokens
-        if wantFarm then startFarmLoop() else farmToken = farmToken + 1 end
+        if pagesChanged("farm", nextApl, { "farm" }) then
+            if wantFarm then startFarmLoop() else farmToken = farmToken + 1 end
+        end
 
         local wantEco = nextApl.autoFreeSummon or nextApl.autoSummonWithGems or nextApl.autoClaimRewards or nextApl.autoClaimCodes or nextApl.autoCraftSelectedGear
-        if wantEco then startEconomyLoop() else economyToken = economyToken + 1 end
+        if pagesChanged("economy", nextApl, { "starter", "economy" }) then
+            if wantEco then startEconomyLoop() else economyToken = economyToken + 1 end
+        end
 
         local wantEvent = nextApl.autoBossRush or nextApl.autoRaid or nextApl.autoElementalRush or nextApl.autoWorldBoss or nextApl.autoGuildBoss or nextApl.autoSecretBossOffers
-        if wantEvent then startEventLoop() else eventToken = eventToken + 1 end
+        if pagesChanged("event", nextApl, { "event" }) then
+            if wantEvent then startEventLoop() else eventToken = eventToken + 1 end
+        end
 
         local wantHeroes = nextApl.autoSpendDuplicates or nextApl.autoUseXpScrolls or nextApl.trainFutureUpgradeWithScrolls or nextApl.autoAwakenTeam or nextApl.autoCraftAwakeningMedals or nextApl.autoUpgradeEquippedGear or nextApl.autoRollCrests or nextApl.autoHatchPetEggs or nextApl.autoEquipSmartTeam or nextApl.autoEquipBestGear or nextApl.autoReforgeEquippedGear or nextApl.autoEquipBestPet or nextApl.autoFuseLowRarityPets or nextApl.autoSellGear or nextApl.autoSalvageExtraGear or nextApl.autoSellLowRarityPets
-        if wantHeroes then startHeroesLoop() else heroesToken = heroesToken + 1 end
+        if pagesChanged("heroes", nextApl, { "heroes" }) then
+            if wantHeroes then startHeroesLoop() else heroesToken = heroesToken + 1 end
+        end
 
         local wantGuild = nextApl.autoJoinGuild or nextApl.autoGuildClaimsCheckIn or nextApl.dailyGuildDonation or nextApl.autoGuildShop or nextApl.autoTavernQuests or nextApl.autoOpenGuildAndWbBags or nextApl.finishTutorial or nextApl.autoCookSelectedMeals or nextApl.autoEatWhenMealExpires
-        if wantGuild then startGuildLoop() else guildToken = guildToken + 1 end
+        if pagesChanged("guild", nextApl, { "starter", "guild" }) then
+            if wantGuild then startGuildLoop() else guildToken = guildToken + 1 end
+        end
 
         local wantAuction = nextApl.auctionAutoPost or nextApl.auctionAutoBid or nextApl.auctionAutoSnipe or nextApl.auctionAutoClaimMail
-        if wantAuction then startAuctionLoop() else auctionToken = auctionToken + 1 end
+        if pagesChanged("auction", nextApl, { "auction" }) then
+            if wantAuction then startAuctionLoop() else auctionToken = auctionToken + 1 end
+        end
 
         local wantTrade = nextApl.tradeAutoPutItems or nextApl.tradeAutoAccept or nextApl.tradeAutoReady or nextApl.tradeAutoRequest
-        if wantTrade then startTradeLoop() else tradeToken = tradeToken + 1 end
+        if pagesChanged("trade", nextApl, { "trade" }) then
+            if wantTrade then startTradeLoop() else tradeToken = tradeToken + 1 end
+        end
 
         -- One-shot action nonces
         handleOneShotNonce(nextApl, "recalculateProgressionNonce", function()
@@ -2244,17 +2493,48 @@ function M.init(ctx)
             if wantTrade then table.insert(activeList, "Trade") end
             if #activeList > 0 then
                 apl.activeModeLabel = table.concat(activeList, ", ")
-                apl.pendingWebStatus = { text = "Web Control: Active (" .. apl.activeModeLabel .. ")", active = true }
             else
                 apl.activeModeLabel = "Standby"
-                apl.pendingWebStatus = { text = "Web Control: Connected (Standby)", active = false }
             end
         end
     end
 
-    if Telemetry and type(Telemetry.onRemoteConfig) == "function" then
-        Telemetry.onRemoteConfig(applyRemoteControls)
+    -- Settings come only from the in-game HUD (saved per account in the executor workspace)
+    local function startHudSettings()
+        local Settings = ctx.Settings
+        if not Settings then
+            local ok, fetched = pcall(function()
+                return loadstring(httpGetWithRetry(BASE_URL .. "/core/settings.lua", 5, 0.8))()
+            end)
+            Settings = ok and fetched or nil
+        end
+        if type(Settings) ~= "table" then
+            warn("[QBX] core/settings.lua could not be loaded")
+            STATE.notify("Settings", "Settings could not be loaded. Run the script again.", 8)
+            return
+        end
+        Settings.create(STATE, hudView, {
+            gameId = "anime-pixel-legends",
+            schema = settingsSchema,
+            apply = applyControls,
+            toControls = function(values)
+                return { apl = values, antiAfk = values.antiAfk }
+            end,
+            fromControls = function(controls)
+                local flat = {}
+                for key, value in pairs(type(controls.apl) == "table" and controls.apl or {}) do
+                    flat[key] = value
+                end
+                flat.antiAfk = controls.antiAfk
+                return flat
+            end,
+            notify = function(...)
+                STATE.notify(...)
+            end,
+        })
     end
+    startHudSettings()
+
     if Telemetry and type(Telemetry.onVersionSync) == "function" then
         Telemetry.onVersionSync(function(ver)
             -- Informational only (zero forced reconnect; old sessions stay active until user reconnects)
@@ -2273,10 +2553,9 @@ function M.init(ctx)
     apl.hudSnapshot = nil
     apl.hudSnapshotDirty = false
     apl.pendingHudVersion = nil
-    apl.pendingWebStatus = nil
 
     STATE.connect(RunService.RenderStepped, function()
-        if not (apl.hudSnapshotDirty or apl.pendingHudVersion or apl.pendingWebStatus or apl.pendingDismissTutorial) then return end
+        if not (apl.hudSnapshotDirty or apl.pendingHudVersion or apl.pendingDismissTutorial) then return end
         if not STATE.alive() then return end
         if apl.pendingDismissTutorial then
             apl.pendingDismissTutorial = false
@@ -2296,13 +2575,6 @@ function M.init(ctx)
             apl.pendingHudVersion = nil
             if type(hudView.setVersion) == "function" then
                 pcall(hudView.setVersion, v)
-            end
-        end
-        if apl.pendingWebStatus then
-            local ws = apl.pendingWebStatus
-            apl.pendingWebStatus = nil
-            if type(hudView.setWebStatus) == "function" then
-                pcall(hudView.setWebStatus, ws.text, ws.active)
             end
         end
         if apl.hudSnapshotDirty and type(apl.hudSnapshot) == "table" then
@@ -2420,7 +2692,7 @@ function M.init(ctx)
         cachedNet = nil
     end)
 
-    print(string.format("[QBX] Anime Pixel Legends %s (Web-Controlled + Minimalist HUD) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
+    print(string.format("[QBX] Anime Pixel Legends %s (In-Game HUD Settings) initialized PlaceId=%s GameId=%s", HUB_VERSION, tostring(game.PlaceId), tostring(game.GameId)))
 end
 
 local genv = type(getgenv) == "function" and getgenv() or _G

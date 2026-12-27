@@ -12,7 +12,7 @@ QUANTUMBLOXHUB memisahkan secara ketat **2 jalur runtime independen** agar pemba
     loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/<slug>"))()
     ```
   - Tidak ada lagi `1-Line Loader` dan tidak ada lagi `WSRB Universal`.
-  - Dikontrol melalui **Web Remote Control (`https://quantumbloxhub.my.id`)**, dilengkapi **Minimalist In-Game HUD (`core/hud.lua`)**, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
+  - Dikontrol sepenuhnya dari **HUD di dalam game** (`core/hud.lua` + `core/settings.lua`; pengaturan disimpan per akun di `qbh_settings_<gameId>_<UserId>.json`, skrip tidak menerima `remoteConfig` dari server), dilengkapi, *Adaptive Heartbeat* (`core/telemetry.lua`), dan *Live Batch Monitor*.
   - Mengirim penanda eksplisit **`clientType: "executor"`** dan header **`x-qbh-client: executor`** pada `/api/licenses/verify` serta `/api/telemetry/push` sehingga tercatat eksklusif di **`Global Executor Bots`**.
 - **Track B — Cloud Headless Native SDK (`wsrb-sdk/<slug>/*` — Wajib untuk `wsrb.org`, `farm.zeropoint.to`, & platform SDK serupa):**
   - Menggunakan **100% Native SDK API (`api.*`)** — tanpa `loadstring`, tanpa `getgenv`, tanpa `game`, tanpa `LocalScript` bawaan game (`1 script running`, target **`1.0 tab`**, live avg `~57 kbps`, `0` compute tabs).
@@ -25,17 +25,18 @@ QUANTUMBLOXHUB/
 ├── core/                           # [Track A] Executor runtime core (Windows & Mobile ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, event cleanup, anti-duplicate
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, assets/logo.png loader
-│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.2.0) + Mobile Multi-Tab Pill & Ghost Mode
+│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.3.0, settings pages + toast) + Mobile Multi-Tab Pill & Ghost Mode
+│   ├── settings.lua                # Schema-driven settings pages + per-account settings file (tanpa kode spesifik game)
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
 │   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verification (clientType: "executor")
-│   └── telemetry.lua               # Adaptive heartbeat (35s active / 75s idle, failover, clientType: "executor") + Remote Config + serverPlayers
+│   └── telemetry.lua               # Adaptive heartbeat (35s active / 75s idle, failover, clientType: "executor") + serverPlayers
 ├── games/                          # [Track A] Isolated Executor game modules (Windows & Android ONLY)
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
-│   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
+│   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.9.0 — In-Game HUD Settings)
 │   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.1 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
 │   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.0.1 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
-│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
+│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.4.0 — In-Game HUD Settings)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v1.9 — Zero-Config Auto Z1-Z16, True 15s Sell Stand Parking, Zone-Scaled Mutations, 24/tick Research, Full-Crew Pickaxes, Z9+ Lv200 DPS, x10 Scrolls, NextPRG, 1.0 Tab — 0 Trade)

@@ -41,12 +41,9 @@ local function createTelemetry(STATE, defaultGameId)
         lastPushAt = 0,
         lastError = nil,
         pushCount = 0,
-        remoteRevision = 0,
-        remoteConfig = nil,
         latestVersion = nil,
     }
 
-    local remoteListeners = {}
     local versionListeners = {}
 
     local startClock = os.clock()
@@ -75,52 +72,6 @@ local function createTelemetry(STATE, defaultGameId)
             h = (h * 33 + string.byte(s, i)) % 4294967296
         end
         return string.format("%08x_%d", h, #s)
-    end
-
-    local function getRemoteCacheFilename(gameId)
-        local uname = LocalPlayer and LocalPlayer.Name or "player"
-        local gClean = tostring(gameId or telemetry.gameId or "game"):gsub("[^%w_-]", "")
-        local uClean = tostring(uname):gsub("[^%w_-]", "")
-        return "qbh_rc_" .. gClean .. "_" .. uClean .. ".json"
-    end
-
-    local function saveCachedRemoteConfig(gameId, rc)
-        if type(writefile) ~= "function" or type(rc) ~= "table" then
-            return
-        end
-        local rev = tonumber(rc.revision) or 0
-        if rev <= 0 then
-            return
-        end
-        local okEnc, jsonStr = pcall(HttpService.JSONEncode, HttpService, {
-            revision = rev,
-            updatedAt = tonumber(rc.updatedAt) or 0,
-            targetAccount = tostring(rc.targetAccount or ""),
-            controls = type(rc.controls) == "table" and rc.controls or {},
-        })
-        if okEnc and type(jsonStr) == "string" then
-            pcall(writefile, getRemoteCacheFilename(gameId), jsonStr)
-        end
-    end
-
-    local function loadCachedRemoteConfig(gameId)
-        if type(isfile) ~= "function" or type(readfile) ~= "function" then
-            return nil
-        end
-        local fname = getRemoteCacheFilename(gameId)
-        local okEx, exists = pcall(isfile, fname)
-        if not okEx or not exists then
-            return nil
-        end
-        local okRd, raw = pcall(readfile, fname)
-        if not okRd or type(raw) ~= "string" or #raw < 2 then
-            return nil
-        end
-        local okDec, decoded = pcall(HttpService.JSONDecode, HttpService, raw)
-        if okDec and type(decoded) == "table" and tonumber(decoded.revision) and tonumber(decoded.revision) > 0 then
-            return decoded
-        end
-        return nil
     end
 
     local function readConfig()
@@ -325,7 +276,6 @@ local function createTelemetry(STATE, defaultGameId)
             progress = tostring(metrics.progress or "Active"),
             activity = tostring(metrics.activity or "Connected"),
             uptimeSeconds = math.floor(os.clock() - startClock),
-            appliedRemoteRevision = tonumber(telemetry.remoteRevision) or 0,
             serverPlayers = serverPlayers,
             liveBatch = (not sendHeartbeatOnly and type(metrics.liveBatch) == "table" and metrics.liveBatch.active) and metrics.liveBatch or nil,
         }
@@ -405,7 +355,8 @@ local function createTelemetry(STATE, defaultGameId)
                 lastFullStateHash = sHash
             end
 
-            -- Parse piggybacked Remote Control Config & latest Changelogs version (zero extra polling requests!)
+            -- Read the pacing hint & latest Changelogs version. Settings are never taken from the server:
+            -- they live in the in-game HUD (core/settings.lua).
             if type(rawBody) == "string" and #rawBody > 2 then
                 local okDec, parsed = pcall(HttpService.JSONDecode, HttpService, rawBody)
                 if okDec and type(parsed) == "table" then
@@ -427,29 +378,6 @@ local function createTelemetry(STATE, defaultGameId)
                                     pcall(vListener, ver)
                                 end)
                             end
-                        end
-                    end
-                    if type(parsed.remoteConfig) == "table" then
-                        local rc = parsed.remoteConfig
-                        local rev = tonumber(rc.revision) or 0
-                        if rev > 0 and rev ~= telemetry.remoteRevision then
-                            telemetry.remoteRevision = rev
-                            telemetry.remoteConfig = rc
-                            saveCachedRemoteConfig(cfg.gameId, rc)
-                            for _, listener in ipairs(remoteListeners) do
-                                task.spawn(function()
-                                    pcall(listener, rc.controls or {}, rc)
-                                end)
-                            end
-                            -- Send one lightweight ack heartbeat ~3s later so dashboard shows APPLIED promptly
-                            task.delay(3, function()
-                                if STATE.alive() and telemetry.remoteRevision == rev then
-                                    local liveCfg = readConfig()
-                                    if liveCfg then
-                                        sendPayload(liveCfg, collectMetrics(), nil)
-                                    end
-                                end
-                            end)
                         end
                     end
                 end
@@ -486,24 +414,6 @@ local function createTelemetry(STATE, defaultGameId)
         end
     end
 
-    function telemetry.onRemoteConfig(fn)
-        if type(fn) == "function" then
-            table.insert(remoteListeners, fn)
-            if type(telemetry.remoteConfig) ~= "table" then
-                local cachedRc = loadCachedRemoteConfig(telemetry.gameId)
-                if cachedRc then
-                    telemetry.remoteRevision = tonumber(cachedRc.revision) or 0
-                    telemetry.remoteConfig = cachedRc
-                end
-            end
-            if type(telemetry.remoteConfig) == "table" then
-                task.spawn(function()
-                    pcall(fn, telemetry.remoteConfig.controls or {}, telemetry.remoteConfig)
-                end)
-            end
-        end
-    end
-
     function telemetry.onVersionSync(fn)
         if type(fn) == "function" then
             table.insert(versionListeners, fn)
@@ -513,10 +423,6 @@ local function createTelemetry(STATE, defaultGameId)
                 end)
             end
         end
-    end
-
-    function telemetry.getRemoteConfig()
-        return telemetry.remoteConfig
     end
 
     function telemetry.getFps()
