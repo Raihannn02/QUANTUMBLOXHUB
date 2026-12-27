@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine: Bot Trade (v1.0.0)
+    QUANTUMBLOXHUB — My Anime Mine: Bot Trade (v1.0.1)
     Track A (Windows & Mobile Executor) — Dedicated In-Game HUD Module (No Web Remote Control)
     Runs on the BOT account. Partner of Main Acc Trade (PS); same 4-phase flow as the Trade SDK.
 
@@ -21,7 +21,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.0.0"
+local MODULE_VERSION = "v1.0.1"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -614,6 +614,8 @@ function M.init(ctx)
             lastClaimAt = -math.huge,
             stageFails = {},
             ownSent = {},
+            keepOne = {},
+            pendingIn = nil,
             itemsSent = {},
             completed = false,
         }
@@ -654,7 +656,14 @@ function M.init(ctx)
     local function flushLedger()
         if not ledgerDirty then return end
         ledgerDirty = false
-        writeJson(LEDGER_FILE, { target = cfg.target, receivedAt = lastIndexReceivedTs, units = ledger })
+        local units, receivedAt = ledger, lastIndexReceivedTs
+        if run.pendingIn then
+            -- The server is saving a trade: its units may already be in the bag, so record them now
+            units, receivedAt = {}, os.time()
+            for k, n in pairs(ledger) do units[k] = n end
+            for k, n in pairs(run.pendingIn) do units[k] = (units[k] or 0) + n end
+        end
+        writeJson(LEDGER_FILE, { target = cfg.target, receivedAt = receivedAt, units = units })
     end
 
     -- =========================================================================
@@ -757,7 +766,7 @@ function M.init(ctx)
                     if (anyRarity or cfg.selectedRarities[rarity]) and (anyZone or cfg.selectedZones[zoneKey])
                         and isStackTradeable(key) then
                         own = count - borrowed - (locked[key] or 0) - math.floor(tonumber(e.Untradeable) or 0)
-                        if hotbar[key] ~= nil or mg.Equipped == key then own = own - 1 end
+                        if hotbar[key] ~= nil or run.keepOne[key] then own = own - 1 end
                         own = math.max(0, own)
                         if cfg.qtyMode ~= "all" then
                             own = (borrowed > 0 or run.ownSent[key]) and 0 or math.min(own, 1)
@@ -765,13 +774,17 @@ function M.init(ctx)
                     end
                 end
                 local qty = math.min(borrowed + own, maxPerTrade)
+                -- Free the hotbar slot only when the bot has no spare copy, or the server refused the trade
+                local needSlot = borrowed > 0 and hotbar[key] ~= nil
+                    and (qty >= count or (run.stageFails[key] or 0) > 0)
                 if qty > 0 then
                     if not isBlocked(key) then
                         table.insert(list, {
                             key = key,
                             count = qty,
                             borrowed = borrowed > 0,
-                            hotbarSlot = borrowed > 0 and hotbar[key] or nil,
+                            hotbarSlot = needSlot and hotbar[key] or nil,
+                            keepOne = count > borrowed,
                         })
                     elseif borrowed > 0 then
                         blockedBorrowed = blockedBorrowed + borrowed
@@ -828,6 +841,10 @@ function M.init(ctx)
         if type(mg.Characters) ~= "table" or (os.clock() - run.lastIndexActivityAt) < LEDGER_MISSING_SEC then
             return
         end
+        -- While a trade is being saved the bag changes before the trade closes
+        if (currentSession and sessionReachedSaving) or LocalPlayer:GetAttribute("MineTradeSettling") == true then
+            return
+        end
         for key, n in pairs(ledger) do
             local have = math.max(0, math.floor(tonumber(mg.Characters[key]) or 0))
             if have < n then
@@ -859,6 +876,10 @@ function M.init(ctx)
         local s = currentSession
         if not s then return end
         currentSession = nil
+        if run.pendingIn then
+            run.pendingIn = nil
+            ledgerDirty = true
+        end
         lastClosedSessionId = math.max(lastClosedSessionId, s.SessionId)
         run.nextRequestAt = math.max(run.nextRequestAt, os.clock() + 1)
 
@@ -932,6 +953,19 @@ function M.init(ctx)
         sessionConfirmAfterAt = now + (tonumber(session.ConfirmAfter) or 0)
         if session.Stage == "countdown" or session.Stage == "saving" then
             sessionReachedSaving = true
+        end
+        if session.Stage == "saving" and not run.pendingIn and sessionIsBotTrade and run.targetUid ~= nil
+            and (tonumber(session.PartnerUserId) or run.targetUid) == run.targetUid then
+            local incoming = {}
+            for key, cnt in pairs(type(session.Get) == "table" and session.Get or {}) do
+                local n = math.floor(tonumber(cnt) or 0)
+                if n > 0 and not IS_TRADE_ITEM[key] then incoming[key] = n end
+            end
+            if next(incoming) ~= nil then
+                run.pendingIn = incoming
+                ledgerDirty = true
+                flushLedger()
+            end
         end
         local sig = buildOfferSignature(session.Get)
         if sig ~= partnerOfferSig then
@@ -1035,6 +1069,7 @@ function M.init(ctx)
             if (tonumber(give[u.key]) or 0) <= 0 then
                 if not isSameNegotiation(s.SessionId) then return true end
                 if u.hotbarSlot ~= nil then
+                    if u.keepOne then run.keepOne[u.key] = true end
                     sendGameEvent("MineAssignHotbar", u.hotbarSlot, "")
                 end
                 editSeq = editSeq + 1
@@ -1289,6 +1324,10 @@ function M.init(ctx)
     local function startRun()
         runToken = runToken + 1
         local token = runToken
+        if run.pendingIn then
+            run.pendingIn = nil
+            ledgerDirty = true
+        end
         flushLedger()
         resetRun()
         loadLedger()

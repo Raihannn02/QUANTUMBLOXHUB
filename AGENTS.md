@@ -34,7 +34,7 @@ QUANTUMBLOXHUB/
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
 │   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.1 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
-│   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.0.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
+│   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.0.1 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
