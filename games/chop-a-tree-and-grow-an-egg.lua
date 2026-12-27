@@ -1,7 +1,7 @@
 --[[
     QUANTUMBLOXHUB - Chop a Tree and Grow an Egg Module
     Terisolasi penuh untuk map ini (PlaceId: 86473586185495 / GameId: 10774649708).
-    Fitur: Auto Trade (Points, Choco, Fruits), Auto Accept, Auto Sell Market.
+    Fitur: Auto Trade (Points, Choco, Fruits), Auto Accept, Auto Sell Market, Anti AFK.
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
     Catatan protokol (dibaca dari kode client game):
@@ -261,6 +261,9 @@ local function setupConfig(A)
             repriceCooldown = 300,
         },
         tradeTimeout = 60,
+        antiAfk = false,
+        barX = 0,
+        barY = 8,
     }
 
     local function merge(into, from)
@@ -1865,6 +1868,31 @@ local function single(value)
     return type(value) == "string" and value or nil
 end
 
+-- Panel berbingkai yang bisa dilipat, supaya tiap tab ringkas
+local function panel(page, title, icon, opened)
+    return page:Section({
+        Title = title,
+        Icon = icon,
+        TextSize = 16,
+        Box = true,
+        BoxBorder = true,
+        Opened = opened == true,
+    })
+end
+
+-- Kotak pilihan bawaan WindUI terlalu sempit untuk teks seperti "Select Player"
+local function widen(dropdown)
+    pcall(function() dropdown.UIElements.Dropdown.Size = UDim2.fromOffset(176, 36) end)
+end
+
+-- Baris kartu angka: nilai besar di atas, label kecil di bawah
+local function addTiles(A, page, tiles)
+    local row = page:Group({})
+    for _, tile in ipairs(tiles) do
+        A.cards[tile[1]] = row:Paragraph({ Title = "0", Desc = tile[2] })
+    end
+end
+
 -- Dropdown multi-select dengan search, Select All, dan Clear. Pilihan kosong tetap kosong.
 local function addFilterPicker(A, tab, section, field, title, values)
     local known = {}
@@ -1891,16 +1919,19 @@ local function addFilterPicker(A, tab, section, field, title, values)
             A.save()
         end,
     })
-    tab:Button({
-        Title = "Select All: " .. title,
+    local row = tab:Group({})
+    row:Button({
+        Title = "Select All",
+        Icon = "check-check",
         Callback = function()
             section[field] = table.clone(values)
             dropdown:Select(table.clone(values))
             A.save()
         end,
     })
-    tab:Button({
-        Title = "Clear: " .. title,
+    row:Button({
+        Title = "Clear",
+        Icon = "x",
         Callback = function()
             section[field] = {}
             dropdown:Select({})
@@ -1910,33 +1941,245 @@ local function addFilterPicker(A, tab, section, field, title, values)
 end
 
 local function addMatchMode(A, tab, section)
-    tab:Dropdown({
+    widen(tab:Dropdown({
         Title = "Multi-Mutation Match",
-        Desc = "Exact: every mutation on the fruit must be selected. Contains Any: one is enough",
+        Desc = "Exact needs every mutation selected. Contains Any needs one",
         Values = { "Exact", "Contains Any" },
         Value = section.match,
         Callback = function(value)
             section.match = single(value) == "Contains Any" and "Contains Any" or "Exact"
             A.save()
         end,
+    }))
+end
+
+-- Anti AFK: input virtual hanya saat Roblox menandai pemain idle (tanpa hook).
+-- VirtualUser mereset timer idle Roblox. AfkHopClient milik game menghitung idle dari
+-- UserInputService.InputBegan, yang hanya terpicu oleh ketukan tombol (F15 tidak dipakai game).
+local function setupAntiAfk(A)
+    local VirtualUser = game:GetService("VirtualUser")
+    local VirtualInput = game:GetService("VirtualInputManager")
+    A.afkCount = 0
+    A.STATE.connect(LocalPlayer.Idled, function()
+        if not A.cfg.antiAfk or not A.STATE.alive() then
+            return
+        end
+        local ok, err = pcall(function()
+            VirtualUser:CaptureController()
+            VirtualUser:ClickButton2(Vector2.new())
+            VirtualInput:SendKeyEvent(true, Enum.KeyCode.F15, false, game)
+            task.wait(0.05)
+            VirtualInput:SendKeyEvent(false, Enum.KeyCode.F15, false, game)
+        end)
+        if ok then
+            A.afkCount = A.afkCount + 1
+        else
+            A.fail("Anti AFK: " .. tostring(err))
+        end
+    end)
+end
+
+-- Bar ringkas di tengah atas layar selama window diminimalkan
+local function setupMiniBar(A)
+    local STATE, Window = A.STATE, A.Window
+    local TweenService = game:GetService("TweenService")
+    local UserInputService = game:GetService("UserInputService")
+    local FONT = "rbxasset://fonts/families/GothamSSm.json"
+
+    local function make(class, props, parent)
+        local item = Instance.new(class)
+        for key, value in pairs(props) do
+            item[key] = value
+        end
+        item.Parent = parent
+        return item
+    end
+
+    local gui = make("ScreenGui", {
+        Name = "QBX_ChopMiniBar",
+        ResetOnSpawn = false,
+        IgnoreGuiInset = true,
+        DisplayOrder = 9999,
+        Enabled = false,
     })
+    STATE.onCleanup(function() gui:Destroy() end)
+    local okParent = pcall(function()
+        gui.Parent = type(gethui) == "function" and gethui() or game:GetService("CoreGui")
+    end)
+    if not okParent then
+        gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+
+    -- Posisi terakhir disimpan; selalu dijepit agar tetap terlihat di layar
+    local bar
+    local function place(x, y)
+        local view, size = gui.AbsoluteSize, bar.AbsoluteSize
+        local reach = math.max(0, (view.X - size.X) / 2)
+        return UDim2.new(0.5, math.clamp(x, -reach, reach), 0, math.clamp(y, 0, math.max(0, view.Y - size.Y)))
+    end
+    bar = make("TextButton", {
+        Name = "Bar",
+        Text = "",
+        AutoButtonColor = false,
+        AnchorPoint = Vector2.new(0.5, 0),
+        Position = UDim2.new(0.5, 0, 0, 8),
+        Size = UDim2.fromOffset(0, 46),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Color3.fromHex("#0F172A"),
+        BackgroundTransparency = 0.04,
+        BorderSizePixel = 0,
+    }, gui)
+    make("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
+    local stroke = make("UIStroke", {
+        Color = Color3.fromHex("#38BDF8"),
+        Transparency = 0.65,
+        Thickness = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, bar)
+    make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 14) }, bar)
+    make("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal,
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 10),
+    }, bar)
+
+    local logo, isCustom = A.UI.loadHubLogo()
+    if isCustom then
+        make("ImageLabel", {
+            Image = logo,
+            LayoutOrder = 1,
+            Size = UDim2.fromOffset(30, 30),
+            BackgroundTransparency = 1,
+            ScaleType = Enum.ScaleType.Fit,
+        }, bar)
+    end
+
+    local function label(parent, order, size, color, weight, text)
+        return make("TextLabel", {
+            Text = text,
+            LayoutOrder = order,
+            Size = UDim2.fromOffset(0, size + 4),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+            TextSize = size,
+            TextColor3 = Color3.fromHex(color),
+            TextXAlignment = Enum.TextXAlignment.Left,
+            FontFace = Font.new(FONT, weight),
+        }, parent)
+    end
+    local function column(order)
+        local frame = make("Frame", {
+            LayoutOrder = order,
+            Size = UDim2.fromOffset(0, 34),
+            AutomaticSize = Enum.AutomaticSize.X,
+            BackgroundTransparency = 1,
+        }, bar)
+        make("UIListLayout", {
+            SortOrder = Enum.SortOrder.LayoutOrder,
+            VerticalAlignment = Enum.VerticalAlignment.Center,
+            Padding = UDim.new(0, 1),
+        }, frame)
+        return frame
+    end
+    local function divider(order)
+        make("Frame", {
+            LayoutOrder = order,
+            Size = UDim2.fromOffset(1, 22),
+            BackgroundColor3 = Color3.fromHex("#334155"),
+            BorderSizePixel = 0,
+        }, bar)
+    end
+
+    local left = column(2)
+    label(left, 1, 13, "#F8FAFC", Enum.FontWeight.Bold, "QUANTUMBLOXHUB")
+    local status = label(left, 2, 11, "#94A3B8", Enum.FontWeight.Medium, "Idle")
+    divider(3)
+    local right = column(4)
+    local points = label(right, 1, 13, "#F8FAFC", Enum.FontWeight.Bold, "0")
+    label(right, 2, 11, "#94A3B8", Enum.FontWeight.Medium, "Points")
+    divider(5)
+    label(bar, 6, 12, "#7DD3FC", Enum.FontWeight.Bold, "Open")
+
+    function A.updateMiniBar(text, active)
+        if not gui.Enabled then
+            return
+        end
+        status.Text = #text > 34 and text:sub(1, 31) .. "..." or text
+        status.TextColor3 = Color3.fromHex(active and "#4ADE80" or "#94A3B8")
+        points.Text = Logic.format(A.balance("points"))
+    end
+
+    STATE.connect(bar.MouseEnter, function() stroke.Transparency = 0.2 end)
+    STATE.connect(bar.MouseLeave, function() stroke.Transparency = 0.65 end)
+
+    -- Bisa digeser; sentuhan tanpa geser membuka kembali window
+    local drag, moved
+    STATE.connect(bar.InputBegan, function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            drag, moved = { input = input, from = input.Position, at = bar.Position }, false
+        end
+    end)
+    STATE.connect(UserInputService.InputChanged, function(input)
+        if not drag or (input ~= drag.input and input.UserInputType ~= Enum.UserInputType.MouseMovement) then
+            return
+        end
+        local delta = input.Position - drag.from
+        if moved or delta.Magnitude > 8 then
+            moved, drag.moved = true, true
+            bar.Position = place(drag.at.X.Offset + delta.X, drag.at.Y.Offset + delta.Y)
+        end
+    end)
+    STATE.connect(UserInputService.InputEnded, function(input)
+        if drag and (input == drag.input or input.UserInputType == Enum.UserInputType.MouseButton1) then
+            local dragged = drag.moved
+            drag = nil
+            if dragged then
+                A.cfg.barX, A.cfg.barY = bar.Position.X.Offset, bar.Position.Y.Offset
+                A.save()
+            end
+        end
+    end)
+    STATE.connect(bar.Activated, function()
+        if not moved then
+            Window:Open()
+        end
+    end)
+
+    Window:OnClose(function()
+        if not STATE.alive() then
+            return
+        end
+        drag, moved = nil, false
+        gui.Enabled = true
+        A.refreshStatus()
+        local home = place(A.cfg.barX, A.cfg.barY)
+        bar.Position = home - UDim2.fromOffset(0, 60)
+        TweenService:Create(bar, TweenInfo.new(0.3, Enum.EasingStyle.Quint), { Position = home }):Play()
+    end)
+    Window:OnOpen(function() gui.Enabled = false end)
+    -- Menutup permanen lewat tombol X memanggil Close dulu, lalu Destroy
+    Window:OnDestroy(function() gui.Enabled = false end)
+    A.miniBar = gui
 end
 
 local function buildTradeTab(A)
     local cfg, STATE = A.cfg, A.STATE
-    local tab = A.Window:Tab({ Title = "Trade", Icon = "arrow-left-right" })
-    A.tabs.trade = tab
+    local page = A.Window:Tab({ Title = "Trade", Icon = "arrow-left-right" })
+    A.tabs.trade = page
 
-    tab:Section({ Title = "Target Player", Icon = "user" })
-    A.cards.target = tab:Paragraph({ Title = "Target", Desc = "No target selected" })
-    tab:Dropdown({
+    addTiles(A, page, { { "points", "Points" }, { "choco", "Choco" }, { "matching", "Matching Fruits" } })
+    A.cards.trade = page:Paragraph({ Title = "Idle", Desc = "No target selected" })
+
+    local tab = panel(page, "Target Player", "user", true)
+    widen(tab:Dropdown({
         Title = "Target Mode",
         Values = { "Select Player", "Manual Input" },
         Value = cfg.targetMode,
         Callback = function(value)
             A.setTarget(single(value) == "Manual Input" and "Manual Input" or "Select Player")
         end,
-    })
+    }))
 
     local function names()
         local list = {}
@@ -1967,6 +2210,7 @@ local function buildTradeTab(A)
             A.save()
         end,
     })
+    widen(picker)
     local function refresh()
         task.defer(function()
             if STATE.alive() then
@@ -1995,12 +2239,8 @@ local function buildTradeTab(A)
         end,
     })
 
-    tab:Section({ Title = "Status", Icon = "activity" })
-    A.cards.trade = tab:Paragraph({ Title = "Auto Trade", Desc = "Idle" })
-    A.cards.tradeError = tab:Paragraph({ Title = "Last Error", Desc = "None" })
-
-    local function sendToggle(kind, title, desc)
-        A.toggles[kind] = tab:Toggle({
+    local function sendToggle(box, kind, title, desc)
+        A.toggles[kind] = box:Toggle({
             Title = title,
             Desc = desc,
             Value = false,
@@ -2015,12 +2255,12 @@ local function buildTradeTab(A)
         })
     end
 
-    for _, info in ipairs({ { "points", "Points" }, { "choco", "Choco" } }) do
+    for _, info in ipairs({ { "points", "Points", "coins" }, { "choco", "Choco", "candy" } }) do
         local kind, label = info[1], info[2]
         local section = cfg[kind]
-        tab:Section({ Title = label, Icon = "coins" })
-        tab:Dropdown({
-            Title = label .. " Mode",
+        local box = panel(page, "Send " .. label, info[3])
+        box:Dropdown({
+            Title = "Mode",
             Desc = "Amount is the total to send, not per trade",
             Values = { "Amount", "All" },
             Value = section.mode,
@@ -2029,8 +2269,8 @@ local function buildTradeTab(A)
                 A.save()
             end,
         })
-        tab:Input({
-            Title = label .. " Amount",
+        box:Input({
+            Title = "Amount",
             Desc = "Examples: 1500, 1.5K, 2M",
             Value = section.amount,
             Placeholder = "1.5K",
@@ -2039,8 +2279,8 @@ local function buildTradeTab(A)
                 A.save()
             end,
         })
-        tab:Input({
-            Title = label .. " Keep Minimum",
+        box:Input({
+            Title = "Keep Minimum",
             Desc = "Balance that is never sent. Empty means 0",
             Value = section.keep,
             Placeholder = "0",
@@ -2049,15 +2289,15 @@ local function buildTradeTab(A)
                 A.save()
             end,
         })
-        sendToggle(kind, "Send " .. label, "Sends the total above to the target, then turns off")
+        sendToggle(box, kind, "Send " .. label, "Sends the total above to the target, then turns off")
     end
 
-    tab:Section({ Title = "Fruits", Icon = "apple" })
-    addFilterPicker(A, tab, cfg.trade, "types", "Trade Fruit Type", A.tradeFruits)
-    addFilterPicker(A, tab, cfg.trade, "mutations", "Trade Mutation", A.mutationNames)
+    tab = panel(page, "Send Fruits", "apple")
+    addFilterPicker(A, tab, cfg.trade, "types", "Fruit Type", A.tradeFruits)
+    addFilterPicker(A, tab, cfg.trade, "mutations", "Mutation", A.mutationNames)
     addMatchMode(A, tab, cfg.trade)
     tab:Dropdown({
-        Title = "Fruit Quantity",
+        Title = "Quantity",
         Values = { "1", "Custom", "All" },
         Value = cfg.trade.quantity,
         Callback = function(value)
@@ -2066,7 +2306,7 @@ local function buildTradeTab(A)
         end,
     })
     tab:Input({
-        Title = "Custom Fruit Quantity",
+        Title = "Custom Quantity",
         Desc = "Split into batches of " .. TRADE_MAX_ITEMS,
         Value = cfg.trade.custom,
         Placeholder = "10",
@@ -2075,17 +2315,14 @@ local function buildTradeTab(A)
             A.save()
         end,
     })
-    A.cards.matching = tab:Paragraph({ Title = "Matching Fruits", Desc = "0" })
-    sendToggle("fruits", "Send Fruits", "Only fruits matching both filters. Locked and equipped fruits are skipped")
+    sendToggle(tab, "fruits", "Send Fruits", "Only fruits matching both filters. Locked and equipped fruits are skipped")
 end
 
 local function buildAcceptTab(A)
-    local tab = A.Window:Tab({ Title = "Auto Accept", Icon = "handshake" })
-    tab:Section({ Title = "Status", Icon = "activity" })
-    A.cards.acceptTarget = tab:Paragraph({ Title = "Target", Desc = "No target selected" })
-    A.cards.accept = tab:Paragraph({ Title = "Auto Accept", Desc = "Idle" })
-    A.cards.acceptError = tab:Paragraph({ Title = "Last Error", Desc = "None" })
-    tab:Section({ Title = "Receive From Target", Icon = "shield-check" })
+    local page = A.Window:Tab({ Title = "Auto Accept", Icon = "handshake" })
+    A.tabs.accept = page
+    A.cards.accept = page:Paragraph({ Title = "Idle", Desc = "No target selected" })
+    local tab = panel(page, "Receive From Target", "shield-check", true)
     tab:Toggle({
         Title = "Auto Accept Request",
         Desc = "Accepts requests only from the target chosen in the Trade tab",
@@ -2109,11 +2346,13 @@ end
 local function buildSellTab(A)
     local cfg, STATE = A.cfg, A.STATE
     local sell = cfg.sell
-    local tab = A.Window:Tab({ Title = "Auto Sell", Icon = "store" })
+    local page = A.Window:Tab({ Title = "Auto Sell", Icon = "store" })
+    A.tabs.sell = page
 
-    tab:Section({ Title = "Status", Icon = "activity" })
-    A.cards.sell = tab:Paragraph({ Title = "Auto Sell", Desc = "Idle" })
-    A.cards.sellError = tab:Paragraph({ Title = "Last Error", Desc = "None" })
+    addTiles(A, page, { { "listed", "Listed" }, { "sold", "Sold" }, { "earned", "Points Earned" } })
+    A.cards.sell = page:Paragraph({ Title = "Idle", Desc = "Loading" })
+
+    local tab = panel(page, "Controls", "sliders-horizontal", true)
     A.toggles.preview = tab:Toggle({
         Title = "Preview Only",
         Desc = "Shows prices without listing anything",
@@ -2132,21 +2371,23 @@ local function buildSellTab(A)
     })
     tab:Button({
         Title = "Refresh Preview",
+        Icon = "refresh-cw",
         Desc = "Checks market prices for matching fruits, about 2 seconds per type",
         Callback = function() A.runPreview() end,
     })
+    tab = panel(page, "Prices and Listings", "list", true)
     A.cards.preview = tab:Paragraph({ Title = "Preview", Desc = "Press Refresh Preview to check prices." })
     A.cards.listings = tab:Paragraph({ Title = "Active Listings", Desc = "Not loaded yet" })
 
-    tab:Section({ Title = "Filter", Icon = "filter" })
-    addFilterPicker(A, tab, sell, "types", "Sell Fruit Type", A.fruits)
-    addFilterPicker(A, tab, sell, "mutations", "Sell Mutation", A.mutationNames)
+    tab = panel(page, "Filter", "filter")
+    addFilterPicker(A, tab, sell, "types", "Fruit Type", A.fruits)
+    addFilterPicker(A, tab, sell, "mutations", "Mutation", A.mutationNames)
     addMatchMode(A, tab, sell)
 
-    tab:Section({ Title = "Minimum Price", Icon = "shield" })
+    tab = panel(page, "Minimum Price", "shield")
     -- Input kosong berarti belum diisi; input tidak valid tidak mengubah nilai lama
-    local function priceInput(title, desc, value, apply)
-        tab:Input({
+    local function priceInput(box, title, desc, value, apply)
+        box:Input({
             Title = title,
             Desc = desc,
             Value = value ~= nil and tostring(value) or "",
@@ -2166,7 +2407,7 @@ local function buildSellTab(A)
             end,
         })
     end
-    priceInput("Global Minimum Price", "Required. 0 disables the limit on purpose", sell.minimum, function(value)
+    priceInput(tab, "Global Minimum Price", "Required. 0 disables the limit on purpose", sell.minimum, function(value)
         sell.minimum = value
     end)
 
@@ -2217,8 +2458,10 @@ local function buildSellTab(A)
         table.sort(lines)
         A.setCard("custom", #lines > 0 and table.concat(lines, "\n") or "None")
     end
-    tab:Button({
-        Title = "Save Custom Minimum",
+    local row = tab:Group({})
+    row:Button({
+        Title = "Save",
+        Icon = "save",
         Callback = function()
             local key, why = comboKey()
             local price, bad = Logic.parseAmount(combo.price, true)
@@ -2231,8 +2474,9 @@ local function buildSellTab(A)
             showCustom()
         end,
     })
-    tab:Button({
-        Title = "Remove Custom Minimum",
+    row:Button({
+        Title = "Remove",
+        Icon = "trash-2",
         Callback = function()
             local key, why = comboKey()
             if not key then
@@ -2247,8 +2491,8 @@ local function buildSellTab(A)
     A.cards.custom = tab:Paragraph({ Title = "Custom Minimum Prices", Desc = "None" })
     showCustom()
 
-    tab:Section({ Title = "Pricing", Icon = "tag" })
-    tab:Dropdown({
+    tab = panel(page, "Pricing", "tag")
+    widen(tab:Dropdown({
         Title = "Price Mode",
         Values = { "Undercut", "Match Lowest" },
         Value = sell.priceMode,
@@ -2256,7 +2500,7 @@ local function buildSellTab(A)
             sell.priceMode = single(value) == "Match Lowest" and "Match Lowest" or "Undercut"
             A.save()
         end,
-    })
+    }))
     tab:Input({
         Title = "Undercut Amount",
         Desc = "Points below the lowest listing. The market minimum is " .. MARKET_MIN_PRICE,
@@ -2281,7 +2525,7 @@ local function buildSellTab(A)
             A.save()
         end,
     })
-    priceInput("Fallback Price", "Used only when no comparable listing exists", sell.fallback, function(value)
+    priceInput(tab, "Fallback Price", "Used only when no comparable listing exists", sell.fallback, function(value)
         sell.fallback = value
     end)
     tab:Toggle({
@@ -2304,8 +2548,18 @@ end
 
 local function buildSettingsTab(A)
     local cfg = A.cfg
-    local tab = A.Window:Tab({ Title = "Settings", Icon = "settings" })
-    tab:Section({ Title = "Trade Safety", Icon = "timer" })
+    local page = A.Window:Tab({ Title = "Settings", Icon = "settings" })
+    A.tabs.settings = page
+    local tab = panel(page, "General", "shield-check", true)
+    tab:Toggle({
+        Title = "Anti AFK",
+        Desc = "Prevents the 20 minute idle kick. Also stops the game's AFK server hop and AFK return to your log",
+        Value = cfg.antiAfk == true,
+        Callback = function(on)
+            cfg.antiAfk = on == true
+            A.save()
+        end,
+    })
     tab:Slider({
         Title = "Trade Timeout",
         Desc = "Cancels a trade after this many seconds without any change",
@@ -2316,7 +2570,7 @@ local function buildSettingsTab(A)
             A.save()
         end,
     })
-    A.UI.attachCommonSettings(tab, A.Window, A.STATE, A.STATE.cfg)
+    A.UI.attachCommonSettings(page, A.Window, A.STATE, A.STATE.cfg)
 end
 
 local function setupUI(A)
@@ -2328,6 +2582,14 @@ local function setupUI(A)
         if card and shown[name] ~= text then
             shown[name] = text
             pcall(function() card:SetDesc(text) end)
+        end
+    end
+    local titles = {}
+    local function setTitle(name, text)
+        local card = A.cards[name]
+        if card and titles[name] ~= text then
+            titles[name] = text
+            pcall(function() card:SetTitle(text) end)
         end
     end
 
@@ -2372,26 +2634,50 @@ local function setupUI(A)
             targetText = string.format("%s (UserId %d)  |  %s", player.Name, player.UserId,
                 distance < math.huge and (math.floor(distance + 0.5) .. " studs away") or "too far away or not spawned")
         end
-        A.setCard("target", targetText)
-        A.setCard("acceptTarget", targetText)
-        A.setCard("trade", string.format(
-            "%s\nProgress: %s\nBatch: %d done, %d planned\nSent: %s Points, %s Choco, %d Fruits in %d trades\nBalance: %s Points, %s Choco",
-            A.tradeStatus, progress(), A.stats.batch, A.stats.batches,
-            Logic.format(A.stats.points), Logic.format(A.stats.choco), A.stats.fruits, A.stats.trades,
-            Logic.format(A.balance("points")), Logic.format(A.balance("choco"))))
-        A.setCard("accept", string.format("%s\nCompleted incoming trades: %d", A.acceptStatus, A.stats.received))
-        A.setCard("matching", A.filterEmpty(A.cfg.trade) and "Select at least one Fruit Type and one Mutation"
-            or tostring(#A.collect(A.filterOf(A.cfg.trade), "trade")) .. " in backpack")
-        A.setCard("sell", string.format(
-            "%s\nListed: %d  |  Sold: %d\nPoints earned: %s  |  Listing fees paid: %s\nReprices: %d (fees %s)",
-            A.sellStatus, A.sellStats.listed, A.sellStats.sold, Logic.format(A.sellStats.earned), Logic.format(A.sellStats.fees),
-            A.sellStats.reprices, Logic.format(A.sellStats.repriceFees)))
+        local errorText = A.lastError ~= "None" and "\nLast error: " .. A.lastError or ""
+
+        setTitle("points", Logic.format(A.balance("points")))
+        setTitle("choco", Logic.format(A.balance("choco")))
+        setTitle("matching", A.filterEmpty(A.cfg.trade) and "-" or tostring(#A.collect(A.filterOf(A.cfg.trade), "trade")))
+        setTitle("trade", A.tradeStatus)
+        local lines = { "Target: " .. targetText }
+        if next(A.jobs) then
+            table.insert(lines, string.format("Progress: %s  |  Batch %d/%d", progress(), A.stats.batch, A.stats.batches))
+        end
+        if A.stats.trades > 0 then
+            table.insert(lines, string.format("Sent: %s Points, %s Choco, %d Fruits in %d trades",
+                Logic.format(A.stats.points), Logic.format(A.stats.choco), A.stats.fruits, A.stats.trades))
+        end
+        A.setCard("trade", table.concat(lines, "\n") .. errorText)
+
+        setTitle("accept", A.acceptStatus)
+        A.setCard("accept", string.format("Target: %s\nCompleted incoming trades: %d%s", targetText, A.stats.received, errorText))
+
+        setTitle("listed", tostring(A.sellStats.listed))
+        setTitle("sold", tostring(A.sellStats.sold))
+        setTitle("earned", Logic.format(A.sellStats.earned))
+        setTitle("sell", A.sellStatus)
+        A.setCard("sell", string.format("Listing fees paid: %s  |  Reprices: %d (fees %s)%s",
+            Logic.format(A.sellStats.fees), A.sellStats.reprices, Logic.format(A.sellStats.repriceFees), errorText))
         A.setCard("preview", A.previewText)
         A.setCard("listings", listingText())
-        A.setCard("tradeError", A.lastError)
-        A.setCard("acceptError", A.lastError)
-        A.setCard("sellError", A.lastError)
+
+        local active, summary = true, nil
+        if next(A.jobs) then
+            summary = A.tradeStatus
+        elseif A.sellOn then
+            summary = "Auto Sell: " .. A.sellStatus
+        elseif A.accept.request or A.accept.ready then
+            summary = "Auto Accept: " .. A.acceptStatus
+        else
+            active, summary = false, A.cfg.antiAfk and "Idle, Anti AFK on" or "Idle"
+        end
+        A.updateMiniBar(summary, active)
     end
+    function A.refreshStatus()
+        pcall(update)
+    end
+    setupMiniBar(A)
 
     A.STATE.spawn(function()
         while A.STATE.alive() do
@@ -2455,11 +2741,22 @@ function M.init(ctx)
     setupReceiver(A)
     setupSeller(A)
 
-    A.Window = UI.createWindow(STATE, WindUI, {
+    -- Opsi tampilan khusus modul ini, tanpa mengubah core/ui.lua
+    local Styled = setmetatable({
+        CreateWindow = function(_, options)
+            options.SideBarWidth = 176
+            options.ScrollBarEnabled = true
+            options.OpenButton = { Enabled = false }
+            return WindUI:CreateWindow(options)
+        end,
+    }, { __index = WindUI })
+    A.Window = UI.createWindow(STATE, Styled, {
         title = "QUANTUMBLOXHUB",
         author = "Chop a Tree and Grow an Egg",
-        version = ctx.version or "v1.0.0",
+        version = ctx.version or "v1.1.0",
+        size = UDim2.fromOffset(680, 500),
     })
+    setupAntiAfk(A)
     setupUI(A)
     setupTelemetry(A, ctx)
     return A

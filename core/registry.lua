@@ -50,7 +50,7 @@ Registry.GAMES = {
     {
         id = "chop-a-tree-and-grow-an-egg",
         name = "Chop a Tree and Grow an Egg",
-        version = "v1.0.0",
+        version = "v1.1.0",
         placeIds = { 86473586185495 },
         gameIds = { 10774649708 },
         path = "games/chop-a-tree-and-grow-an-egg.lua",
