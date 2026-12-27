@@ -47,6 +47,14 @@ Registry.GAMES = {
         gameIds = { 10774764208 },
         path = "games/anime-pixel-legends.lua",
     },
+    {
+        id = "chop-a-tree-and-grow-an-egg",
+        name = "Chop a Tree and Grow an Egg",
+        version = "v1.0.0",
+        placeIds = { 86473586185495 },
+        gameIds = { 10774649708 },
+        path = "games/chop-a-tree-and-grow-an-egg.lua",
+    },
     -- Contoh template untuk map baru:
     -- {
     --     id = "anime-mine",
