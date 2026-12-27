@@ -34,6 +34,7 @@ QUANTUMBLOXHUB/
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.8.11 — Web-Controlled + Minimalist HUD)
 │   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.1 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
+│   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.0.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.3.10 — Web-Controlled + Minimalist HUD)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
@@ -66,7 +67,7 @@ QUANTUMBLOXHUB/
 
 3. **Arsitektur Website Dashboard (`https://quantumbloxhub.my.id` — `v2.6.0`):**
    - **Modul Publik Aktif:** **`My Anime Mine`** (`v2.8.11` Farm & Remote + `v1.4.0` Main Acc Trade PS) dan **`Anime Pixel Legends`** (`v1.3.10`, `ownerOnly: false`). **`toilet-tower-defense`** dan **`own-a-world`** tetap diset `enabled: false` di `src/lib/games.ts` sehingga tersembunyi dari seluruh UI, navigasi, loader, dan API publik.
-   - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `License Keys` → `Loader Scripts` (`FARM & REMOTE` + `MAIN ACC TRADE (PS)` untuk Executor; `FARM SDK` + `KAITUN SDK` + `TRADE SDK` untuk Cloud SDK) → `Performance` (`DEV`, Owner-Only) → `Settings` (tanpa menu `Monitoring`; profil sidebar mendukung avatar Discord OAuth).
+   - **Navigasi Sidebar Utama:** `Home Hub` → **`Changelogs`** (terpadu: Website Platform, Executor Windows & Mobile, dan Cloud Native SDK) → `Active Accounts` (per map: **`TRACKER`**, **`REMOTE CONTROL`**, dan **`HISTORY`**) → `License Keys` → `Loader Scripts` (`FARM & REMOTE` + `MAIN ACC TRADE (PS)` + `BOT TRADE (PS)` untuk Executor; `FARM SDK` + `KAITUN SDK` + `TRADE SDK` untuk Cloud SDK) → `Performance` (`DEV`, Owner-Only) → `Settings` (tanpa menu `Monitoring`; profil sidebar mendukung avatar Discord OAuth).
    - **Home Hub & Settings:** `Home Hub` menampilkan **`GLOBAL BOTS USER`** (`/api/global-stats`, total gabungan live Executor + Cloud SDK dengan pemisahan metrik Track A vs Track B) serta kartu **`SUPPORTED GAMES`** bersih tanpa badge currency. **`Settings`** menggunakan default optimal (`20s Balanced` / `180s` offline threshold) tanpa menampilkan detail backend internal.
    - **Panel `REMOTE CONTROL` (`My Anime Mine` — Profile-Centric):**
      - **`ROBLOX ACCOUNTS`:** Default tampilan **Compact Grid tanpa avatar** (dengan toggle ke `Card`), sepenuhnya terpisah dari editor profil (memilih/berpindah akun tidak pernah mengubah form `CONFIG SETTINGS`), dilengkapi tombol **`Assign`**, **`Unassign`**, **`Set Default Profile`**, dan **`Auto-Assign Default Profile to New Accounts`**.
