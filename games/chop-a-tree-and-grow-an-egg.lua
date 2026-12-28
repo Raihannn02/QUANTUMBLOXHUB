@@ -1,13 +1,16 @@
 --[[
     QUANTUMBLOXHUB - Chop a Tree and Grow an Egg Module
     Terisolasi penuh untuk map ini (PlaceId: 86473586185495 / GameId: 10774649708).
-    Fitur: Auto Trade (Points, Choco, Fruits), Auto Accept, Auto Sell Market, notifikasi Discord, Anti AFK.
+    Fitur: Auto Trade (Points, Choco, Fruits), Auto Accept, Auto Sell Market, Auto Delete Fruits,
+    notifikasi Discord, simpan/muat/reset konfigurasi, Anti AFK.
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
     Catatan protokol (dibaca dari kode client game):
       - Trade : EggGame.Remotes.Trade (RemoteEvent). Tidak ada tombol Confirm; setelah kedua
                 pihak Ready, server menghitung mundur 5 detik lalu trade selesai.
       - Market: EggGame.Remotes.Market (RemoteFunction). Fee listing 2% dibayar di muka.
+      - Hapus : EggGame.Remotes.Inventory (RemoteEvent), sama dengan tombol Delete di inventory game.
+                Penghapusan terakhir bisa dibatalkan selama 10 detik.
     Fungsi setup dipecah per fitur agar tidak melewati batas 200 register Luau.
 ]]
 
@@ -31,6 +34,9 @@ local MARKET_MAX_PRICE = 1e12
 local MARKET_LISTING_SECONDS = 72 * 3600
 local MARKET_FEE_RATE = 0.02
 local MARKET_READ_GAP = 2.1
+
+local SEND_KINDS = { "points", "choco", "fruits" }
+local LABELS = { points = "Points", choco = "Choco", fruits = "Fruits" }
 
 -- Daftar cadangan jika Config game tidak bisa dibaca
 local FALLBACK_FRUITS = {
@@ -268,6 +274,61 @@ function Logic.webhookUrl(raw)
     return "https://discord.com/api/webhooks/" .. id .. "/" .. token
 end
 
+-- Fruit langka: ukuran Giant atau salah satu mutasi di daftar rare
+function Logic.isRare(mutations, giant, rare)
+    if (tonumber(giant) or 0) > 0 then
+        return true
+    end
+    for _, name in ipairs(mutations) do
+        if rare[name] then
+            return true
+        end
+    end
+    return false
+end
+
+function Logic.copy(value)
+    if type(value) ~= "table" then
+        return value
+    end
+    local out = {}
+    for key, entry in pairs(value) do
+        out[key] = Logic.copy(entry)
+    end
+    return out
+end
+
+-- Mengganti isi tabel di tempat, supaya referensi yang sudah dipegang fitur lain tetap berlaku
+function Logic.replace(into, from)
+    for key in pairs(into) do
+        if from[key] == nil then
+            into[key] = nil
+        end
+    end
+    for key, value in pairs(from) do
+        if type(into[key]) == "table" and type(value) == "table" then
+            Logic.replace(into[key], value)
+        else
+            into[key] = Logic.copy(value)
+        end
+    end
+end
+
+-- Isi trade dalam satu baris: "3 fruits, 1,500 Points"
+function Logic.contents(fruits, points, choco)
+    local parts = {}
+    if fruits > 0 then
+        table.insert(parts, fruits .. (fruits == 1 and " fruit" or " fruits"))
+    end
+    if points > 0 then
+        table.insert(parts, Logic.format(points) .. " Points")
+    end
+    if choco > 0 then
+        table.insert(parts, Logic.format(choco) .. " Choco")
+    end
+    return #parts > 0 and table.concat(parts, ", ") or "Nothing"
+end
+
 -- Tanda tangan isi satu sisi trade, dipakai untuk mendeteksi perubahan
 function Logic.sideSignature(side)
     side = type(side) == "table" and side or {}
@@ -305,22 +366,29 @@ end
 local function setupConfig(A)
     local FOLDER = "QUANTUMBLOXHUB"
     local path = FOLDER .. "/" .. GAME_KEY .. "-" .. tostring(LocalPlayer.UserId) .. ".json"
+    local savedPath = FOLDER .. "/" .. GAME_KEY .. "-" .. tostring(LocalPlayer.UserId) .. "-saved.json"
 
     local cfg = {
         targetMode = "Select Player",
         targetSelected = "",
         targetManual = "",
         targetUserId = 0,
+        send = {},
         points = { mode = "Amount", amount = "", keep = "" },
         choco = { mode = "Amount", amount = "", keep = "" },
         trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "" },
         sell = { keepTypes = {}, keepMutations = {}, lowest = MARKET_MIN_PRICE, dropAfter = 30 },
+        delete = { types = {}, mutations = {}, match = "Exact", protect = true },
         webhook = { enabled = true, url = "" },
+        autoReady = true,
+        resume = false,
+        active = { sell = false, accept = false },
         tradeTimeout = 60,
         antiAfk = false,
         barX = 0,
         barY = 8,
     }
+    local defaults = Logic.copy(cfg)
 
     local function merge(into, from)
         for key, value in pairs(from) do
@@ -333,15 +401,30 @@ local function setupConfig(A)
         end
     end
 
-    if type(isfile) == "function" and type(readfile) == "function" then
-        pcall(function()
-            if isfile(path) then
-                local data = HttpService:JSONDecode(readfile(path))
-                if type(data) == "table" then
-                    merge(cfg, data)
-                end
-            end
+    local function readJson(file)
+        if type(isfile) ~= "function" or type(readfile) ~= "function" then
+            return nil
+        end
+        local ok, data = pcall(function()
+            return isfile(file) and HttpService:JSONDecode(readfile(file)) or nil
         end)
+        return ok and type(data) == "table" and data or nil
+    end
+    local function writeJson(file, data)
+        if type(writefile) ~= "function" then
+            return false
+        end
+        return (pcall(function()
+            if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(FOLDER) then
+                makefolder(FOLDER)
+            end
+            writefile(file, HttpService:JSONEncode(data))
+        end))
+    end
+
+    local stored = readJson(path)
+    if stored then
+        pcall(merge, cfg, stored)
     end
 
     local dirty = false
@@ -350,16 +433,10 @@ local function setupConfig(A)
     end
 
     local function flush()
-        if not dirty or type(writefile) ~= "function" then
-            return
+        if dirty then
+            dirty = false
+            A.saveFailed = not writeJson(path, cfg)
         end
-        dirty = false
-        pcall(function()
-            if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(FOLDER) then
-                makefolder(FOLDER)
-            end
-            writefile(path, HttpService:JSONEncode(cfg))
-        end)
     end
 
     A.STATE.onCleanup(flush)
@@ -371,6 +448,60 @@ local function setupConfig(A)
     end)
 
     A.cfg = cfg
+
+    -- ---------- Save / Load / Reset ----------
+    -- Pengaturan aktif selalu tersimpan otomatis. "Save Config" menyimpan satu salinan terpisah
+    -- yang bisa dimuat kembali. Webhook, posisi bar, dan status aktif tidak ikut disalin.
+    local PRIVATE = { "webhook", "barX", "barY", "active" }
+    A.binds = {}
+    function A.bind(apply)
+        table.insert(A.binds, apply)
+    end
+
+    local slot = readJson(savedPath)
+    A.savedAt = slot and type(slot.config) == "table" and tonumber(slot.savedAt) or nil
+
+    local function apply(data)
+        A.stopFeatures()
+        for _, key in ipairs(PRIVATE) do
+            data[key] = Logic.copy(cfg[key])
+        end
+        Logic.replace(cfg, data)
+        cfg.sell.version = 2
+        for _, refresh in ipairs(A.binds) do
+            local ok, err = pcall(refresh)
+            if not ok then
+                A.fail("Config: " .. tostring(err))
+            end
+        end
+        A.save()
+    end
+
+    function A.saveConfig()
+        local config = Logic.copy(cfg)
+        for _, key in ipairs(PRIVATE) do
+            config[key] = nil
+        end
+        local now = os.time()
+        if not writeJson(savedPath, { savedAt = now, config = config }) then
+            return false
+        end
+        A.savedAt = now
+        return true
+    end
+    function A.loadConfig()
+        local found = readJson(savedPath)
+        if not found or type(found.config) ~= "table" then
+            return false
+        end
+        local data = Logic.copy(defaults)
+        merge(data, found.config)
+        apply(data)
+        return true
+    end
+    function A.resetConfig()
+        apply(Logic.copy(defaults))
+    end
 end
 
 -- ============================================================
@@ -713,7 +844,20 @@ local function setupSession(A)
     A.tradeStatus = "Idle"
     A.acceptStatus = "Idle"
     A.lastError = "None"
-    A.stats = { points = 0, choco = 0, fruits = 0, trades = 0, received = 0, batch = 0, batches = 0 }
+    A.stats = { points = 0, choco = 0, fruits = 0, trades = 0, received = 0, batch = 0, batches = 0,
+        gotPoints = 0, gotChoco = 0, gotFruits = 0 }
+
+    -- Riwayat singkat sesi ini (terbaru di atas) untuk daftar di UI
+    A.history = { sent = {}, received = {}, deleted = {} }
+    function A.log(kind, title, note, value)
+        local list = A.history[kind]
+        table.insert(list, 1, { title = title, note = note, value = value, tag = os.date("%H:%M") })
+        list[7] = nil
+    end
+    function A.playerName(userId)
+        local player = tonumber(userId) and Players:GetPlayerByUserId(tonumber(userId) :: number)
+        return player and player.Name or A.targetName()
+    end
 
     function A.fail(message)
         A.lastError = tostring(message)
@@ -781,7 +925,6 @@ local function setupSender(A)
     A.tokens = { points = 0, choco = 0, fruits = 0 }
     A.caps = { points = math.huge, choco = math.huge }
     A.toggles = A.toggles or {}
-    local LABELS = { points = "Points", choco = "Choco", fruits = "Fruits" }
     local workerRunning = false
 
     local function active(job)
@@ -802,22 +945,27 @@ local function setupSender(A)
             end
             STATE.notify("Auto Trade", LABELS[kind] .. ": " .. message, 4)
         end
-        local toggle = A.toggles[kind]
-        if toggle then
-            task.delay(0.15, function()
-                if STATE.alive() and not A.jobs[kind] then
-                    pcall(function() toggle:Set(false) end)
-                end
-            end)
+        if not anyJob() then
+            A.switchOff("trade", function() return not anyJob() end)
         end
     end
 
     local function stopAll(message, isError)
-        for _, kind in ipairs({ "points", "choco", "fruits" }) do
+        for _, kind in ipairs(SEND_KINDS) do
             if A.jobs[kind] then
                 A.stopJob(kind, message, isError)
             end
         end
+    end
+
+    -- Mematikan tampilan toggle tanpa memanggil callback-nya
+    function A.switchOff(name, condition)
+        task.delay(0.15, function()
+            local toggle = A.toggles[name]
+            if toggle and STATE.alive() and (not condition or condition()) then
+                pcall(function() toggle:Set(false, false) end)
+            end
+        end)
     end
 
     local function keepAmount(kind)
@@ -1026,6 +1174,7 @@ local function setupSender(A)
     end
 
     local function commit(batch)
+        A.log("sent", Logic.contents(#batch.fruits, batch.points, batch.choco), "To " .. A.targetName(), "Sent")
         A.stats.trades = A.stats.trades + 1
         A.stats.points = A.stats.points + batch.points
         A.stats.choco = A.stats.choco + batch.choco
@@ -1036,6 +1185,9 @@ local function setupSender(A)
             if active(job) and job.sent >= job.total then
                 A.stopJob(kind, "Finished, " .. Logic.format(job.sent) .. " sent")
             end
+        end
+        if not anyJob() then
+            A.tradeStatus = "Finished"
         end
     end
 
@@ -1215,37 +1367,74 @@ local function setupSender(A)
         end
     end
 
-    function A.startJob(kind)
-        if A.jobs[kind] then
+    -- Jenis yang dipilih di "What to Send", dalam urutan tetap
+    function A.sendKinds()
+        local chosen, kinds = {}, {}
+        for _, name in ipairs(cfg.send) do
+            chosen[name] = true
+        end
+        for _, kind in ipairs(SEND_KINDS) do
+            if chosen[LABELS[kind]] then
+                table.insert(kinds, kind)
+            end
+        end
+        return kinds
+    end
+
+    function A.stopTrade()
+        if anyJob() then
+            stopAll()
+            A.tradeStatus = "Stopped"
+        end
+    end
+
+    -- Satu toggle untuk semua: tidak ada yang mulai jika salah satu pilihan belum benar
+    function A.startTrade()
+        if anyJob() then
             return
         end
+        local function refuse(why)
+            A.tradeStatus = "Not started"
+            A.fail(why)
+            STATE.notify("Auto Trade", why, 4)
+            A.switchOff("trade", function() return not anyJob() end)
+        end
+        local kinds, plans = A.sendKinds(), {}
         if not A.TradeRemote then
-            A.stopJob(kind, "Trade remote not found", true)
+            refuse("Trade remote not found")
+            return
+        elseif A.targetName() == "" then
+            refuse("Select a target player first")
+            return
+        elseif #kinds == 0 then
+            refuse("Choose what to send first")
             return
         end
-        local total, why, keep
-        if kind == "fruits" then
-            total, why = A.planFruits()
-        else
-            total, why, keep = A.planCurrency(kind)
+        for _, kind in ipairs(kinds) do
+            local total, why, keep
+            if kind == "fruits" then
+                total, why = A.planFruits()
+            else
+                total, why, keep = A.planCurrency(kind)
+            end
+            if not total then
+                refuse(LABELS[kind] .. ": " .. tostring(why))
+                return
+            end
+            plans[kind] = { total = total, keep = keep or 0 }
         end
-        if not total then
-            A.stopJob(kind, why, true)
-            return
+        A.stats.batch, A.stats.batches = 0, 1
+        A.tradeStatus = "Starting"
+        for kind, plan in pairs(plans) do
+            A.tokens[kind] = A.tokens[kind] + 1
+            A.jobs[kind] = {
+                kind = kind, token = A.tokens[kind], total = plan.total, sent = 0, keep = plan.keep,
+                all = kind == "fruits" and cfg.trade.quantity == "All",
+            }
+            if kind == "fruits" then
+                A.stats.batches = math.max(1, math.ceil(plan.total / TRADE_MAX_ITEMS))
+            end
         end
-        if A.targetName() == "" then
-            A.stopJob(kind, "Select a target player first", true)
-            return
-        end
-        if not anyJob() then
-            A.stats.batch, A.stats.batches = 0, 0
-        end
-        A.tokens[kind] = A.tokens[kind] + 1
-        A.jobs[kind] = {
-            kind = kind, token = A.tokens[kind], total = total, sent = 0, keep = keep or 0,
-            all = kind == "fruits" and cfg.trade.quantity == "All",
-        }
-        A.stats.batches = math.max(A.stats.batches, kind == "fruits" and math.ceil(total / TRADE_MAX_ITEMS) or 1)
         if not workerRunning then
             workerRunning = true
             STATE.spawn(function()
@@ -1268,8 +1457,15 @@ end
 -- ============================================================
 local function setupReceiver(A)
     local STATE, cfg = A.STATE, A.cfg
-    A.accept = { request = false, ready = false, confirm = false }
+    A.accept = { request = false, ready = false }
     local accept = A.accept
+
+    -- Satu toggle: terima permintaan, dan Ready sendiri jika Auto Ready menyala.
+    -- Game tidak punya tombol Confirm; Ready langsung memulai hitung mundur 5 detik.
+    function A.setAccept(on)
+        accept.request = on == true
+        accept.ready = accept.request and cfg.autoReady == true
+    end
 
     local function targetId()
         local player = A.resolveTarget()
@@ -1293,6 +1489,10 @@ local function setupReceiver(A)
                 and (points == 0 or A.sawDelta("points", session.started, points))
                 and (choco == 0 or A.sawDelta("choco", session.started, choco)) then
                 A.stats.received = A.stats.received + 1
+                A.stats.gotFruits = A.stats.gotFruits + fruits
+                A.stats.gotPoints = A.stats.gotPoints + points
+                A.stats.gotChoco = A.stats.gotChoco + choco
+                A.log("received", Logic.contents(fruits, points, choco), "From " .. A.playerName(session.partner), "Received")
                 A.acceptStatus = string.format("Received %d fruits, %s Points, %s Choco", fruits, Logic.format(points), Logic.format(choco))
                 return
             end
@@ -1323,10 +1523,10 @@ local function setupReceiver(A)
 
         if session.readiedByScript then
             local changed = session.signature ~= readySignature
-            local disabled = not (accept.ready and accept.confirm and isTarget)
+            local disabled = not (accept.ready and isTarget)
             if changed or disabled or not mineEmpty then
                 if state.countdown ~= nil then
-                    cancelTrade(session, disabled and "Auto Confirm was turned off or the target changed, trade cancelled"
+                    cancelTrade(session, disabled and "Auto Accept was turned off or the target changed, trade cancelled"
                         or "Trade contents changed during the countdown, trade cancelled")
                 else
                     A.fire("ready", false)
@@ -1364,9 +1564,7 @@ local function setupReceiver(A)
             return
         end
         if not accept.ready then
-            A.acceptStatus = "Trade open, Auto Ready is off"
-        elseif not accept.confirm then
-            A.acceptStatus = "Trade open, enable Auto Confirm to press Ready"
+            A.acceptStatus = "Trade open, press Ready yourself"
         elseif not mineEmpty then
             A.acceptStatus = "Your side is not empty, Ready is blocked"
         elseif Logic.sideEmpty(state.theirs) then
@@ -2006,6 +2204,269 @@ local function setupSeller(A)
 end
 
 -- ============================================================
+-- Auto Delete Fruits (memakai fitur Delete milik game)
+-- ============================================================
+local function setupDeleter(A)
+    local STATE, cfg = A.STATE, A.cfg
+    local remotes = A.TradeRemote and A.TradeRemote.Parent
+    local remote = remotes and remotes:FindFirstChild("Inventory")
+    if remote and not remote:IsA("RemoteEvent") then
+        remote = nil
+    end
+
+    A.deleteOn = false
+    A.deleteToken = 0
+    A.deleteStatus = "Off"
+    A.deleteDetail = "Choose fruits and mutations below, then turn on Auto Delete"
+    A.deleteStats = { deleted = 0 }
+
+    local MESSAGES = {
+        Changed = "Your inventory changed, checking again",
+        Locked = "A fruit was locked, checking again",
+        Protected = "The game does not allow deleting this fruit",
+        Trade = "Paused while a trade is open",
+        Tutorial = "Not available during the tutorial",
+        Busy = "The game is busy, trying again shortly",
+        Dead = "Waiting for your character",
+        Loading = "Your inventory is still loading",
+        NotReady = "Your inventory is still loading",
+        Carrying = "Put down the fruit you are carrying",
+        Expired = "Too late to undo",
+        Room = "No room to put them back",
+        Timeout = "The game did not respond",
+    }
+    local function explain(code)
+        return MESSAGES[code] or ("The game refused: " .. tostring(code))
+    end
+
+    -- Aturan game disimpan sebagai atribut di remote-nya
+    local function rule(name, fallback)
+        local value = remote and remote:GetAttribute(name)
+        return value == nil and fallback or value
+    end
+    local rare = {}
+    for name in tostring(rule("StrongMutations", "Void,Astral,Nebula,Divine,Glitched")):gmatch("[^,]+") do
+        rare[Logic.trim(name)] = true
+    end
+    A.rareNames = {}
+    for name in pairs(rare) do
+        table.insert(A.rareNames, name)
+    end
+    table.sort(A.rareNames)
+    local strongGiant = tonumber(rule("StrongGiant", 800)) or 800
+    local strongBatch = tonumber(rule("StrongBatch", 10)) or 10
+    local undoSeconds = tonumber(rule("UndoSeconds", 10)) or 10
+    -- Tetap di bawah batas "banyak sekaligus" milik game
+    local batchSize = math.clamp(math.min(strongBatch - 1, tonumber(rule("MaxBatch", 50)) or 50), 1, 9)
+
+    -- Game meminta konfirmasi kuat (tahan tombol) untuk isi seperti ini
+    local function needsStrong(batch)
+        if #batch >= strongBatch then
+            return true
+        end
+        for _, item in ipairs(batch) do
+            if item.giant >= strongGiant or Logic.isRare(item.mutations, 0, rare) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Hasil: daftar yang akan dihapus, dan jumlah fruit langka yang dilindungi
+    function A.deletable()
+        local list, guarded = {}, 0
+        if A.filterEmpty(cfg.delete) then
+            return list, 0
+        end
+        for _, item in ipairs(A.collect(A.filterOf(cfg.delete), "delete")) do
+            if cfg.delete.protect and Logic.isRare(item.mutations, item.giant, rare) then
+                guarded = guarded + 1
+            else
+                table.insert(list, item)
+            end
+        end
+        return list, guarded
+    end
+
+    -- Satu permintaan pada satu waktu; server mengirim balik nomor yang sama.
+    -- Nomor besar supaya tidak tertukar dengan nomor milik UI game.
+    local serial, pending = 1000000 + os.time() % 1000000, nil :: any
+    if remote then
+        STATE.connect(remote.OnClientEvent, function(kind, id, payload)
+            if pending and id == pending.id then
+                pending.kind, pending.payload = kind, payload
+            end
+        end)
+    end
+    local function ask(action, ...)
+        serial = serial + 1
+        local ticket: any = { id = serial }
+        pending = ticket
+        remote:FireServer(action, serial, ...)
+        local deadline = os.clock() + 12
+        while not ticket.kind and os.clock() < deadline and STATE.alive() do
+            task.wait()
+        end
+        if pending == ticket then
+            pending = nil
+        end
+        if not ticket.kind then
+            return "refused", "Timeout"
+        end
+        return ticket.kind, ticket.payload
+    end
+
+    -- Tidak mengandalkan balasan server saja: hitung Uid yang benar-benar hilang
+    local function countGone(batch, seconds)
+        local deadline, gone = os.clock() + seconds, 0
+        repeat
+            local owned = A.ownedUids()
+            gone = 0
+            for _, item in ipairs(batch) do
+                if not owned[item.uid] then
+                    gone = gone + 1
+                end
+            end
+            if gone == #batch then
+                break
+            end
+            task.wait(0.1)
+        until os.clock() > deadline or not STATE.alive()
+        return gone
+    end
+
+    local function record(batch)
+        local counts, order = {}, {}
+        for _, item in ipairs(batch) do
+            local label = item.fruit .. (item.giant > 0 and " +" .. item.giant .. "%" or "")
+            local key = label .. "\0" .. (#item.mutations > 0 and table.concat(item.mutations, " + ") or NO_MUTATION)
+            if not counts[key] then
+                counts[key] = 0
+                table.insert(order, key)
+            end
+            counts[key] = counts[key] + 1
+        end
+        for _, key in ipairs(order) do
+            local title, note = key:match("^(.-)%z(.*)$")
+            A.log("deleted", title, note, "x" .. counts[key])
+        end
+    end
+
+    local last = nil
+    function A.undoLeft()
+        return last and math.max(0, last.untilTime - os.clock()) or 0
+    end
+
+    local failures, busy = 0, false
+    local function deleteCycle(alive)
+        if A.session or A.role then
+            A.deleteStatus, A.deleteDetail = "Paused", "Continues when the trade is finished"
+            return 1
+        end
+        if A.marketBusy then
+            return 0.5
+        end
+        if not A.rootOf(LocalPlayer) then
+            A.deleteStatus, A.deleteDetail = "Paused", MESSAGES.Dead
+            return 1
+        end
+        local list, guarded = A.deletable()
+        if #list == 0 then
+            failures = 0
+            A.deleteStatus = "Watching your backpack"
+            A.deleteDetail = guarded > 0 and string.format("%d rare %s protected and will not be deleted", guarded, guarded == 1 and "fruit is" or "fruits are")
+                or "New fruits that match are deleted automatically"
+            return 1
+        end
+        local batch, tools = {}, {}
+        for index = 1, math.min(batchSize, #list) do
+            batch[index], tools[index] = list[index], list[index].tool
+            A.lock(list[index].uid, "delete", 20)
+        end
+        A.deleteStatus = "Deleting"
+        A.deleteDetail = string.format("%d matching %s left", #list, #list == 1 and "fruit" or "fruits")
+        if not alive() then
+            return 0
+        end
+        local kind, payload = ask("delete", { pets = {}, eggs = {}, fruits = tools }, needsStrong(batch))
+        local gone = countGone(batch, kind == "deleted" and 3 or 0)
+        for _, item in ipairs(batch) do
+            A.unlock(item.uid, "delete")
+        end
+        if gone > 0 and (kind == "deleted" or payload == "Timeout") then
+            failures = 0
+            A.deleteStats.deleted = A.deleteStats.deleted + gone
+            record(batch)
+            local token = type(payload) == "table" and payload.token
+            last = type(token) == "string" and { token = token, count = gone, untilTime = os.clock() + undoSeconds - 0.5 } or nil
+            return 2.5
+        end
+        failures = failures + 1
+        A.deleteStatus = "Waiting"
+        A.deleteDetail = explain(kind == "refused" and payload or "Changed")
+        return math.min(60, 3 * 2 ^ math.min(failures - 1, 5))
+    end
+
+    function A.setAutoDelete(on)
+        A.deleteToken = A.deleteToken + 1
+        local token = A.deleteToken
+        A.deleteOn = on == true and remote ~= nil
+        if not A.deleteOn then
+            A.deleteStatus = "Off"
+            A.deleteDetail = remote and "Choose fruits and mutations below, then turn on Auto Delete" or "Delete is not available in this game version"
+            return
+        end
+        A.deleteStatus, A.deleteDetail, failures = "Starting", "Checking your backpack", 0
+        local function alive()
+            return STATE.alive() and A.deleteOn and A.deleteToken == token
+        end
+        STATE.spawn(function()
+            while busy and alive() do
+                task.wait(0.1)
+            end
+            while alive() do
+                busy = true
+                local ok, pause = pcall(deleteCycle, alive)
+                busy = false
+                if not ok then
+                    A.fail("Auto Delete: " .. tostring(pause))
+                    pause = 10
+                end
+                local deadline = os.clock() + (tonumber(pause) or 5)
+                while alive() and os.clock() < deadline do
+                    task.wait(0.1)
+                end
+            end
+        end)
+    end
+
+    -- Mengembalikan penghapusan terakhir. Auto Delete dimatikan agar tidak langsung terhapus lagi.
+    function A.undoDelete()
+        if A.deleteOn then
+            A.setAutoDelete(false)
+            A.switchOff("delete", function() return not A.deleteOn end)
+        end
+        while busy and STATE.alive() do
+            task.wait(0.05)
+        end
+        if not last or A.undoLeft() <= 0 then
+            return false, "Nothing to undo. Undo works for " .. undoSeconds .. " seconds after a delete"
+        end
+        local target = last
+        last = nil
+        busy = true
+        local ok, kind, reason = pcall(ask, "undo", target.token)
+        busy = false
+        if not ok or kind ~= "undone" then
+            return false, explain(ok and reason or "Timeout")
+        end
+        A.deleteStats.deleted = math.max(0, A.deleteStats.deleted - target.count)
+        A.log("deleted", "Undo", "Returned to your backpack", "x" .. target.count)
+        return true, target.count .. (target.count == 1 and " fruit is" or " fruits are") .. " back in your backpack"
+    end
+end
+
+-- ============================================================
 -- Notifikasi Discord (URL hanya disimpan di file lokal, tidak pernah dicetak)
 -- ============================================================
 local function setupWebhook(A)
@@ -2186,9 +2647,10 @@ local function panel(page, title, icon, opened)
     })
 end
 
--- Kotak pilihan bawaan WindUI terlalu sempit untuk teks seperti "Select Player"
-local function widen(dropdown)
-    pcall(function() dropdown.UIElements.Dropdown.Size = UDim2.fromOffset(176, 36) end)
+-- Kotak pilihan bawaan WindUI terlalu sempit untuk teks seperti "Select Player".
+-- Hanya untuk dropdown dengan penjelasan pendek, karena kotak lebar menimpa teks di kirinya.
+local function widen(dropdown, width)
+    pcall(function() dropdown.UIElements.Dropdown.Size = UDim2.fromOffset(width or 176, 36) end)
 end
 
 -- Komponen tampilan sendiri (kartu angka, status, daftar) dengan gaya yang sama di semua tab.
@@ -2388,67 +2850,132 @@ local function setupKit(A)
     end
 end
 
+-- Elemen WindUI yang disembunyikan tidak memakan tempat, jadi hanya pilihan yang relevan yang terlihat
+local function show(element, visible)
+    pcall(function() element.ElementFrame.Visible = visible == true end)
+end
+
+-- Dropdown satu pilihan yang ikut diperbarui saat config dimuat atau direset
+local function addChoice(A, tab, section, field, values, title, desc, changed)
+    local dropdown = tab:Dropdown({
+        Title = title,
+        Desc = desc,
+        Values = values,
+        Value = section[field],
+        Callback = function(value)
+            local picked = single(value)
+            if picked and table.find(values, picked) and picked ~= section[field] then
+                section[field] = picked
+                A.save()
+                if changed then
+                    changed()
+                end
+            end
+        end,
+    })
+    A.bind(function()
+        dropdown:Select(section[field])
+        if changed then
+            changed()
+        end
+    end)
+    return dropdown
+end
+
+local function addText(A, tab, section, field, title, desc, placeholder)
+    local input = tab:Input({
+        Title = title,
+        Desc = desc,
+        Value = section[field],
+        Placeholder = placeholder,
+        Callback = function(value)
+            section[field] = Logic.trim(value)
+            A.save()
+        end,
+    })
+    A.bind(function() input:Set(section[field]) end)
+    return input
+end
+
+local function addSwitch(A, tab, section, field, title, desc, changed)
+    local toggle = tab:Toggle({
+        Title = title,
+        Desc = desc,
+        Value = section[field] == true,
+        Callback = function(on)
+            section[field] = on == true
+            A.save()
+            if changed then
+                changed()
+            end
+        end,
+    })
+    A.bind(function() toggle:Set(section[field] == true, false) end)
+    return toggle
+end
+
 -- Dropdown multi-select dengan search. Tombol Select All/Clear hanya untuk filter wajib (tanpa desc). Pilihan kosong tetap kosong.
-local function addFilterPicker(A, tab, section, field, title, values, desc)
+local function addFilterPicker(A, tab, section, field, title, values, desc, changed)
     local known = {}
     for _, name in ipairs(values) do
         known[name] = true
     end
-    local initial = {}
-    for _, name in ipairs(section[field]) do
-        if known[name] then
-            table.insert(initial, name)
+    local function clean()
+        local list = {}
+        for _, name in ipairs(section[field]) do
+            if known[name] then
+                table.insert(list, name)
+            end
+        end
+        section[field] = table.clone(list)
+        return list
+    end
+    local function store(list)
+        section[field] = list
+        A.save()
+        if changed then
+            changed()
         end
     end
-    section[field] = table.clone(initial)
     local dropdown = tab:Dropdown({
         Title = title,
-        Desc = desc or "Nothing selected means nothing is processed",
+        Desc = desc or "Choose at least one",
         Values = values,
-        Value = initial,
+        Value = clean(),
         Multi = true,
         AllowNone = true,
         SearchBarEnabled = true,
         Callback = function(selected)
-            section[field] = normalizeList(selected)
-            A.save()
+            store(normalizeList(selected))
         end,
     })
+    A.bind(function() dropdown:Select(clean()) end)
     if desc then
-        return
+        return dropdown
     end
     local row = tab:Group({})
     row:Button({
         Title = "Select All",
         Icon = "check-check",
         Callback = function()
-            section[field] = table.clone(values)
+            store(table.clone(values))
             dropdown:Select(table.clone(values))
-            A.save()
         end,
     })
     row:Button({
         Title = "Clear",
         Icon = "x",
         Callback = function()
-            section[field] = {}
+            store({})
             dropdown:Select({})
-            A.save()
         end,
     })
+    return dropdown
 end
 
-local function addMatchMode(A, tab, section)
-    widen(tab:Dropdown({
-        Title = "Multi-Mutation Match",
-        Desc = "Exact needs every mutation selected. Contains Any needs one",
-        Values = { "Exact", "Contains Any" },
-        Value = section.match,
-        Callback = function(value)
-            section.match = single(value) == "Contains Any" and "Contains Any" or "Exact"
-            A.save()
-        end,
-    }))
+local function addMatchMode(A, tab, section, changed)
+    addChoice(A, tab, section, "match", { "Exact", "Contains Any" }, "Multi-Mutation Match",
+        "Exact needs every mutation selected. Contains Any needs one", changed)
 end
 
 -- Anti AFK: input virtual hanya saat Roblox menandai pemain idle (tanpa hook).
@@ -2668,16 +3195,36 @@ local function buildTradeTab(A)
 
     A.Kit.tiles(page, { { "points", "Points" }, { "choco", "Choco" }, { "matching", "Matching Fruits" } })
     A.Kit.status(page, "trade")
+    A.toggles.trade = page:Toggle({
+        Title = "Auto Trade",
+        Desc = "Sends everything chosen below to the target, then turns off by itself",
+        Value = false,
+        Callback = function(on)
+            if on == true then
+                A.startTrade()
+            else
+                A.stopTrade()
+            end
+        end,
+    })
 
+    -- ---------- Target ----------
     local tab = panel(page, "Target Player", "user", true)
-    widen(tab:Dropdown({
-        Title = "Target Mode",
+    local picker, manual
+    local function arrange()
+        show(picker, cfg.targetMode ~= "Manual Input")
+        show(manual, cfg.targetMode == "Manual Input")
+    end
+    local mode = tab:Dropdown({
+        Title = "Choose By",
         Values = { "Select Player", "Manual Input" },
         Value = cfg.targetMode,
         Callback = function(value)
             A.setTarget(single(value) == "Manual Input" and "Manual Input" or "Select Player")
+            arrange()
         end,
-    }))
+    })
+    widen(mode)
 
     local function names()
         local list = {}
@@ -2690,9 +3237,9 @@ local function buildTradeTab(A)
         return list
     end
     local refreshing = false
-    local picker = tab:Dropdown({
-        Title = "Select Player",
-        Desc = "Usernames in this server, refreshed automatically",
+    picker = tab:Dropdown({
+        Title = "Player",
+        Desc = "In this server",
         Values = names(),
         Value = cfg.targetSelected ~= "" and cfg.targetSelected or nil,
         SearchBarEnabled = true,
@@ -2722,9 +3269,9 @@ local function buildTradeTab(A)
     STATE.connect(Players.PlayerAdded, refresh)
     STATE.connect(Players.PlayerRemoving, function() task.delay(0.3, refresh) end)
 
-    tab:Input({
-        Title = "Manual Username",
-        Desc = "Exact username, not the display name. Used in Manual Input mode",
+    manual = tab:Input({
+        Title = "Username",
+        Desc = "Exact username, not the display name",
         Value = cfg.targetManual,
         Placeholder = "Username",
         Callback = function(value)
@@ -2736,109 +3283,177 @@ local function buildTradeTab(A)
             A.save()
         end,
     })
+    arrange()
+    A.bind(function()
+        mode:Select(cfg.targetMode)
+        picker:Select(cfg.targetSelected ~= "" and cfg.targetSelected or nil)
+        manual:Set(cfg.targetManual)
+        arrange()
+    end)
 
-    local function sendToggle(box, kind, title, desc)
-        A.toggles[kind] = box:Toggle({
-            Title = title,
-            Desc = desc,
-            Value = false,
-            Callback = function(on)
-                if on then
-                    A.startJob(kind)
-                elseif A.jobs[kind] then
-                    A.stopJob(kind)
-                    A.tradeStatus = "Stopped"
-                end
-            end,
-        })
+    -- ---------- Isi trade ----------
+    local sendNames = { LABELS.points, LABELS.choco, LABELS.fruits }
+    local boxes = {}
+    local function arrangeBoxes()
+        for kind, box in pairs(boxes) do
+            show(box, table.find(cfg.send, LABELS[kind]) ~= nil)
+        end
     end
+    tab = panel(page, "What to Send", "package", true)
+    widen(addFilterPicker(A, tab, cfg, "send", "Send", sendNames, "Settings appear below", arrangeBoxes), 214)
 
-    for _, info in ipairs({ { "points", "Points", "coins" }, { "choco", "Choco", "candy" } }) do
-        local kind, label = info[1], info[2]
+    for _, info in ipairs({ { "points", "coins" }, { "choco", "candy" } }) do
+        local kind = info[1]
         local section = cfg[kind]
-        local box = panel(page, "Send " .. label, info[3])
-        box:Dropdown({
-            Title = "Mode",
-            Desc = "Amount is the total to send, not per trade",
-            Values = { "Amount", "All" },
-            Value = section.mode,
-            Callback = function(value)
-                section.mode = single(value) == "All" and "All" or "Amount"
-                A.save()
-            end,
-        })
-        box:Input({
-            Title = "Amount",
-            Desc = "Examples: 1500, 1.5K, 2M",
-            Value = section.amount,
-            Placeholder = "1.5K",
-            Callback = function(value)
-                section.amount = Logic.trim(value)
-                A.save()
-            end,
-        })
-        box:Input({
-            Title = "Keep Minimum",
-            Desc = "Balance that is never sent. Empty means 0",
-            Value = section.keep,
-            Placeholder = "0",
-            Callback = function(value)
-                section.keep = Logic.trim(value)
-                A.save()
-            end,
-        })
-        sendToggle(box, kind, "Send " .. label, "Sends the total above to the target, then turns off")
+        local box = panel(page, LABELS[kind], info[2], true)
+        boxes[kind] = box
+        local amount
+        local function arrangeAmount()
+            show(amount, section.mode ~= "All")
+        end
+        addChoice(A, box, section, "mode", { "Amount", "All" }, "How Much", "The total to send, not per trade", function()
+            arrangeAmount()
+        end)
+        amount = addText(A, box, section, "amount", "Amount", "Examples: 1500, 1.5K, 2M", "1.5K")
+        addText(A, box, section, "keep", "Keep Minimum", "Balance that is never sent", "0")
+        arrangeAmount()
     end
 
-    tab = panel(page, "Send Fruits", "apple")
-    addFilterPicker(A, tab, cfg.trade, "types", "Fruit Type", A.tradeFruits)
-    addFilterPicker(A, tab, cfg.trade, "mutations", "Mutation", A.mutationNames)
-    addMatchMode(A, tab, cfg.trade)
-    tab:Dropdown({
-        Title = "Quantity",
-        Values = { "1", "Custom", "All" },
-        Value = cfg.trade.quantity,
-        Callback = function(value)
-            cfg.trade.quantity = single(value) or "1"
-            A.save()
-        end,
-    })
-    tab:Input({
-        Title = "Custom Quantity",
-        Desc = "Split into batches of " .. TRADE_MAX_ITEMS,
-        Value = cfg.trade.custom,
-        Placeholder = "10",
-        Callback = function(value)
-            cfg.trade.custom = Logic.trim(value)
-            A.save()
-        end,
-    })
-    sendToggle(tab, "fruits", "Send Fruits", "Only fruits matching both filters. Locked and equipped fruits are skipped")
+    local box = panel(page, "Fruits", "apple", true)
+    boxes.fruits = box
+    addFilterPicker(A, box, cfg.trade, "types", "Fruit Type", A.tradeFruits)
+    addFilterPicker(A, box, cfg.trade, "mutations", "Mutation", A.mutationNames)
+    addMatchMode(A, box, cfg.trade)
+    local custom
+    local function arrangeQuantity()
+        show(custom, cfg.trade.quantity == "Custom")
+    end
+    addChoice(A, box, cfg.trade, "quantity", { "1", "Custom", "All" }, "Quantity", "Locked and equipped fruits are always skipped", function()
+        arrangeQuantity()
+    end)
+    custom = addText(A, box, cfg.trade, "custom", "Custom Quantity", "Sent in batches of " .. TRADE_MAX_ITEMS, "10")
+    arrangeQuantity()
+    arrangeBoxes()
+    A.bind(arrangeBoxes)
+
+    page:Space()
+    A.Kit.list(page, "sent", "Sent This Session", "Nothing sent yet")
 end
 
 local function buildAcceptTab(A)
+    local cfg = A.cfg
     local page = A.Window:Tab({ Title = "Auto Accept", Icon = "handshake" })
     A.tabs.accept = page
+    A.Kit.tiles(page, { { "gotTrades", "Trades" }, { "gotFruits", "Fruits" }, { "gotPoints", "Points", "good" }, { "gotChoco", "Choco" } })
     A.Kit.status(page, "accept")
-    local tab = panel(page, "Receive From Target", "shield-check", true)
-    tab:Toggle({
-        Title = "Auto Accept Request",
-        Desc = "Accepts requests only from the target chosen in the Trade tab",
+    A.toggles.accept = page:Toggle({
+        Title = "Auto Accept",
+        Desc = "Accepts trades from your target only. Everyone else is ignored",
         Value = false,
-        Callback = function(on) A.accept.request = on == true end,
+        Callback = function(on)
+            A.setAccept(on)
+            cfg.active.accept = on == true
+            A.save()
+        end,
     })
-    tab:Toggle({
-        Title = "Auto Ready",
-        Desc = "Readies after the target's offer is stable. Your side must stay empty",
+    local tab = panel(page, "Options", "sliders-horizontal", true)
+    addSwitch(A, tab, cfg, "autoReady", "Auto Ready", "Readies when the offer is stable and your side is empty. Cancels if the offer changes", function()
+        A.setAccept(A.accept.request)
+    end)
+    tab:Button({
+        Title = "Change Target",
+        Desc = "The target is shared with the Trade tab",
+        Icon = "user",
+        Callback = function() A.tabs.trade:Select() end,
+    })
+    page:Space()
+    A.Kit.list(page, "received", "Received This Session", "Nothing received yet")
+end
+
+local function buildDeleteTab(A)
+    local cfg, STATE, Kit = A.cfg, A.STATE, A.Kit
+    local page = A.Window:Tab({ Title = "Auto Delete", Icon = "trash-2" })
+    A.tabs.delete = page
+
+    Kit.tiles(page, { { "todelete", "Matching Now", "warn" }, { "guarded", "Protected", "good" }, { "deleted", "Deleted" } })
+    Kit.status(page, "delete")
+    local function off()
+        A.switchOff("delete", function() return not A.deleteOn end)
+    end
+    local asking = false
+    A.toggles.delete = page:Toggle({
+        Title = "Auto Delete",
+        Desc = "Deletes fruits that match your selection. Locked and equipped fruits are never deleted",
         Value = false,
-        Callback = function(on) A.accept.ready = on == true end,
+        Callback = function(on)
+            if on ~= true then
+                if A.deleteOn then
+                    A.setAutoDelete(false)
+                end
+                return
+            end
+            if asking or A.deleteOn then
+                return
+            end
+            if A.filterEmpty(cfg.delete) then
+                STATE.notify("Auto Delete", "Choose at least one fruit and one mutation first", 4)
+                off()
+                return
+            end
+            asking = true
+            local list, guarded = A.deletable()
+            local text = string.format("%d %s will be deleted now. New fruits that match are deleted too while this is on. You get nothing back.",
+                #list, #list == 1 and "fruit" or "fruits")
+            if guarded > 0 then
+                text = text .. string.format(" %d rare %s protected.", guarded, guarded == 1 and "fruit is" or "fruits are")
+            end
+            A.Window:Dialog({
+                Title = "Turn on Auto Delete?",
+                Icon = "trash-2",
+                Content = text,
+                Width = 360,
+                Buttons = {
+                    { Title = "Cancel", Variant = "Secondary", Callback = function()
+                        asking = false
+                        off()
+                    end },
+                    { Title = "Turn On", Variant = "Primary", Callback = function()
+                        asking = false
+                        A.setAutoDelete(true)
+                    end },
+                },
+            })
+        end,
     })
-    tab:Toggle({
-        Title = "Auto Confirm",
-        Desc = "This game has no Confirm button: Ready starts a 5s countdown. Required by Auto Ready, and cancels if contents change",
-        Value = false,
-        Callback = function(on) A.accept.confirm = on == true end,
+
+    -- Pilihan yang diubah saat menyala tidak boleh langsung menghapus fruit
+    local function changed()
+        if A.deleteOn then
+            A.setAutoDelete(false)
+            off()
+            STATE.notify("Auto Delete", "Turned off because the selection changed. Turn it on again when ready", 5)
+        end
+    end
+    local tab = panel(page, "Fruits to Delete", "apple", true)
+    addFilterPicker(A, tab, cfg.delete, "types", "Fruit Type", A.tradeFruits, nil, changed)
+    addFilterPicker(A, tab, cfg.delete, "mutations", "Mutation", A.mutationNames, nil, changed)
+    addMatchMode(A, tab, cfg.delete, changed)
+
+    tab = panel(page, "Safety", "shield-check", true)
+    addSwitch(A, tab, cfg.delete, "protect", "Protect Rare Fruits",
+        "Never deletes Giant fruits or these mutations: " .. table.concat(A.rareNames, ", "), changed)
+    tab:Button({
+        Title = "Undo Last Delete",
+        Desc = "Works for a few seconds after a delete, and turns Auto Delete off",
+        Icon = "undo-2",
+        Callback = function()
+            local ok, message = A.undoDelete()
+            STATE.notify(ok and "Fruits restored" or "Undo", message, 4)
+        end,
     })
+
+    page:Space()
+    Kit.list(page, "deletedList", "Recently Deleted", "Nothing deleted yet")
 end
 
 local function buildSellTab(A)
@@ -2857,6 +3472,8 @@ local function buildSellTab(A)
             if on == true or A.sellOn then
                 A.setAutoSell(on == true)
             end
+            cfg.active.sell = on == true
+            A.save()
         end,
     })
 
@@ -2908,7 +3525,7 @@ local function buildSellTab(A)
     tab = panel(page, "Options", "sliders-horizontal")
     addFilterPicker(A, tab, sell, "keepTypes", "Never Sell: Fruits", A.fruits, "These fruits stay in your backpack")
     addFilterPicker(A, tab, sell, "keepMutations", "Never Sell: Mutations", A.mutationNames, "Fruits with any of these stay in your backpack")
-    tab:Input({
+    local lowest = tab:Input({
         Title = "Lowest Price",
         Desc = "Never sells below this. The market minimum is " .. MARKET_MIN_PRICE .. " Points",
         Value = tostring(sell.lowest),
@@ -2926,7 +3543,8 @@ local function buildSellTab(A)
             A.save()
         end,
     })
-    tab:Slider({
+    A.bind(function() lowest:Set(tostring(sell.lowest)) end)
+    local after = tab:Slider({
         Title = "Lower Price After",
         Desc = "Minutes without a sale before the price drops 10%. Each relist costs the 2% market fee",
         Value = { Min = 10, Max = 180, Default = sell.dropAfter },
@@ -2936,26 +3554,69 @@ local function buildSellTab(A)
             A.save()
         end,
     })
+    A.bind(function() after:Set(sell.dropAfter) end)
 
     page:Space()
     Kit.list(page, "listings", "On Sale", "Nothing on sale yet")
 end
 
 local function buildSettingsTab(A)
-    local cfg = A.cfg
+    local cfg, STATE = A.cfg, A.STATE
     local page = A.Window:Tab({ Title = "Settings", Icon = "settings" })
     A.tabs.settings = page
-    local tab = panel(page, "General", "shield-check", true)
-    tab:Toggle({
-        Title = "Anti AFK",
-        Desc = "Prevents the idle kick and the AFK server hop",
-        Value = cfg.antiAfk == true,
-        Callback = function(on)
-            cfg.antiAfk = on == true
-            A.save()
+    A.Kit.status(page, "config")
+
+    local tab = panel(page, "Configuration", "save", true)
+    addSwitch(A, tab, cfg, "resume", "Resume Last Session",
+        "Turns Auto Accept and Auto Sell back on next time if they were on. Auto Trade and Auto Delete always start off")
+
+    local function confirm(title, content, action, run)
+        A.Window:Dialog({
+            Title = title,
+            Content = content,
+            Width = 360,
+            Buttons = {
+                { Title = "Cancel", Variant = "Secondary", Callback = function() end },
+                { Title = action, Variant = "Primary", Callback = run },
+            },
+        })
+    end
+    local row = tab:Group({})
+    row:Button({
+        Title = "Save Config",
+        Icon = "save",
+        Callback = function()
+            local ok = A.saveConfig()
+            STATE.notify("Config", ok and "Saved. Use Load Config to come back to it" or "Your executor does not allow writing files", 4)
         end,
     })
-    tab:Slider({
+    row:Button({
+        Title = "Load Config",
+        Icon = "folder-open",
+        Callback = function()
+            if not A.savedAt then
+                STATE.notify("Config", "No saved config yet. Press Save Config first", 4)
+                return
+            end
+            confirm("Load saved config?", "Your current settings are replaced and running features are turned off.", "Load", function()
+                STATE.notify("Config", A.loadConfig() and "Saved config loaded" or "The saved config could not be read", 4)
+            end)
+        end,
+    })
+    row:Button({
+        Title = "Reset Config",
+        Icon = "rotate-ccw",
+        Callback = function()
+            confirm("Reset all settings?", "Everything goes back to default and running features are turned off. Your saved config and Discord webhook are kept.", "Reset", function()
+                A.resetConfig()
+                STATE.notify("Config", "Settings are back to default", 4)
+            end)
+        end,
+    })
+
+    tab = panel(page, "General", "sliders-horizontal", true)
+    addSwitch(A, tab, cfg, "antiAfk", "Anti AFK", "Prevents the idle kick and the AFK server hop")
+    local timeout = tab:Slider({
         Title = "Trade Timeout",
         Desc = "Cancels a trade after this many seconds without any change",
         Value = { Min = 20, Max = 180, Default = cfg.tradeTimeout },
@@ -2965,6 +3626,7 @@ local function buildSettingsTab(A)
             A.save()
         end,
     })
+    A.bind(function() timeout:Set(cfg.tradeTimeout) end)
 end
 
 local function setupUI(A)
@@ -2988,14 +3650,15 @@ local function setupUI(A)
     buildTradeTab(A)
     buildAcceptTab(A)
     buildSellTab(A)
+    buildDeleteTab(A)
     buildSettingsTab(A)
 
     local function progress()
         local parts = {}
-        for _, info in ipairs({ { "points", "Points" }, { "choco", "Choco" }, { "fruits", "Fruits" } }) do
-            local job = A.jobs[info[1]]
+        for _, kind in ipairs(SEND_KINDS) do
+            local job = A.jobs[kind]
             if job then
-                table.insert(parts, string.format("%s %s/%s", info[2], Logic.format(job.sent), Logic.format(job.total)))
+                table.insert(parts, string.format("%s %s/%s", LABELS[kind], Logic.format(job.sent), Logic.format(job.total)))
             end
         end
         return #parts > 0 and table.concat(parts, ", ") or "None"
@@ -3029,8 +3692,8 @@ local function setupUI(A)
     end
 
     local function update()
-        local player, status = A.resolveTarget()
-        local targetText = status
+        local player = A.resolveTarget()
+        local targetText = A.targetName() == "" and "none, choose one in the Trade tab" or A.targetName() .. ", not in this server"
         if player then
             local distance = A.distanceTo(player)
             targetText = player.Name .. ", " .. (distance < math.huge and (math.floor(distance + 0.5) .. " studs away") or "too far away or not spawned")
@@ -3046,15 +3709,28 @@ local function setupUI(A)
         if next(A.jobs) then
             table.insert(lines, string.format("Progress: %s, batch %d of %d", progress(), A.stats.batch, A.stats.batches))
         end
-        if A.stats.trades > 0 then
-            table.insert(lines, string.format("Sent %s Points, %s Choco, %d fruits in %d trades",
-                Logic.format(A.stats.points), Logic.format(A.stats.choco), A.stats.fruits, A.stats.trades))
-        end
         Kit.set("trade", A.tradeStatus, table.concat(lines, "\n") .. errorText, recent and "bad" or next(A.jobs) and "good" or "idle")
+        Kit.set("sent", #A.history.sent > 0 and (A.stats.trades .. (A.stats.trades == 1 and " trade" or " trades")) or "", A.history.sent)
 
-        local accepting = A.accept.request or A.accept.ready
-        Kit.set("accept", A.acceptStatus, string.format("Target: %s\nTrades received: %d%s", targetText, A.stats.received, errorText),
+        local accepting = A.accept.request
+        Kit.set("gotTrades", tostring(A.stats.received))
+        Kit.set("gotFruits", tostring(A.stats.gotFruits))
+        Kit.set("gotPoints", Logic.format(A.stats.gotPoints))
+        Kit.set("gotChoco", Logic.format(A.stats.gotChoco))
+        Kit.set("accept", accepting and A.acceptStatus or "Off", "Target: " .. targetText .. errorText,
             recent and "bad" or accepting and "good" or "idle")
+        Kit.set("received", "", A.history.received)
+
+        local matching, guarded = A.deletable()
+        Kit.set("deleted", tostring(A.deleteStats.deleted))
+        Kit.set("todelete", A.filterEmpty(A.cfg.delete) and "-" or tostring(#matching))
+        Kit.set("guarded", A.filterEmpty(A.cfg.delete) and "-" or tostring(guarded))
+        Kit.set("delete", A.deleteStatus, A.deleteDetail, A.deleteOn and "good" or "idle")
+        Kit.set("deletedList", A.undoLeft() > 0 and ("Undo available, " .. math.ceil(A.undoLeft()) .. "s") or "", A.history.deleted)
+
+        Kit.set("config", A.saveFailed and "Settings could not be saved" or "Settings are saved automatically",
+            (A.saveFailed and "Your executor does not allow writing files" or "Your last settings are back the next time you run the script")
+            .. "\nSaved config: " .. (A.savedAt and os.date("%d %b %Y, %H:%M", A.savedAt) or "none yet"), A.saveFailed and "bad" or "good")
 
         Kit.set("earned", Logic.format(A.sellStats.earned))
         Kit.set("sold", tostring(A.sellStats.sold))
@@ -3071,6 +3747,8 @@ local function setupUI(A)
         local active, summary = true, nil
         if next(A.jobs) then
             summary = A.tradeStatus
+        elseif A.deleteOn then
+            summary = "Auto Delete: " .. A.deleteStatus
         elseif A.sellOn then
             summary = "Auto Sell: " .. A.sellStatus
         elseif accepting then
@@ -3095,6 +3773,41 @@ local function setupUI(A)
         end
     end)
     pcall(function() A.tabs.trade:Select() end)
+end
+
+-- Dipakai saat config dimuat atau direset: semua fitur berhenti dulu
+local function setupStop(A)
+    function A.stopFeatures()
+        A.stopTrade()
+        A.setAccept(false)
+        if A.deleteOn then
+            A.setAutoDelete(false)
+        end
+        if A.sellOn then
+            A.setAutoSell(false)
+        end
+        A.cfg.active.sell, A.cfg.active.accept = false, false
+        for _, name in ipairs({ "trade", "accept", "sell", "delete" }) do
+            A.toggles[name]:Set(false, false)
+        end
+    end
+
+    -- Hanya Auto Accept dan Auto Sell, dan hanya jika user menyalakan "Resume Last Session".
+    -- Auto Trade dan Auto Delete tidak pernah menyala sendiri.
+    local cfg, names = A.cfg, {}
+    if cfg.resume ~= true then
+        cfg.active.sell, cfg.active.accept = false, false
+        return
+    end
+    for _, info in ipairs({ { "accept", "Auto Accept" }, { "sell", "Auto Sell" } }) do
+        if cfg.active[info[1]] == true then
+            table.insert(names, info[2])
+            A.toggles[info[1]]:Set(true)
+        end
+    end
+    if #names > 0 then
+        A.STATE.notify("Session resumed", table.concat(names, " and ") .. " turned on", 5)
+    end
 end
 
 local function setupTelemetry(A, ctx)
@@ -3142,6 +3855,7 @@ function M.init(ctx)
     setupSender(A)
     setupReceiver(A)
     setupSeller(A)
+    setupDeleter(A)
     setupWebhook(A)
 
     -- Opsi tampilan khusus modul ini, tanpa mengubah core/ui.lua
@@ -3156,11 +3870,12 @@ function M.init(ctx)
     A.Window = UI.createWindow(STATE, Styled, {
         title = "QUANTUMBLOXHUB",
         author = "Chop a Tree and Grow an Egg",
-        version = ctx.version or "v1.2.0",
+        version = ctx.version or "v1.3.0",
         size = UDim2.fromOffset(680, 500),
     })
     setupAntiAfk(A)
     setupUI(A)
+    setupStop(A)
     setupTelemetry(A, ctx)
     return A
 end
