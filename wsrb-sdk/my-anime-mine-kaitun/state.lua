@@ -736,18 +736,47 @@ function M.isRarePlus(rar)
     return r >= 6 -- Mythical / Exotic / Secret / Divine / Limited / Scaled
 end
 
-function M.getCharScore(name, lv, var, mspd)
-    local meta = DATA.CHARS and DATA.CHARS[name]
-    local rar = (meta and meta.r) or "Unknown"
+-- Base damage of a character (before level, mutation and pickaxe), its tier and rarity.
+function M.getCharBase(name)
+    local meta = DATA.CHARS[name]
     local curZ = M.getZoneNum(M.getMineGame())
-    local tier = (meta and tonumber(meta.t)) or (curZ * 8)
-    if rar == "Scaled" then
-        -- Scaled miners dynamically match the player's highest unlocked zone reference power
+    local tier = (meta and meta.t) or (curZ * 8)
+    local rarity = (meta and meta.r) or "Unknown"
+    if rarity == "Scaled" or rarity == "Special" then
+        -- These follow the player's best miner
         tier = math.max(tier, curZ * 8)
     end
-    local rarRank = (rar == "Unknown") and 6 or (DATA.RARITY_ORDER[rar] or 1)
-    local varRank = DATA.MUTATION_ORDER[string.lower(tostring(var or "normal"))] or 1
-    return tier * 10000 + rarRank * 500 + (tonumber(lv) or 1) * 20 + varRank * 40 + (tonumber(mspd) or 1) * 5
+    local zone = math.clamp(math.ceil(tier / 8), 1, #DATA.ECON.dmg)
+    return DATA.ECON.dmg[zone] * 2.5 ^ ((tier - 1) % 8) * ((meta and meta.m) or 1), tier, rarity
+end
+
+-- Real damage on a log scale, so miners of every zone compare correctly.
+function M.getCharScore(name, lv, var, mspd)
+    local base = M.getCharBase(name)
+    local mult = 1
+    local wanted = string.lower(tostring(var or "normal"))
+    for _, m in ipairs(DATA.MUTATIONS) do
+        if m.name == wanted then
+            mult = m.mult
+        end
+    end
+    local level = 1 + 0.25 * (math.max(1, tonumber(lv) or 1) - 1)
+    local speed = 1 + 0.1 * (math.max(1, tonumber(mspd) or 1) - 1)
+    return math.log10(base * mult * level * speed) * 1000
+end
+
+-- The game marks every live zone on its MineConfig module (Zone17Active = true, ...).
+local mineConfig = nil
+function M.isZoneActive(n)
+    if not mineConfig then
+        local modules = rs and rs:child("Modules")
+        mineConfig = modules and modules:child("MineConfig")
+    end
+    if not mineConfig then
+        return false
+    end
+    local ok, active = pcall(api.get_attribute, mineConfig, "Zone" .. tostring(n) .. "Active")
+    return ok and active == true
 end
 
 return M

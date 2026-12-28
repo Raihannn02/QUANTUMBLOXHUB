@@ -2,60 +2,33 @@
 
 local S = require("./state")
 local DATA = S.DATA
-local SKILL_TREES = require("./skill_trees")
+local P = require("./planner")
 
 local F = {}
 
 function F.formatZoneProgressStatus(mg)
     local g = mg or S.getMineGame()
-    local curZ = S.getZoneNum(g)
-    local targetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, 16)
-    if curZ >= targetZ then
-        return string.format("Z%d Done · PRG 100%%", curZ), "100%"
+    local curZ = P.highestZone(g)
+    local curKey = DATA.ZONE_KEYS[curZ]
+    if P.isLearned(curKey) then
+        return string.format("Z%d · New zone, learning", curZ), "New zone"
     end
-    local curKey = "Z" .. tostring(curZ)
-    local nextZ = curZ + 1
-    local nextKey = "Z" .. tostring(nextZ)
-
-    local resRatio = 1.0
-    local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[curKey]
-    if type(nodes) == "table" and #nodes > 0 then
-        local skillsMap = type(g.Skills) == "table" and g.Skills or {}
-        local zSkills = type(skillsMap[curKey]) == "table" and skillsMap[curKey] or {}
-        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[curKey]
-        local famTotals = {}
-        local famComp = {}
-        for _, node in ipairs(nodes) do
-            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
-            if node.comp ~= nil then
-                local prevC = famComp[node.fam]
-                local nc = tonumber(node.comp) or 0
-                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
-            end
+    local _, done, total = P.researchLeft(g, curKey)
+    local ratio = (total > 0) and math.clamp(done / total, 0, 1) or 1
+    local nextKey = DATA.ZONE_KEYS[curZ + 1]
+    if not nextKey then
+        local pct = math.floor(ratio * 100 + 0.0001)
+        if pct >= 100 then
+            return string.format("Z%d Newest zone complete", curZ), "100%"
         end
-        local done, total = 0, 0
-        for fam, pipSum in pairs(famTotals) do
-            local famMax = (zm and zm[fam]) or 999
-            local target = math.min(pipSum, famMax)
-            if famComp[fam] ~= nil then
-                target = math.min(target, famComp[fam])
-            end
-            if target > 0 then
-                total = total + target
-                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
-            end
-        end
-        resRatio = (total > 0) and math.clamp(done / total, 0, 1) or 1.0
+        return string.format("Z%d Newest zone · PRG %d%%", curZ, pct), string.format("%d%%", pct)
     end
-
-    local nextCost = tonumber(DATA.ZONE_COSTS and DATA.ZONE_COSTS[nextKey]) or 0
-    local cashRatio = (nextCost > 0) and math.clamp(S.getMoney() / nextCost, 0, 1) or 1.0
-
-    local pct = math.clamp(math.floor(resRatio * 50 + cashRatio * 50 + 0.0001), 0, 100)
-    if pct >= 100 and (resRatio < 1.0 or cashRatio < 1.0) then
+    local cashRatio = math.clamp(S.getMoney() / DATA.ZONE_COSTS[nextKey], 0, 1)
+    local pct = math.clamp(math.floor(ratio * 50 + cashRatio * 50 + 0.0001), 0, 100)
+    if pct >= 100 and (ratio < 1 or cashRatio < 1) then
         pct = 99
     end
-    return string.format("Z%d → Z%d · PRG %d%%", curZ, nextZ, pct), string.format("%d%%", pct)
+    return string.format("Z%d → Z%d · PRG %d%%", curZ, curZ + 1, pct), string.format("%d%%", pct)
 end
 
 local function listContainsCI(list, val)
@@ -380,6 +353,7 @@ local function runSellPass()
         local cashAfter = S.getMoney()
         local remAfter = countRemainingSellable(mgAfter)
         if cashAfter > cashBefore or remAfter < totalBefore then
+            P.noteIncome(cashAfter - cashBefore)
             local soldDelta = math.max(#batch, totalBefore - remAfter)
             S.oresSoldCount = S.oresSoldCount + soldDelta
             S.lastSellSuccessAt = api.now()
@@ -485,92 +459,6 @@ local function runEquipAcesPass(mg)
             S.sendGameEvent("MineAceSet", slotIdx, cand.key, "bag")
             idx = idx + 1
             api.wait(0.25)
-        end
-    end
-end
-
-local function runPickaxeBuyPass(onlyCheapDuringSave, savingForNextZone)
-    local mg = S.getMineGame()
-    local unlocked = type(mg.UnlockedZones) == "table" and mg.UnlockedZones or { Z1 = true }
-    local ownedMap = type(mg.Pickaxes) == "table" and mg.Pickaxes or {}
-    local curSlots = math.max(5, math.min(13, math.floor(tonumber(mg.MinerSlots) or 5)))
-    local maxOwned = math.min(13, curSlots + 1)
-    local rawCash = S.getMoney()
-    -- Never throttle Pickaxe spending during Research save: current-zone Pickaxes give 2.4x-5.5x instant MinePower & DPS!
-    local throttleForZone = (savingForNextZone == true) and (onlyCheapDuringSave == true)
-    local spendable = throttleForZone and (rawCash * 0.25) or S.computeSpendableMoney(rawCash)
-
-    -- Kaitun Smart Pickaxe Tiering: automatically prioritize highest-multiplier unlocked pickaxes
-    local sorted = {}
-    for _, p in ipairs(DATA.PICKAXES) do
-        if p.zone == "Z1" or unlocked[p.zone] == true then
-            table.insert(sorted, p)
-        end
-    end
-    table.sort(sorted, function(a, b)
-        if a.mult ~= b.mult then return a.mult > b.mult end
-        return a.idx > b.idx
-    end)
-
-    local function getPickaxeRemainingStock(pickName)
-        local globalPick = S.stocks and S.stocks.Pickaxes
-        local curStock = type(globalPick) == "table" and globalPick.CurrentStock
-        local entry = type(curStock) == "table" and curStock[pickName]
-        if type(entry) ~= "table" then
-            return nil
-        end
-        local d2 = S.d2
-        local overrides = d2 and d2.MineAdminStockOverrides
-        local ov = type(overrides) == "table" and overrides[pickName]
-        if type(ov) == "table" and ov.Window == globalPick.BeginningTimestamp then
-            return math.max(0, tonumber(ov.Remaining) or 0)
-        end
-        local stock = tonumber(entry.Stock) or 0
-        local purchased = 0
-        local sp = d2 and d2.StockPurchases and d2.StockPurchases.Pickaxes
-        if type(sp) == "table" and sp.Timestamp == globalPick.BeginningTimestamp and type(sp.Purchases) == "table" then
-            purchased = tonumber(sp.Purchases[pickName]) or 0
-        end
-        return math.max(0, stock - purchased)
-    end
-
-    local boughtCopies = 0
-    for _, p in ipairs(sorted) do
-        if boughtCopies >= 6 then
-            break
-        end
-        -- Skip obsolete lower-tier pickaxes once the crew already owns >= curSlots pickaxes of equal or higher multiplier
-        local strongerOrEqualOwned = 0
-        for _, other in ipairs(DATA.PICKAXES) do
-            if other.mult >= p.mult then
-                strongerOrEqualOwned = strongerOrEqualOwned + (tonumber(ownedMap[other.name]) or 0)
-            end
-        end
-        if strongerOrEqualOwned >= curSlots then
-            break
-        end
-        local zoneOk = (p.zone == "Z1") or (unlocked[p.zone] == true)
-        local owned = tonumber(ownedMap[p.name]) or 0
-        local remStock = getPickaxeRemainingStock(p.name)
-        local stockOk = (remStock == nil) or (remStock > 0)
-        if zoneOk and stockOk and owned < maxOwned and spendable >= p.cost and not S.isCooling("buy:" .. p.name) then
-            while boughtCopies < 6 and owned < maxOwned and spendable >= p.cost do
-                S.setCooldown("buy:" .. p.name, 12)
-                S.sendGameEvent("MineBuyPickaxe", p.idx)
-                api.wait(0.20)
-                local mgAfterPick = S.getMineGame()
-                local afterMap = type(mgAfterPick.Pickaxes) == "table" and mgAfterPick.Pickaxes or {}
-                local ownedAfter = tonumber(afterMap[p.name]) or owned
-                if ownedAfter <= owned then
-                    S.setCooldown("buy:" .. p.name, 60)
-                    break
-                end
-                owned = ownedAfter
-                ownedMap = afterMap
-                local nextRawCash = S.getMoney()
-                spendable = throttleForZone and (nextRawCash * 0.25) or S.computeSpendableMoney(nextRawCash)
-                boughtCopies = boughtCopies + 1
-            end
         end
     end
 end
@@ -889,7 +777,7 @@ local function runRewardsPass()
             S.setCooldown("daily_spin", math.min(600, math.max(30, nextAt - nowUnix + 5)))
         end
     end
-    -- 2. Auto Claim Index Rewards (exact game milestone tiers: Z1-Z3 {"1"}, Z4-Z6 {"0.75","1"}, Z7-Z9 {"0.6","0.85","1"}, Z10-Z16 {"0.5","0.7","0.85","1"} + R1..R4, 0.85s spacing)
+    -- 2. Auto Claim Index Rewards (game tiers: Z1-Z3 {"1"}, Z4-Z6 {"0.75","1"}, Z7-Z9 {"0.6","0.85","1"}, Z10 and later {"0.5","0.7","0.85","1"} + R1..R4, 0.85s spacing)
     if true and not S.isCooling("claim_index") then
         local discMap = (type(mg.Found) == "table" and next(mg.Found) ~= nil and mg.Found)
             or (type(mg.CharacterIndex) == "table" and next(mg.CharacterIndex) ~= nil and mg.CharacterIndex)
@@ -925,7 +813,7 @@ local function runRewardsPass()
                 end
             end
             local categories = {}
-            for i = 1, math.min(16, math.max(1, highestZ)) do
+            for i = 1, math.max(1, highestZ) do
                 local zTiers, maxR
                 if i <= 3 then
                     zTiers, maxR = { "1" }, 2
@@ -982,8 +870,8 @@ local function runRewardsPass()
         local isTrialOpen = unlockedMap.Z10 == true or S.getZoneNum(mg) >= 10
         local claimedAny = false
         if isTrialOpen and trial then
-            local ladderKey = tostring(trial.Ladder or ("Z" .. tostring(math.max(10, math.min(16, S.getZoneNum(mg))))))
-            local ladder = (DATA.TRIAL_LADDERS and DATA.TRIAL_LADDERS[ladderKey]) or { prefix = "T" }
+            local ladderKey = tostring(trial.Ladder or ("Z" .. tostring(math.max(10, S.getZoneNum(mg)))))
+            local ladder = { prefix = (ladderKey == "Z10") and "T" or (ladderKey .. "T") }
             local bestPts = tonumber(trial.BestPoints or trial.Points or trial.DayBest) or 0
             local claimedMap = type(trial.Claimed) == "table" and trial.Claimed or {}
             local thresholds = DATA.TRIAL_THRESHOLDS or {}
@@ -1157,7 +1045,7 @@ function F.stepSlow()
             local cfgIv = math.max(15, math.min(300, tonumber(120) or 120))
             local isZ1Zero = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
             local parkedInHub = isParkedAtSellStand() or isInsideHubRegion()
-            -- When already parked at Sell Stand / inside Hub (zero MineTeleport / zero streaming cost), sell every 15s for 8x faster Z1-Z16 cash compounding!
+            -- When already parked at Sell Stand / inside Hub (no MineTeleport, no streaming cost), sell every 15s so Cash compounds faster
             local iv = isZ1Zero and 15 or (parkedInHub and math.min(cfgIv, 15) or cfgIv)
             -- Staggered Anti-Rejoin Stream Guard: wait 45-70s after join before Hub teleport so mass restarts stay at 1.0 tab
             local okUidS, uidS = pcall(api.get, S.lp, "UserId")
@@ -1177,312 +1065,13 @@ function F.stepSlow()
         end
     end
 
-    local function getSkillNodePips(zSkills, node)
-        local famLv = tonumber(zSkills and zSkills[node.fam]) or 0
-        return math.clamp(famLv - (tonumber(node.off) or 0), 0, tonumber(node.pips) or 1)
-    end
-
-    local function isSkillNodeMaxed(zSkills, node)
-        return getSkillNodePips(zSkills, node) >= (tonumber(node.pips) or 1)
-    end
-
-    local function isSkillNodeOpen(nodeById, zSkills, node)
-        if type(node.par) ~= "table" or #node.par == 0 then
-            return true
-        end
-        for _, pId in ipairs(node.par) do
-            local pNode = nodeById[pId]
-            if not pNode or not isSkillNodeMaxed(zSkills, pNode) then
-                return false
-            end
-        end
-        return true
-    end
-
-    local function getSkillMax(zKey, fam)
-        local zm = SKILL_TREES.MAX and SKILL_TREES.MAX[zKey]
-        return (zm and zm[fam]) or 999
-    end
-
-    local function getSkillCost(zKey, curFamLv, fam)
-        local zc = SKILL_TREES.COSTS and SKILL_TREES.COSTS[zKey]
-        local arr = zc and zc[fam]
-        if type(arr) ~= "table" or #arr == 0 then
-            return math.huge
-        end
-        local idx = math.min(math.max(1, math.floor(tonumber(curFamLv) or 0) + 1), #arr)
-        return tonumber(arr[idx]) or math.huge
-    end
-
-    local function powerGateOpen(zKey, fam, nextLv)
-        local okP, rawP = pcall(api.get_attribute, S.lp, "MinePower")
-        local myPow = (okP and tonumber(rawP)) or 0
-        if fam == "NodeLevel" then
-            local reqTbl = SKILL_TREES.NL_REQ and SKILL_TREES.NL_REQ[zKey]
-            local req = reqTbl and reqTbl[nextLv]
-            if req and myPow < req then
-                return false
-            end
-        elseif fam == "BigNode" then
-            local reqTbl = SKILL_TREES.BN_REQ and SKILL_TREES.BN_REQ[zKey]
-            local req = reqTbl and reqTbl[nextLv]
-            if req and myPow < req then
-                return false
-            end
-        end
-        return true
-    end
-
-    local function isZoneResearchComplete(skillsMap, zKey)
-        local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zKey]
-        if type(nodes) ~= "table" or #nodes == 0 then
-            return true
-        end
-        local zSkills = type(skillsMap and skillsMap[zKey]) == "table" and skillsMap[zKey] or {}
-        local famTotals = {}
-        local famComp = {}
-        for _, node in ipairs(nodes) do
-            famTotals[node.fam] = (famTotals[node.fam] or 0) + (tonumber(node.pips) or 1)
-            if node.comp ~= nil then
-                local prevC = famComp[node.fam]
-                local nc = tonumber(node.comp) or 0
-                famComp[node.fam] = prevC and math.min(prevC, nc) or nc
-            end
-        end
-        local done = 0
-        local total = 0
-        for fam, pipSum in pairs(famTotals) do
-            local target = math.min(pipSum, getSkillMax(zKey, fam))
-            if famComp[fam] ~= nil then
-                target = math.min(target, famComp[fam])
-            end
-            if target > 0 then
-                total = total + target
-                done = done + math.min(math.floor(tonumber(zSkills[fam]) or 0), target)
-            end
-        end
-        return total > 0 and done >= total
-    end
-
-    -- Priority 1 Economy: Unlock & Move To Best Zone BEFORE spending cash on upgrades/mutation
-    -- CRITICAL: Every zone Z(N) requires Z(N-1) research complete (MineConfig.ZoneResearchGateFor).
-    -- Never hold cash (savingForNextZone) while Z(N-1) research is incomplete or when we already have >= nextCost!
-    local savingForNextZone = false
-    if true then
-        if not S.isCooling("unlock_zone") then
-            S.setCooldown("unlock_zone", 5)
-            local highestIdx = 1
-            for _ = 1, 4 do
-                local mgZ = S.getMineGame()
-                local unlocked = type(mgZ.UnlockedZones) == "table" and mgZ.UnlockedZones or { Z1 = true }
-                local skillsZ = type(mgZ.Skills) == "table" and mgZ.Skills or {}
-                highestIdx = 1
-                local nextLocked, nextIdx, nextCost = nil, nil, nil
-                local maxTargetZ = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, #DATA.ZONE_KEYS)
-                for i = 1, maxTargetZ do
-                    local zk = DATA.ZONE_KEYS[i]
-                    if i == 1 or unlocked[zk] == true or unlocked[i] == true then
-                        highestIdx = i
-                    elseif not nextLocked then
-                        nextLocked = zk
-                        nextIdx = i
-                        nextCost = DATA.ZONE_COSTS[zk]
-                    end
-                end
-                local prevGateKey = nextIdx and ("Z" .. tostring(nextIdx - 1)) or nil
-                local gateDone = (not prevGateKey) or isZoneResearchComplete(skillsZ, prevGateKey)
-                if nextLocked and gateDone and nextCost and nextCost > 0 and S.getMoney() >= nextCost and not S.isCooling("zone_buy:" .. nextLocked) then
-                    S.setCooldown("zone_buy:" .. nextLocked, 12)
-                    S.sendGameEvent("MineSelectZone", nextLocked)
-                    api.wait(0.5)
-                    local afterUnl = (S.getMineGame().UnlockedZones) or {}
-                    if afterUnl[nextLocked] == true or afterUnl[nextIdx] == true then
-                        highestIdx = nextIdx
-                        -- Immediately wake up slot, plot, pickaxe, upgrade & mutation scaling upon entering a new zone!
-                        S.cooldowns["buy_slot"] = nil
-                        S.cooldowns["expand_plot"] = nil
-                        S.cooldowns["buy_pickaxes"] = nil
-                        S.cooldowns["auto_upgrade"] = nil
-                        S.cooldowns["roll_mut"] = nil
-                    else
-                        break
-                    end
-                else
-                    break
-                end
-            end
-            local curZ = S.getZoneNum(S.getMineGame())
-            if highestIdx > curZ then
-                S.sendGameEvent("MineSelectZone", "Z" .. tostring(highestIdx))
-            end
-        end
-        -- Only hold non-essential upgrades when prev-zone research gate is ALREADY complete AND cash is 50%-99.9% of nextCost
-        local mgChk = S.getMineGame()
-        local unlChk = type(mgChk.UnlockedZones) == "table" and mgChk.UnlockedZones or { Z1 = true }
-        local skillsChk = type(mgChk.Skills) == "table" and mgChk.Skills or {}
-        local maxTargetZChk = math.clamp(math.floor(tonumber(config.TargetZone) or 16), 1, #DATA.ZONE_KEYS)
-        for i = 2, maxTargetZChk do
-            local zk = DATA.ZONE_KEYS[i]
-            if unlChk[zk] ~= true and unlChk[i] ~= true then
-                local prevZk = "Z" .. tostring(i - 1)
-                local nc = DATA.ZONE_COSTS[zk]
-                local curMoney = S.getMoney()
-                if nc and nc > 0 and isZoneResearchComplete(skillsChk, prevZk) and curMoney >= (nc * 0.70) and curMoney < nc then
-                    savingForNextZone = true
-                end
-                break
-            end
-        end
-    end
-
-    -- Priority 2 Economy: Auto Research (Mandatory Zone Gate — ALWAYS uses 100% of Money, NEVER blocked by KeepMoneyReserve!)
-    local savingForResearch = false
-    local powerGateBlocked = false
-    if true then
-        local INCOME_RESEARCH_FAMS = {
-            BigNode = true,
-            NodeLevel = true,
-            OreYield = true,
-            Refine = true,
-            Force = true,
-            Crit = true,
-            NodeCount = true,
-            Regrowth = true,
-            NodeHealth = true,
-            Awaken = true,
-            Tempo = true,
-            Lode = true,
-            Windfall = true,
-            Assay = true,
-            Kitsune = true,
-            Koi = true,
-            Clam = true,
-            Rootlines = true,
-            Frostcarve = true,
-        }
-        local function findCheapestOpenResearch(mgNow)
-            local unlockedMap = type(mgNow.UnlockedZones) == "table" and mgNow.UnlockedZones or { Z1 = true }
-            local skillsMap = type(mgNow.Skills) == "table" and mgNow.Skills or {}
-            local cheapestAny = nil
-            local cheapestAfford = nil
-            local sawPowerBlock = false
-            local curCash = S.getMoney()
-            for i = 1, #DATA.ZONE_KEYS do
-                local zk = DATA.ZONE_KEYS[i]
-                if i == 1 or unlockedMap[zk] == true or unlockedMap[i] == true then
-                    local nodes = SKILL_TREES.TREES and SKILL_TREES.TREES[zk]
-                    if type(nodes) == "table" then
-                        local zSkills = type(skillsMap[zk]) == "table" and skillsMap[zk] or {}
-                        local nodeById = {}
-                        for _, n in ipairs(nodes) do
-                            nodeById[n.id] = n
-                        end
-                        for _, n in ipairs(nodes) do
-                            local coolKey = "res_node:" .. zk .. ":" .. n.id
-                            if not S.isCooling(coolKey)
-                                and not isSkillNodeMaxed(zSkills, n)
-                                and isSkillNodeOpen(nodeById, zSkills, n)
-                            then
-                                local curFamLv = math.floor(tonumber(zSkills[n.fam]) or 0)
-                                local famMax = getSkillMax(zk, n.fam)
-                                if curFamLv < famMax then
-                                    if powerGateOpen(zk, n.fam, curFamLv + 1) then
-                                        local cost = getSkillCost(zk, curFamLv, n.fam)
-                                        if cost < math.huge then
-                                            local rankCost = INCOME_RESEARCH_FAMS[n.fam] and cost or (cost * 2.5)
-                                            local entry = { zk = zk, node = n, curFamLv = curFamLv, cost = cost, rankCost = rankCost, coolKey = coolKey }
-                                            if not cheapestAny or cost < cheapestAny.cost then
-                                                cheapestAny = entry
-                                            end
-                                            if cost <= curCash and (not cheapestAfford or rankCost < cheapestAfford.rankCost) then
-                                                cheapestAfford = entry
-                                            end
-                                        end
-                                    else
-                                        sawPowerBlock = true
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end
-            return cheapestAfford, cheapestAny, sawPowerBlock
-        end
-
-        if not S.isCooling("research") then
-            local boughtAny = false
-            local maxResSteps = (S.getZoneNum(mg) >= 11) and 24 or 12
-            for _ = 1, maxResSteps do
-                local mgRes = S.getMineGame()
-                local bestPick, _, blk = findCheapestOpenResearch(mgRes)
-                if blk then
-                    powerGateBlocked = true
-                end
-                if not bestPick then
-                    break
-                end
-                local okBuy = S.sendGameEvent("MineBuySkill", bestPick.zk, bestPick.node.fam, bestPick.node.id)
-                if okBuy then
-                    api.wait(0.15)
-                    local newMg = S.getMineGame()
-                    local newZs = type(newMg.Skills) == "table" and type(newMg.Skills[bestPick.zk]) == "table" and newMg.Skills[bestPick.zk] or {}
-                    local afterLv = math.floor(tonumber(newZs[bestPick.node.fam]) or 0)
-                    if afterLv > bestPick.curFamLv then
-                        boughtAny = true
-                    else
-                        S.setCooldown(bestPick.coolKey, 15)
-                        break
-                    end
-                else
-                    S.setCooldown(bestPick.coolKey, 15)
-                    break
-                end
-            end
-            S.setCooldown("research", boughtAny and 0.4 or 3.5)
-        end
-
-        -- Protect cash from optional upgrades/mutation only when >= 65% of the next mandatory research node cost is already saved
-        local _, nextRes, blkNow = findCheapestOpenResearch(S.getMineGame())
-        if blkNow then
-            powerGateBlocked = true
-        end
-        local curCashAfterRes = S.getMoney()
-        if nextRes and nextRes.cost > 0 and curCashAfterRes >= (nextRes.cost * 0.65) and curCashAfterRes < nextRes.cost then
-            savingForResearch = true
-        end
-    end
-
-    -- Never hold cash when blocked on a MinePower gate (NL_REQ / BN_REQ): invest Cash aggressively into crew DPS!
-    local holdOptionalSpend = (savingForNextZone or savingForResearch) and (not powerGateBlocked)
-
-    if not savingForNextZone and true and not S.isCooling("buy_slot") then
-        local curSlots = tonumber(mg.MinerSlots) or 5
-        if curSlots < 13 and S.getMoney() > 0 then
-            S.sendGameEvent("MineBuyMinerSlot")
-            api.wait(0.35)
-            local afterSlots = tonumber(S.getMineGame().MinerSlots) or curSlots
-            local failSlotCd = powerGateBlocked and 35 or 90
-            S.setCooldown("buy_slot", afterSlots > curSlots and 6 or failSlotCd)
-        else
-            S.setCooldown("buy_slot", 120)
-        end
-    end
-
-    -- Auto Expand Plot (Annex — permanent extra rock spawns for 10-13 miners, 0 extra tab cost)
-    if not holdOptionalSpend and mg.PlotExpanded ~= true and not S.isCooling("expand_plot") then
-        if S.getMoney() > 0 then
-            S.sendGameEvent("MineExpandPlot")
-            api.wait(0.45)
-            local expandedNow = (S.getMineGame().PlotExpanded == true)
-            S.setCooldown("expand_plot", expandedNow and 300 or 180)
-        else
-            S.setCooldown("expand_plot", 180)
-        end
-    end
+    -- Zone first, then research / pickaxes / levels / slots by payback time (see planner.lua)
+    P.unlockZones()
+    P.spend()
+    P.learnZone()
 
     -- Use Free Summon Scrolls ONLY (strict 0-Gems circuit breaker; uses x10 batch when >= 10 scrolls available!)
-    if (config.UseFreeScrolls ~= false) and mg.TutorialDone == true and not S.sellTravelActive and not S.isCooling("free_summon") then
+    if mg.TutorialDone == true and not S.sellTravelActive and not S.isCooling("free_summon") then
         local scrollsNow = math.floor(tonumber(mg.SummonScrolls) or 0)
         if scrollsNow >= 1 then
             local summonedAny = false
@@ -1565,135 +1154,9 @@ function F.stepSlow()
         runEquipAcesPass(mg)
     end
 
-    if not S.isCooling("buy_pickaxes") then
-        S.setCooldown("buy_pickaxes", 4)
-        runPickaxeBuyPass(holdOptionalSpend, savingForNextZone)
-    end
-
     if true and not S.isCooling("equip_pickaxes") then
         S.setCooldown("equip_pickaxes", 5)
         runEquipPickaxesPass()
-    end
-
-    -- Upgrades ("Damage", "Speed", "Mining") respecting Keep Money Reserve, Research/Zone Save & Smart Growth
-    if not holdOptionalSpend and (true or true or true) and not S.isCooling("auto_upgrade") then
-        S.setCooldown("auto_upgrade", 4)
-        local cashNow = S.getMoney()
-        local spendable = S.computeSpendableMoney(cashNow)
-        if spendable > 0 and type(mg.Holders) == "table" then
-            local holders = {}
-            for hk, hv in pairs(mg.Holders) do
-                if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
-                    table.insert(holders, {
-                        key = hk,
-                        hv = hv,
-                        sc = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, hv.CharVariant or hv.Variant, hv.CharMineSpeedLevel),
-                    })
-                end
-            end
-            if true and #holders > 1 then
-                table.sort(holders, function(a, b) return a.sc > b.sc end)
-            end
-            local candidates = {}
-            local wantDmg = true
-            local wantSpd = true
-            local wantMine = true
-            local cfgDmg = tonumber(config.MaxDamageLevel)
-            local maxDmg = math.floor(cfgDmg or 0)
-            local maxSpd = math.floor(tonumber(0) or 0)
-            local maxMine = math.floor(tonumber(0) or 0)
-            -- Unlock full Lv 200 Damage cap on Z9+ OR whenever a MinePower gate (NL_REQ / BN_REQ) blocks Research!
-            -- Match official server caps for Speed & Mining (Lv 50) so maxed Lv 50 stats never starve Damage 51..200!
-            local dmgCap = (S.getZoneNum(mg) >= 9 or powerGateBlocked) and 200 or ((maxDmg > 0) and maxDmg or 200)
-            local spdCap = (maxSpd > 0) and math.min(50, maxSpd) or 50
-            local mineCap = (maxMine > 0) and math.min(50, maxMine) or 50
-            for _, h in ipairs(holders) do
-                if wantDmg then
-                    local lv = tonumber(h.hv.CharLevel or h.hv.Level) or 1
-                    if lv < dmgCap and not S.isCooling("upg:" .. h.key .. ":Damage") then
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Damage", lv = lv, effLv = lv, sc = h.sc })
-                    end
-                end
-                if wantSpd then
-                    local lv = tonumber(h.hv.CharSpeedLevel) or 0
-                    if lv < spdCap and not S.isCooling("upg:" .. h.key .. ":Speed") then
-                        -- Deprioritize Walk Speed past Lv 25 so Cash flows into Damage & Mining DPS first!
-                        local effLv = (lv >= 25) and (lv + 40) or lv
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Speed", lv = lv, effLv = effLv, sc = h.sc })
-                    end
-                end
-                if wantMine then
-                    local lv = tonumber(h.hv.CharMineSpeedLevel) or 0
-                    if lv < mineCap and not S.isCooling("upg:" .. h.key .. ":Mining") then
-                        table.insert(candidates, { key = h.key, hv = h.hv, stat = "Mining", lv = lv, effLv = lv, sc = h.sc })
-                    end
-                end
-            end
-            -- DPS-Weighted Cheapest-First All-Crew Scaling across all 10-13 miners (tie-break by strongest miner)
-            table.sort(candidates, function(a, b)
-                if a.effLv ~= b.effLv then return a.effLv < b.effLv end
-                return (a.sc or 0) > (b.sc or 0)
-            end)
-            local upgradedCount = 0
-            local failedTries = 0
-            for _, c in ipairs(candidates) do
-                if upgradedCount >= 16 or failedTries >= 3 or S.computeSpendableMoney(S.getMoney()) <= 0 then
-                    break
-                end
-                local cap = (c.stat == "Damage") and dmgCap or ((c.stat == "Speed") and spdCap or mineCap)
-                local curLv = c.lv
-                while upgradedCount < 16 and curLv < cap and S.computeSpendableMoney(S.getMoney()) > 0 do
-                    S.sendGameEvent("MineUpgradeCharacter", c.key, c.stat, 1)
-                    api.wait(0.16)
-                    local hvAfter = (S.getMineGame().Holders or {})[c.key]
-                    local after = curLv
-                    if type(hvAfter) == "table" then
-                        if c.stat == "Damage" then after = tonumber(hvAfter.CharLevel or hvAfter.Level) or curLv
-                        elseif c.stat == "Speed" then after = tonumber(hvAfter.CharSpeedLevel) or curLv
-                        else after = tonumber(hvAfter.CharMineSpeedLevel) or curLv end
-                    end
-                    if after <= curLv then
-                        S.setCooldown("upg:" .. c.key .. ":" .. c.stat, powerGateBlocked and 25 or 60)
-                        failedTries = failedTries + 1
-                        break
-                    end
-                    curLv = after
-                    upgradedCount = upgradedCount + 1
-                end
-            end
-            if upgradedCount > 0 then
-                S.setCooldown("auto_upgrade", 1.5)
-            elseif failedTries > 0 then
-                S.setCooldown("auto_upgrade", 8)
-            end
-        end
-    end
-
-    if (config.AutoRollEnchant == true) and not S.isCooling("roll_enchant") then
-        local dice = tonumber(mg.EnchantDice) or 0
-        local wantEnch = string.lower(S.trim((config.TargetEnchant or "Quaking")))
-        local wantTier = DATA.ENCHANT_ORDER[wantEnch] or 5
-        local bestTier = 0
-        if type(mg.Enchants) == "table" then
-            for _, eName in pairs(mg.Enchants) do
-                local t = DATA.ENCHANT_ORDER[string.lower(tostring(eName))] or 0
-                if t > bestTier then bestTier = t end
-            end
-        end
-        if type(mg.EnchantItems) == "table" then
-            for eName, qty in pairs(mg.EnchantItems) do
-                if (tonumber(qty) or 0) > 0 then
-                    local t = DATA.ENCHANT_ORDER[string.lower(tostring(eName))] or 0
-                    if t > bestTier then bestTier = t end
-                end
-            end
-        end
-        if bestTier < wantTier and dice >= 1 then
-            S.setCooldown("roll_enchant", 4.5)
-            S.sendGameEvent("MineRollEnchant", 1, nil)
-        else
-            S.setCooldown("roll_enchant", 12)
-        end
     end
 
     if true and not S.isCooling("equip_enchants") then
@@ -1704,27 +1167,6 @@ function F.stepSlow()
     if true and not S.isCooling("equip_gear") then
         S.setCooldown("equip_gear", 10)
         runEquipGearPass(mg)
-    end
-
-    if not holdOptionalSpend and true and not S.isCooling("tap_upg") then
-        local curTap = tonumber(mg.TapLevel) or 0
-        local maxTap = (DATA.CORE_MAX and DATA.CORE_MAX.Tap) or 48
-        if curTap < maxTap and S.computeSpendableMoney(S.getMoney()) > 0 then
-            local tapBought = 0
-            while tapBought < 4 and curTap < maxTap and S.computeSpendableMoney(S.getMoney()) > 0 do
-                S.sendGameEvent("MineUpgradeTap")
-                api.wait(0.24)
-                local afterTap = tonumber(S.getMineGame().TapLevel) or curTap
-                if afterTap <= curTap then
-                    break
-                end
-                curTap = afterTap
-                tapBought = tapBought + 1
-            end
-            S.setCooldown("tap_upg", tapBought > 0 and 4 or 120)
-        else
-            S.setCooldown("tap_upg", 120)
-        end
     end
 
     if true and not S.isCooling("colossus") then
@@ -1738,92 +1180,6 @@ function F.stepSlow()
             S.sendGameEvent("MineBigNodeToggle", ownedLv)
         end
         S.setCooldown("colossus", 12)
-    end
-
-    if not holdOptionalSpend and (config.AutoRollMutation ~= false) and type(mg.Holders) == "table" and not S.isCooling("roll_mut") then
-        local curZoneMut = S.getZoneNum(mg)
-        local wantMut = string.lower(S.trim((config.TargetMutation or "Rainbow")))
-        local baseWantRank = DATA.MUTATION_ORDER[wantMut] or 5
-        -- Zone-Escalating Cash-Only Mutation Targets (0 Gems!):
-        -- Z6-Z8: Frozen (6) -> Nightmare (8) on power gate
-        -- Z9-Z10: Nightmare (8) -> Unreal (9) on power gate
-        -- Z11-Z13: Unreal (9) -> Unleashed (10) on power gate
-        -- Z14-Z16: Unleashed (10) -> Paradox (11) on power gate
-        local zoneFloor = (curZoneMut >= 14 and 10)
-            or (curZoneMut >= 11 and 9)
-            or (curZoneMut >= 9 and 8)
-            or (curZoneMut >= 6 and 6)
-            or baseWantRank
-        local effectiveWantRank = math.max(baseWantRank, zoneFloor)
-        if powerGateBlocked then
-            effectiveWantRank = math.min(11, math.max(effectiveWantRank + 1, 9))
-        end
-
-        local curSlotsMut = math.max(5, math.min(13, math.floor(tonumber(mg.MinerSlots) or 5)))
-        local slotEntries = {}
-        for i = 1, curSlotsMut do
-            local sk = "M" .. tostring(i)
-            local hv = mg.Holders[sk]
-            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" and not S.isCooling("mut_slot:" .. sk) then
-                local rar = S.getCharRarity(hv.CharName)
-                local isScaled = (rar == "Scaled") or (hv.Scaled ~= nil and hv.Scaled ~= false)
-                local rawVar = string.lower(tostring(hv.CharVariant or hv.Variant or hv.Mutation or "normal"))
-                local knownRank = DATA.MUTATION_ORDER[rawVar]
-                local isSetterOnly = (rawVar ~= "" and rawVar ~= "normal" and knownRank == nil)
-                local curRank = knownRank or 1
-                if (not isScaled) and (not isSetterOnly) and curRank < effectiveWantRank then
-                    table.insert(slotEntries, {
-                        sk = sk,
-                        hv = hv,
-                        curMut = rawVar,
-                        curRank = curRank,
-                        sc = S.getCharScore(hv.CharName, hv.CharLevel or hv.Level, rawVar, hv.CharMineSpeedLevel),
-                    })
-                end
-            end
-        end
-        -- Roll LOWEST-mutation-rank slot first (tie-break by strongest miner) so we never overwrite an already-higher mutation!
-        table.sort(slotEntries, function(a, b)
-            if a.curRank ~= b.curRank then return a.curRank < b.curRank end
-            return a.sc > b.sc
-        end)
-
-        if #slotEntries > 0 and S.computeSpendableMoney(S.getMoney()) > 0 then
-            local maxRollsThisPass = (powerGateBlocked or curZoneMut >= 9) and 4 or 2
-            local rollsDone = 0
-            local unaffordableFails = 0
-            for _, item in ipairs(slotEntries) do
-                if rollsDone >= maxRollsThisPass or S.computeSpendableMoney(S.getMoney()) <= 0 then
-                    break
-                end
-                local sk = item.sk
-                local curMut = item.curMut
-                local cashBeforeMut = S.getMoney()
-                S.sendGameEvent("MineRollMutation", sk)
-                api.wait(0.28)
-                local cashAfterMut = S.getMoney()
-                local hvAfter = (S.getMineGame().Holders or {})[sk]
-                local nextMut = type(hvAfter) == "table"
-                    and string.lower(tostring(hvAfter.CharVariant or hvAfter.Variant or hvAfter.Mutation or "normal"))
-                    or curMut
-                if cashAfterMut >= cashBeforeMut and nextMut == curMut then
-                    -- Slot rejected or insufficient cash: cool down this slot and test 1 more before global pause
-                    S.setCooldown("mut_slot:" .. sk, 35)
-                    unaffordableFails = unaffordableFails + 1
-                    if unaffordableFails >= 2 then
-                        S.setCooldown("roll_mut", powerGateBlocked and 25 or 55)
-                        break
-                    end
-                else
-                    rollsDone = rollsDone + 1
-                end
-            end
-            if rollsDone > 0 then
-                S.setCooldown("roll_mut", (powerGateBlocked or curZoneMut >= 9) and 1.2 or 2.2)
-            elseif #slotEntries == 1 and unaffordableFails >= 1 then
-                S.setCooldown("roll_mut", powerGateBlocked and 25 or 55)
-            end
-        end
     end
 
     runRewardsPass()

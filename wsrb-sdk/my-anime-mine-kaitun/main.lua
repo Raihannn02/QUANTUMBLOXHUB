@@ -1,4 +1,4 @@
--- QUANTUMBLOXHUB — W Service (wsrb.org) Native KAITUN SDK Bundle: My Anime Mine (Auto Z1 -> Z16)
+-- QUANTUMBLOXHUB — W Service (wsrb.org) Native KAITUN SDK Bundle: My Anime Mine (Auto Z1 -> newest zone)
 -- Pure W Service SDK runner (1 script, 0 game LocalScripts, W Service Track Stats only).
 
 local S = require("./state")
@@ -275,6 +275,7 @@ local function updateWsrbTrackStats()
 
     S.setStat("Zone", zoneStr)
     S.setStat("ZoneNum", zoneNum)
+    S.setStat("AtNewest", zoneNum >= #DATA.ZONE_KEYS and 1 or 0)
     S.setStat("TradeStatus", tradeUnlocked and "Unlocked" or "Locked")
     S.setStat("CashSpd", cashSpd)
     S.setStat("CashDisplay", cashDisp)
@@ -324,18 +325,16 @@ end)
 
 api.spawn(function()
     while true do
-        pcall(F.stepSlow)
-        api.wait(F.isFreshBootstrapNeeded() and 2.5 or 3.5)
+        local ok, err = pcall(F.stepSlow)
+        if not ok then
+            print("[QBX-SDK] Step error: " .. tostring(err))
+        end
+        api.wait(2.5)
     end
 end)
 
 while true do
-    if false then
-        pcall(F.stepFast)
-        local tapDelay = math.max(0.85, math.min(5, tonumber(config.TapInterval) or 2.0))
-        local jitter = ((api.now() * 1000) % 7) * 0.01
-        api.wait(tapDelay + jitter)
-    elseif F.isFreshBootstrapNeeded() then
+    if F.isFreshBootstrapNeeded() then
         pcall(F.stepFast)
         api.wait(0.9)
     else

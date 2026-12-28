@@ -8,11 +8,11 @@
   "sections": [
     {
       "title": "License & Sync",
-      "help": "Redeem your key at https://quantumbloxhub.my.id before running. Paste your License Key below and start — Kaitun Mode automatically optimizes Z1 to Z16 progression at 1.0 tab."
+      "help": "Redeem your key at https://quantumbloxhub.my.id, paste it below and start. Everything else runs by itself."
     },
     {
       "title": "Kaitun Auto Mode",
-      "help": "Zero-config autonomous Z1 -> Z16 grinder: automatic fresh Z1 bootstrap, Hub Sell Stand (30s zero-teleport), smart pickaxe tiering, dynamic Research/Zone cash priority, Z13+ Aces, and 100% reward claiming."
+      "help": "Fully automatic from a fresh Z1 to the newest zone, including zones added later. Cash always goes to whatever opens the next zone soonest: research, pickaxes, levels, slots or mutations."
     }
   ],
   "settings": [
@@ -24,94 +24,15 @@
       "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
     },
     {
-      "key": "TargetZone",
-      "label": "Target Zone (Z1-Z16)",
-      "kind": "number",
-      "min": 1,
-      "max": 16,
-      "step": 1,
-      "default": 16,
-      "section": "Kaitun Auto Mode",
-      "help": "Automatically progresses from fresh Z1 up to this target zone (default 16)."
-    },
-    {
       "key": "MaxDamageLevel",
       "label": "Max Damage Level (0 = No Limit)",
       "kind": "number",
       "min": 0,
       "max": 200,
       "step": 1,
-      "default": 0,
+      "default": 70,
       "section": "Kaitun Auto Mode",
-      "help": "Stops upgrading miner Damage on Z1-Z8 once reached (0 = no limit; Z9-Z16 automatically unlocks full Lv 200 cap to clear late-game power gates)."
-    },
-    {
-      "key": "UseFreeScrolls",
-      "label": "Use Free Summon Scrolls (0 Gems Spent)",
-      "kind": "toggle",
-      "default": true,
-      "section": "Kaitun Auto Mode",
-      "help": "Uses earned Summon Scrolls (never spends Gems) to pull stronger Mythical/Exotic miners and unlock extra Index Gem rewards."
-    },
-    {
-      "key": "AutoRollMutation",
-      "label": "Auto Roll Mutation (Cash Only)",
-      "kind": "toggle",
-      "default": true,
-      "section": "Kaitun Auto Mode",
-      "help": "Uses Cash to roll Miner Mutations across all unlocked crew slots (M1-M13), automatically scaling up by zone (Z6+ Frozen -> Z9+ Nightmare -> Z11+ Unreal -> Z14+ Unleashed/Paradox) to shatter late-game MinePower & Cash gates."
-    },
-    {
-      "key": "TargetMutation",
-      "label": "Target Mutation (Or Better)",
-      "kind": "choice",
-      "options": [
-        "Bronze",
-        "Diamond",
-        "Platinum",
-        "Rainbow",
-        "Frozen",
-        "Inferno",
-        "Nightmare",
-        "Unreal",
-        "Unleashed",
-        "Paradox"
-      ],
-      "default": "Rainbow",
-      "section": "Kaitun Auto Mode"
-    },
-    {
-      "key": "AutoRollEnchant",
-      "label": "Auto Roll Enchant (Uses Enchanted Dice)",
-      "kind": "toggle",
-      "default": false,
-      "section": "Kaitun Auto Mode",
-      "help": "Keep OFF to preserve 100% of Enchanted Dice for harvest, or turn ON to roll Dice up to Target Enchant."
-    },
-    {
-      "key": "TargetEnchant",
-      "label": "Target Enchant (Or Better)",
-      "kind": "choice",
-      "options": [
-        "Blazing",
-        "Glacial",
-        "Quaking",
-        "Surging",
-        "Radiant",
-        "Thundering",
-        "Cataclysmic",
-        "Sundering",
-        "Timeless",
-        "Sovereign",
-        "Spellbound",
-        "Eclipsing",
-        "Colossal",
-        "Worldforged",
-        "Starfall",
-        "Cosmic"
-      ],
-      "default": "Quaking",
-      "section": "Kaitun Auto Mode"
+      "help": "Damage level each miner is upgraded to (0 = no limit). It is only passed when research is stuck on a MinePower requirement and every miner is already at this level."
     }
   ],
   "stats": [
@@ -133,6 +54,10 @@
     },
     {
       "name": "ZoneNum",
+      "numeric": true
+    },
+    {
+      "name": "AtNewest",
       "numeric": true
     },
     {
@@ -238,7 +163,7 @@
     "view": [
       {
         "type": "text",
-        "text": "KAITUN Z1 -> Z16 Autonomous Tracker · {accounts} running accounts reporting live.",
+        "text": "KAITUN Z1 -> newest zone · {accounts} running accounts reporting live.",
         "style": {
           "color": "muted",
           "size": 13
@@ -501,7 +426,7 @@
           {
             "type": "stat",
             "label": "Kaitun Zone Progress",
-            "value": "Best Z{max(ZoneNum)|int} / 16",
+            "value": "Best Z{max(ZoneNum)|int}",
             "sub": "Avg Z{avg(ZoneNum)|int}"
           },
           {
@@ -551,12 +476,12 @@
           {
             "type": "card",
             "span": 4,
-            "title": "Kaitun Z16 Pipeline",
+            "title": "Newest Zone Pipeline",
             "items": [
               {
                 "type": "stat",
-                "label": "Z16 Ready (Harvest)",
-                "value": "count(ZoneNum >= 16)",
+                "label": "At Newest Zone",
+                "value": "count(AtNewest >= 1)",
                 "format": "int",
                 "sub": "{count(ZoneNum >= 10)|int} in Late Game (Z10+)"
               },
@@ -745,6 +670,14 @@
         "NodeClick"
       ],
       "class": "ClickDetector"
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Modules",
+        "MineConfig"
+      ],
+      "attributes": true
     }
   ]
 }
