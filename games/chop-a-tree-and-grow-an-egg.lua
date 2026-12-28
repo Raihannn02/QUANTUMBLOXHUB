@@ -35,6 +35,7 @@ local MARKET_LISTING_SECONDS = 72 * 3600
 local MARKET_FEE_RATE = 0.02
 local MARKET_READ_GAP = 2.1
 local MARKET_READ_BURST = 4
+local MARKET_WRITE_GAP = 0.5
 local MARKET_BOOK_SIZE = 200
 local MARKET_SPOT = Vector3.new(-158, 0.35, 0)
 
@@ -215,29 +216,32 @@ function Logic.median(list)
     return sorted[math.ceil(#sorted / 2)]
 end
 
--- Penurunan harga makin besar jika tetap tidak laku: 10%, 15%, 22%, lalu paling banyak 35%
-function Logic.dropRate(times)
-    return math.min(0.35, 0.1 * 1.5 ^ (times or 0))
+-- Penurunan harga makin besar jika tetap tidak laku, paling banyak 35% sekali turun
+function Logic.dropRate(times, first)
+    return math.min(0.35, (first or 0.1) * 1.5 ^ (times or 0))
 end
 
--- Memilih listing yang layak ditarik demi fruit seharga `price`. Hasil: posisi listing dan alasannya.
--- dead = kalah harga dan tidak boleh lebih murah, backlog = salinan yang tidak terlihat pembeli, weak = nilainya jauh lebih rendah.
-function Logic.pickVictim(listings, price)
-    local best, bestRank, reason = nil, nil, nil
+-- Nilai sebuah slot: jenis yang baru saja laku didahulukan, yang berkali-kali turun harga tapi tidak laku dibelakangkan.
+-- place = urutan salinan jenis yang sama (1 = pertama); pembeli mengambil yang termurah dulu.
+function Logic.slotScore(price, hot, drops, place)
+    return price * (hot and 3 or math.max(0.3, 0.8 ^ (drops or 0))) / place
+end
+
+-- Memilih listing yang layak ditarik demi fruit bernilai `score`. dead = kalah harga dan tidak boleh lebih murah.
+function Logic.pickVictim(listings, score)
+    local best, bestRank = nil, nil
     for index, entry in ipairs(listings) do
-        local rank, why = nil, nil
+        local rank = nil
         if entry.dead then
-            rank, why = entry.price, "dead"
-        elseif not entry.front then
-            rank, why = 1e13 + entry.price, "backlog"
-        elseif entry.age >= 120 and entry.price * 1.5 <= price then
-            rank, why = 1e14 + entry.price, "weak"
+            rank = entry.score - 1e14
+        elseif entry.age >= 60 and entry.score * 1.5 <= score then
+            rank = entry.score
         end
         if rank and (not bestRank or rank < bestRank) then
-            best, bestRank, reason = index, rank, why
+            best, bestRank = index, rank
         end
     end
-    return best, reason
+    return best
 end
 
 -- Harga listing baru. competitor/own = listing termurah yang persis sama.
@@ -246,7 +250,7 @@ function Logic.salePrice(info)
     if info.own and (not info.competitor or info.own <= info.competitor) then
         price = info.own
     elseif info.competitor then
-        price = info.competitor - 1
+        price = info.competitor - math.max(1, math.floor(info.competitor * (info.undercut or 0)))
         -- Satu listing asal mahal bukan harga pasar: jangan ikut jauh di atas harga yang sudah dikenal
         local known = info.sold or (info.memo and info.memo.price)
         if known and price > known * 3 then
@@ -272,9 +276,9 @@ end
 function Logic.lowerPrice(info)
     local target, stale
     if info.competitor and info.competitor <= info.price then
-        target = info.competitor - math.max(1, math.floor(info.competitor * 0.01))
+        target = info.competitor - math.max(1, math.floor(info.competitor * (info.undercut or 0.01)))
     elseif info.expired then
-        target, stale = math.min(info.price - 1, math.floor(info.price * (1 - Logic.dropRate(info.drops)))), true
+        target, stale = math.min(info.price - 1, math.floor(info.price * (1 - Logic.dropRate(info.drops, info.firstDrop)))), true
     else
         return nil
     end
@@ -404,7 +408,7 @@ local function setupConfig(A)
         points = { mode = "Amount", amount = "", keep = "" },
         choco = { mode = "Amount", amount = "", keep = "" },
         trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "" },
-        sell = { keepTypes = {}, keepMutations = {}, lowest = MARKET_MIN_PRICE, dropAfter = 30, walk = false },
+        sell = { keepTypes = {}, keepMutations = {}, lowest = MARKET_MIN_PRICE, dropAfter = 30, walk = false, fast = false },
         delete = { types = {}, mutations = {}, match = "Exact", protect = true },
         webhook = { enabled = true, url = "" },
         autoReady = true,
@@ -1698,6 +1702,7 @@ local function setupSeller(A)
         Trading = "Market is blocked while a trade is open",
         Locked = "Fruit is locked",
         Later = "Market is busy, trying again shortly",
+        Saving = "The game is still saving this fruit",
         Timeout = "Market did not respond",
         NoRemote = "Market is not available",
     }
@@ -1744,13 +1749,17 @@ local function setupSeller(A)
         return { keep = true, types = types, mutations = mutations }
     end
     A.sellFilter = filter
+    -- Fast Sell: laku secepatnya lebih penting daripada harga, jadi Lowest Price tidak dipakai
     local function floorPrice()
+        if sell.fast then
+            return MARKET_MIN_PRICE
+        end
         return math.max(MARKET_MIN_PRICE, tonumber(sell.lowest) or MARKET_MIN_PRICE)
     end
 
     -- ---------- Akses market: semua panggilan antre dan mengulang saat server sibuk ----------
     -- Game mengizinkan beberapa panggilan beruntun, lalu satu tiap 2 detik
-    local tokens, refilled = MARKET_READ_BURST, os.clock()
+    local tokens, refilled, nextWrite = MARKET_READ_BURST, os.clock(), 0
     local function invoke(...)
         if not A.MarketRemote then
             return { ok = false, code = "NoRemote" }
@@ -1772,11 +1781,19 @@ local function setupSeller(A)
     -- ready() diperiksa tepat sebelum dikirim, karena antrean bisa memakan beberapa detik.
     local function market(ready, action, ...)
         local writes = action == "sell" or action == "cancel" or action == "collect"
-        for attempt = 1, 4 do
+        local busy, saving = 0, 0
+        while busy < 4 and saving < 14 do
             local now = os.clock()
-            tokens = math.min(MARKET_READ_BURST, tokens + (now - refilled) / MARKET_READ_GAP) - 1
-            refilled = now
-            local slot = now + math.max(0, -tokens) * MARKET_READ_GAP
+            local slot
+            if writes then
+                -- Batas baca tidak berlaku untuk listing/cancel, jadi slot bisa diisi beruntun
+                slot = math.max(now, nextWrite)
+                nextWrite = slot + MARKET_WRITE_GAP
+            else
+                tokens = math.min(MARKET_READ_BURST, tokens + (now - refilled) / MARKET_READ_GAP) - 1
+                refilled = now
+                slot = now + math.max(0, -tokens) * MARKET_READ_GAP
+            end
             while os.clock() < slot do
                 task.wait(0.05)
             end
@@ -1790,12 +1807,22 @@ local function setupSeller(A)
             if writes then
                 A.marketBusy = false
             end
-            if result.code ~= "Later" then
+            -- "Saving": fruit yang baru ditarik masih disimpan server beberapa detik, belum ada yang diproses
+            if result.code == "Saving" then
+                saving = saving + 1
+                nextWrite = os.clock() + 0.7
+            elseif result.code ~= "Later" then
                 return result
+            else
+                busy = busy + 1
+                if writes then
+                    nextWrite = os.clock() + 1.1 * busy
+                else
+                    tokens = math.min(tokens, -0.6 * busy)
+                end
             end
-            tokens = math.min(tokens, -0.6 * attempt)
         end
-        return { ok = false, code = "Later" }
+        return { ok = false, code = saving >= 14 and "Saving" or "Later" }
     end
 
     local function labelOf(view)
@@ -1804,15 +1831,22 @@ local function setupSeller(A)
 
     -- memo: harga terakhir per jenis. stale = harga sengaja diturunkan karena tidak laku.
     local memo, relists, coolUntil, awaiting = {}, {}, {}, {}
-    local soldAt, drops, values = {}, {}, {}
+    local soldAt, drops, values, hotUntil = {}, {}, {}, {}
+    local function isHot(label)
+        return os.clock() < (hotUntil[label] or 0)
+    end
+    -- Jenis yang ramai cukup 1 Point lebih murah; yang sepi butuh selisih yang terasa
+    local function undercut(label)
+        return sell.fast and not isHot(label) and 0.03 or nil
+    end
     local seenSales, startedAt = {}, nil
 
     local function recordSale(entry)
         local label, amount = labelOf(entry), tonumber(entry.Amount) or 0
         A.sellStats.sold = A.sellStats.sold + 1
         A.sellStats.earned = A.sellStats.earned + amount
-        memo[label] = { price = math.ceil(amount * 1.1) }
-        soldAt[label] = amount
+        memo[label] = { price = sell.fast and amount or math.ceil(amount * 1.1) }
+        soldAt[label], hotUntil[label] = amount, os.clock() + 1800
         relists[label], coolUntil[label], drops[label], values[label] = nil, nil, nil, nil
         if A.onSale then
             A.onSale(label, amount)
@@ -1835,7 +1869,8 @@ local function setupSeller(A)
                 local label, amount = labelOf(entry), tonumber(entry.Amount)
                 if entry.What == "Sold" and entry.Currency == "Points" and amount and not soldAt[label] then
                     soldAt[label] = amount
-                    memo[label] = { price = math.ceil(amount * 1.1) }
+                    memo[label] = { price = sell.fast and amount or math.ceil(amount * 1.1) }
+                    hotUntil[label] = os.clock() + 1800 - (startedAt - (tonumber(entry.At) or 0))
                 end
             end
         end
@@ -1993,7 +2028,7 @@ local function setupSeller(A)
         local sold = soldAt[item.label]
         if found.competitor and sold and found.competitor < sold * 0.4 then
             dumps[item.label] = dumps[item.label] or os.clock()
-            if os.clock() - dumps[item.label] < 600 then
+            if os.clock() - dumps[item.label] < (sell.fast and 120 or 600) then
                 value.reason = "Waiting for an unusually cheap listing to sell first"
                 return value
             end
@@ -2015,7 +2050,7 @@ local function setupSeller(A)
         end
         value.price, value.reason = Logic.salePrice({
             competitor = found.competitor, own = found.own, memo = memo[item.label],
-            reference = reference, sold = sold, floor = floor,
+            reference = reference, sold = sold, floor = floor, undercut = undercut(item.label),
         })
         return value
     end
@@ -2055,7 +2090,7 @@ local function setupSeller(A)
             return "skip", "Fruit is no longer available"
         elseif result.code == "Full" then
             return "full", explain("Full")
-        elseif result.code ~= "Later" and result.code ~= "Trading" then
+        elseif result.code ~= "Later" and result.code ~= "Saving" and result.code ~= "Trading" then
             strikes[item.uid] = (strikes[item.uid] or 0) + 1
         end
         return "retry", explain(result.code)
@@ -2101,7 +2136,7 @@ local function setupSeller(A)
         end
         relistAt[label] = os.clock()
         relists[label] = (relists[label] or 0) + 1
-        coolUntil[label] = os.clock() + math.min(600, 60 * 2 ^ relists[label])
+        coolUntil[label] = os.clock() + (sell.fast and 45 or math.min(600, 60 * 2 ^ relists[label]))
         values[label] = nil
         if listOne(item, target, alive) == "listed" then
             A.sellStats.relists = A.sellStats.relists + 1
@@ -2109,9 +2144,9 @@ local function setupSeller(A)
         return true
     end
 
-    -- Listing terbuka milik fitur ini. front = yang termurah per jenis, satu-satunya yang terlihat pembeli.
+    -- Listing terbuka milik fitur ini. front = yang termurah per jenis, yang pertama diambil pembeli.
     local function openListings()
-        local rules, rows, fronts = filter(), {}, {}
+        local rules, rows, places = filter(), {}, {}
         local now = (A.marketClock or 0) + os.clock()
         for _, listing in ipairs(A.listings) do
             local view = type(listing.Item) == "table" and listing.Item or {}
@@ -2124,14 +2159,18 @@ local function setupSeller(A)
                     age = now - ((tonumber(listing.EndsAt) or now) - MARKET_LISTING_SECONDS),
                 }
                 table.insert(rows, row)
-                local front = fronts[row.label]
-                if not front or price < front.price or (price == front.price and row.age > front.age) then
-                    fronts[row.label] = row
-                end
             end
         end
+        table.sort(rows, function(a, b)
+            if a.price == b.price then
+                return a.age > b.age
+            end
+            return a.price < b.price
+        end)
         for _, row in ipairs(rows) do
-            row.front = fronts[row.label] == row
+            places[row.label] = (places[row.label] or 0) + 1
+            row.front = places[row.label] == 1
+            row.score = Logic.slotScore(row.price, isHot(row.label), drops[row.label], places[row.label])
             local rival = A.rivals[row.label]
             local cheapest = rival and os.clock() - rival.at < 300 and rival.price
             row.dead = cheapest and cheapest <= row.price and cheapest - 1 < floorPrice() and row.age >= 60 or false
@@ -2140,19 +2179,34 @@ local function setupSeller(A)
     end
 
     -- "Shown" belum tentu berarti paling murah, jadi pesaing dibaca langsung, sekali per jenis tiap RIVAL_KEEP detik.
-    -- Hanya listing terdepan per jenis yang diturunkan; salinannya tidak terlihat pembeli, jadi biayanya sia-sia.
-    local RIVAL_KEEP = 45
+    -- Hanya listing terdepan per jenis yang diturunkan; salinannya menunggu giliran, jadi biayanya sia-sia.
+    -- Tiap putaran hanya beberapa jenis yang dibaca, supaya slot yang baru kosong cepat terisi lagi.
+    local RIVAL_READS = 3
     local suspects = {}
     local function maintain(alive)
-        for _, row in ipairs(openListings()) do
-            if not alive() or tradeOpen() then
+        local rows, reads = openListings(), 0
+        local function urgency(row)
+            local rival = A.rivals[row.label]
+            return (rival and os.clock() - rival.at or 1e6) * (isHot(row.label) and 3 or 1)
+        end
+        for _, row in ipairs(rows) do
+            row.urgency = urgency(row)
+        end
+        table.sort(rows, function(a, b)
+            return a.urgency > b.urgency
+        end)
+        for _, row in ipairs(rows) do
+            if not alive() or tradeOpen() or A.saleSignal then
                 return nil
             end
             local listing, label, price, age = row.listing, row.label, row.price, row.age
-            if row.front and age >= 60 and os.clock() >= (coolUntil[label] or 0) then
+            if row.front and age >= (sell.fast and 20 or 60) and os.clock() >= (coolUntil[label] or 0) then
                 local rival = A.rivals[label]
-                if not rival or os.clock() - rival.at >= RIVAL_KEEP then
-                    A.sellStatus = "Watching prices"
+                if not rival or os.clock() - rival.at >= (sell.fast and 15 or 45) then
+                    if reads >= RIVAL_READS then
+                        return nil
+                    end
+                    reads = reads + 1
                     A.sellDetail = "Comparing " .. label
                     local found, why, code = A.lookup(row.fruit, row.mutations, row.giant, alive)
                     if not found and code then
@@ -2164,12 +2218,13 @@ local function setupSeller(A)
                 local competitor = rival.price
                 local target, stale = Logic.lowerPrice({
                     price = price, competitor = competitor, floor = floorPrice(),
-                    expired = listing.Shown ~= false and age >= sell.dropAfter * 60, drops = drops[label],
+                    expired = age >= (sell.fast and 180 or sell.dropAfter * 60), drops = drops[label],
+                    firstDrop = sell.fast and 0.15 or 0.1, undercut = undercut(label),
                 })
-                -- Harga yang tiba-tiba sangat rendah harus bertahan 3 menit dulu, supaya tidak terpancing
+                -- Harga yang tiba-tiba sangat rendah harus bertahan beberapa menit dulu, supaya tidak terpancing
                 if target and competitor and competitor < price * 0.4 then
                     suspects[label] = suspects[label] or os.clock()
-                    if os.clock() - suspects[label] < 180 then
+                    if os.clock() - suspects[label] < (sell.fast and 90 or 180) then
                         target = nil
                     end
                 else
@@ -2186,7 +2241,7 @@ local function setupSeller(A)
         return nil
     end
 
-    -- ---------- Mengisi slot: jenis yang belum dijual dulu, termahal lebih dulu, salinan paling akhir ----------
+    -- ---------- Mengisi slot: nilai slot tertinggi lebih dulu (harga, laris atau tidak, dan jumlah salinan yang sudah dijual) ----------
     local VALUE_KEEP, VALUE_MAX = 300, 900
     local function fillSlots(alive)
         local rows, onSale = openListings(), {}
@@ -2234,30 +2289,27 @@ local function setupSeller(A)
         local listed, swaps = 0, 0
         local free = MARKET_MAX_LISTINGS - #A.listings
         while alive() and not tradeOpen() do
-            local best = nil
+            local best, score = nil, 0
+            local function scoreOf(group)
+                return Logic.slotScore(group.price, isHot(group.label), drops[group.label], (onSale[group.label] or 0) + 1)
+            end
             for _, group in ipairs(groups) do
                 if group.price and not group.done and #group.items > 0 then
-                    local count, lead = onSale[group.label] or 0, best and onSale[best.label] or 0
-                    if not best or count < lead or (count == lead and group.price > best.price) then
-                        best = group
+                    local own = scoreOf(group)
+                    if own > score then
+                        best, score = group, own
                     end
                 end
             end
             if not best then
                 break
             end
-            local victim, why = nil, nil
+            local victim = nil
             if free <= 0 then
-                -- Slot penuh: hanya jenis yang belum dijual yang boleh menggantikan listing lain
-                if (onSale[best.label] or 0) > 0 or swaps >= 3 then
+                victim = swaps < 4 and Logic.pickVictim(rows, score) or nil
+                if not victim then
                     break
                 end
-                local index
-                index, why = Logic.pickVictim(rows, best.price)
-                if not index then
-                    break
-                end
-                victim = index
             end
             -- Harga dipastikan lagi tepat sebelum listing
             local value = values[best.label]
@@ -2275,7 +2327,7 @@ local function setupSeller(A)
                 reasonLeft, best.done = value.reason, true
             elseif A.balance("points") < Logic.listingFee(value.price) then
                 return listed, "Not enough Points for the listing fee", #groups
-            elseif victim and changed and Logic.pickVictim(rows, value.price) ~= victim then
+            elseif victim and changed and Logic.pickVictim(rows, scoreOf(best)) ~= victim then
                 best.done = true
             else
                 if victim then
@@ -2289,7 +2341,7 @@ local function setupSeller(A)
                     swaps, free = swaps + 1, free + 1
                     onSale[row.label] = math.max(0, (onSale[row.label] or 1) - 1)
                     A.sellStats.swaps = A.sellStats.swaps + 1
-                    if why == "dead" then
+                    if row.dead then
                         values[row.label] = nil
                     end
                 end
@@ -2337,24 +2389,20 @@ local function setupSeller(A)
             return 3
         end
         collectReturned(inbox, alive)
+        -- Slot kosong diisi dulu, baru harga pesaing diperiksa
+        local listed, problem, waiting = fillSlots(alive)
+        if not alive() then
+            return 0
+        end
+        if listed > 0 and not A.refreshListings() then
+            return 3
+        end
         local relisted = A.sellStats.relists
         local issue = maintain(alive)
         if not alive() then
             return 0
         end
-        -- Nomor listing berubah setelah relist, jadi daftar dibaca ulang sebelum mengisi slot
         if A.sellStats.relists ~= relisted then
-            local fresh, reason = A.refreshListings()
-            if not fresh then
-                A.sellStatus, A.sellDetail = "Waiting for the market", reason
-                return 5
-            end
-        end
-        local listed, problem, waiting = fillSlots(alive)
-        if not alive() then
-            return 0
-        end
-        if listed > 0 then
             A.refreshListings()
         end
         issue = issue or problem
@@ -2367,7 +2415,7 @@ local function setupSeller(A)
         else
             A.sellStatus, A.sellDetail = "Waiting", issue or "Trying again shortly"
         end
-        return 15
+        return sell.fast and 2 or 6
     end
 
     function A.setAutoSell(on)
@@ -3878,6 +3926,9 @@ local function buildSellTab(A)
         end,
     })
 
+    addSwitch(A, page, sell, "fast", "Fast Sell",
+        "Sells quickly even if cheap. Prices drop every 3 minutes until bought, down to 10 Points. Lowest Price is not used")
+
     local tab = panel(page, "Walk to Market", "footprints", true)
     addSwitch(A, tab, sell, "walk", "Walk to Market",
         "Walks to the market when Auto Sell starts and after a respawn. Move yourself to stop the walk", function()
@@ -3942,7 +3993,7 @@ local function buildSellTab(A)
     addFilterPicker(A, tab, sell, "keepMutations", "Never Sell: Mutations", A.mutationNames, "Fruits with any of these stay in your backpack")
     local lowest = tab:Input({
         Title = "Lowest Price",
-        Desc = "Never sells below this. The market minimum is " .. MARKET_MIN_PRICE .. " Points",
+        Desc = "Never sells below this, except with Fast Sell. The market minimum is " .. MARKET_MIN_PRICE .. " Points",
         Value = tostring(sell.lowest),
         Placeholder = tostring(MARKET_MIN_PRICE),
         Callback = function(value)
@@ -3961,7 +4012,7 @@ local function buildSellTab(A)
     A.bind(function() lowest:Set(tostring(sell.lowest)) end)
     local after = tab:Slider({
         Title = "Lower Price After",
-        Desc = "Minutes without a sale before the price drops. Starts at 10% and grows. Each relist costs the 2% market fee",
+        Desc = "Not used by Fast Sell. Minutes without a sale before the price drops. Starts at 10% and grows. Each relist costs the 2% market fee",
         Value = { Min = 10, Max = 180, Default = sell.dropAfter },
         Step = 5,
         Callback = function(value)
@@ -4289,7 +4340,7 @@ function M.init(ctx)
     A.Window = UI.createWindow(STATE, Styled, {
         title = "QUANTUMBLOXHUB",
         author = "Chop a Tree and Grow an Egg",
-        version = ctx.version or "v1.4.0",
+        version = ctx.version or "v1.5.0",
         size = UDim2.fromOffset(680, 500),
     })
     setupAntiAfk(A)
