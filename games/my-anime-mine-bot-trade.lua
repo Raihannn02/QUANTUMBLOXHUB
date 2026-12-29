@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine: Bot Trade (v1.0.1)
+    QUANTUMBLOXHUB — My Anime Mine: Bot Trade (v1.0.2)
     Track A (Windows & Mobile Executor) — Dedicated In-Game HUD Module (No Web Remote Control)
     Runs on the BOT account. Partner of Main Acc Trade (PS); same 4-phase flow as the Trade SDK.
 
@@ -21,7 +21,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.0.1"
+local MODULE_VERSION = "v1.0.2"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -266,7 +266,7 @@ function M.init(ctx)
 
         local cfg = getModule("MineConfig")
         if not cfg or type(cfg.ZoneKeys) ~= "table" or type(cfg.Zones) ~= "table" then
-            for i = 1, 16 do
+            for i = 1, 17 do
                 local zk = "Z" .. tostring(i)
                 local lbl = zk
                 local info = { key = zk, index = i, label = lbl, poolCount = 0 }
@@ -310,9 +310,17 @@ function M.init(ctx)
 
     buildZoneCatalog()
 
-    local function resolveEntryZoneKey(entry, unitName)
+    -- itemData: the game's own unit data. Crate / Mega / Limited units are in no zone pool, so their tier decides.
+    local function resolveEntryZoneKey(entry, unitName, itemData)
         if unitToZoneKey[unitName] then
             return unitToZoneKey[unitName]
+        end
+        local mc = getModule("MineConfig")
+        if mc and type(itemData) == "table" and tonumber(itemData.MineTier) and type(mc.TierZone) == "function" then
+            local ok, tierZone = pcall(mc.TierZone, itemData.MineTier)
+            if ok and tonumber(tierZone) then
+                return "Z" .. string.format("%d", tierZone)
+            end
         end
         local zNum = tonumber(entry and entry.Zone)
         if zNum and zNum >= 1 and zoneList[zNum] then
@@ -445,9 +453,17 @@ function M.init(ctx)
     local TRADE_ITEMS = {
         "Gems", "Enchanted Dice", "Summon Scroll",
         "Character Luck Potion", "Character Luck Potion II", "Enchant Luck Potion",
-        "Mythic Luck Potion", "Mutation Luck Potion I", "Ore Elixir",
-        "Ore Elixir II", "Unearth Elixir", "Ace Key",
-        "Food Key", "Gear Key", "Godly Dice",
+        "Mythic Luck Potion", "Mutation Luck Potion I", "Mutation Luck Potion II",
+        "Mutation Luck Potion III", "Summon Luck Potion", "Ore Luck Potion II",
+        "Ore Elixir", "Ore Elixir II", "Ore Elixir III",
+        "Unearth Elixir", "Unearth Elixir II", "Crit Elixir II",
+        "Haste Potion", "Haste Potion II", "Colossus Rally II",
+        "Prospector's Bottle II", "Ace Key", "Food Key",
+        "Gear Key", "Godly Dice",
+    }
+    local DEFAULT_OFF_ITEMS = {
+        ["Character Luck Potion"] = true, ["Mutation Luck Potion I"] = true, ["Ore Elixir"] = true,
+        ["Ace Key"] = true, ["Food Key"] = true, ["Gear Key"] = true, ["Godly Dice"] = true,
     }
     local IS_TRADE_ITEM = {}
     for _, itemName in ipairs(TRADE_ITEMS) do
@@ -458,15 +474,35 @@ function M.init(ctx)
         VALID_RARITY_KEYS[string.lower(rName)] = true
     end
 
+    local CONFIG_VERSION = 2
+    local DEFAULT_FIRST_ZONE = 11
+
+    -- Z11 up to the newest zone of the game (at least Z17)
+    local function defaultZones()
+        local set = {}
+        for i = DEFAULT_FIRST_ZONE, math.max(17, #zoneList) do
+            set[zoneList[i] and zoneList[i].key or ("Z" .. tostring(i))] = true
+        end
+        return set
+    end
+
+    local function defaultItems()
+        local set = {}
+        for _, itemName in ipairs(TRADE_ITEMS) do
+            if not DEFAULT_OFF_ITEMS[itemName] then set[itemName] = true end
+        end
+        return set
+    end
+
     local cfg = {
-        running = false,
+        running = true,
         target = "",
-        selectedZones = {},      -- empty = all zones
+        selectedZones = defaultZones(), -- empty = all zones
         selectedRarities = { mythical = true, exotic = true, limited = true }, -- empty = all rarities
         qtyMode = "all",         -- "1" | "all"
         claimRewards = true,
         sendItems = true,
-        selectedItems = { ["Gems"] = true, ["Enchanted Dice"] = true, ["Summon Scroll"] = true },
+        selectedItems = defaultItems(),
         itemAmount = 0,          -- 0 = all stock
         autoLeave = true,
         antiAfk = true,
@@ -506,7 +542,7 @@ function M.init(ctx)
 
     local function saveConfig()
         writeJson(CFG_FILE, {
-            version = 1,
+            version = CONFIG_VERSION,
             running = cfg.running == true,
             target = cfg.target,
             zones = sortedKeys(cfg.selectedZones),
@@ -538,13 +574,25 @@ function M.init(ctx)
                 return set
             end
             if type(saved.zones) == "table" then
-                cfg.selectedZones = loadSet(saved.zones, function(k) return zoneByKey[k] ~= nil end)
+                cfg.selectedZones = loadSet(saved.zones, function(k)
+                    -- A zone missing from the catalog stays saved: dropping the last one would mean "all zones"
+                    return zoneByKey[k] ~= nil or (type(k) == "string" and k:match("^Z%d+$") ~= nil)
+                end)
             end
             if type(saved.rarities) == "table" then
                 cfg.selectedRarities = loadSet(saved.rarities, function(k) return VALID_RARITY_KEYS[k] == true end)
             end
             if type(saved.items) == "table" then
                 cfg.selectedItems = loadSet(saved.items, function(k) return IS_TRADE_ITEM[k] == true end)
+            end
+            -- Settings saved by v1.0.0 / v1.0.1: move the untouched old defaults to the new ones, once
+            if (tonumber(saved.version) or 1) < 2 then
+                cfg.running = true
+                if next(cfg.selectedZones) == nil then cfg.selectedZones = defaultZones() end
+                if table.concat(sortedKeys(cfg.selectedItems), ",") == "Enchanted Dice,Gems,Summon Scroll" then
+                    cfg.selectedItems = defaultItems()
+                end
+                saveConfig()
             end
         end
     end
@@ -762,9 +810,11 @@ function M.init(ctx)
                 if e and e.Kind == "Character" then
                     local rarity = string.lower(tostring(e.Rarity or "Common"))
                     if rarity == "mythic" then rarity = "mythical" end
-                    local zoneKey = resolveEntryZoneKey(e, tostring(e.Name or e.Display or key))
+                    local tradeable, stack = isStackTradeable(key)
+                    local zoneKey = resolveEntryZoneKey(e, tostring(e.Name or e.Display or key),
+                        type(stack) == "table" and stack.Item or nil)
                     if (anyRarity or cfg.selectedRarities[rarity]) and (anyZone or cfg.selectedZones[zoneKey])
-                        and isStackTradeable(key) then
+                        and tradeable then
                         own = count - borrowed - (locked[key] or 0) - math.floor(tonumber(e.Untradeable) or 0)
                         if hotbar[key] ~= nil or run.keepOne[key] then own = own - 1 end
                         own = math.max(0, own)
@@ -2135,7 +2185,7 @@ function M.init(ctx)
     local infoPhaseVal = makeInfoBox("PHASE")
 
 
-    -- C. Index Configuration Card (Zones Z1-Z16 Chips + Select All / Clear Zones, Rarity Chips, Qty 1 / All)
+    -- C. Index Configuration Card (Zone Chips + Select All / Clear Zones, Rarity Chips, Qty 1 / All)
     local cfgCard = createCard(pageTrade, "Own Index Units  (Borrowed Units Are Always Returned)", 3)
 
     -- Zones Header + Select All + Clear Zones Buttons
@@ -2341,7 +2391,7 @@ function M.init(ctx)
         end)
 
     local itemGridFrame = Instance.new("Frame")
-    itemGridFrame.Size = UDim2.new(1, 0, 0, 160)
+    itemGridFrame.Size = UDim2.new(1, 0, 0, math.ceil(#TRADE_ITEMS / 3) * 33 - 5)
     itemGridFrame.BackgroundTransparency = 1
     itemGridFrame.LayoutOrder = 2
     itemGridFrame.Parent = itemCard
