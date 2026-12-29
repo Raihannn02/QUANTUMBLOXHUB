@@ -7,27 +7,6 @@ local S = require("./state")
 -- 1. Bind Remotes Immediately Before Any Yield
 local remotes = S.bindRemotes()
 
--- 2. Presence ping for the dashboard bot counter (max 1x per 20m across rejoins, the script never waits for it)
-api.spawn(function()
-    local username = S.lp and S.lp:name() or "Player"
-    local seed = 0
-    for i = 1, #username do
-        seed = seed + string.byte(username, i) * i
-    end
-    api.wait(5 + (seed % 120))
-    local now = math.floor(api.time())
-    if now - (tonumber(api.recall("qbx_ping_ts")) or 0) < 1200 then
-        return
-    end
-    api.remember("qbx_ping_ts", tostring(now))
-    pcall(api.http, {
-        url = "https://quantumbloxhub.my.id/api/sdk/ping",
-        method = "POST",
-        headers = { ["Content-Type"] = "application/json", ["x-qbh-client"] = "wsrb-sdk" },
-        body = api.json_encode({ username = username, gameId = "my-anime-mine-index" }),
-    })
-end)
-
 if S.trim(tostring(config.MainUsername or "")) == "" then
     S.setStatus("Set Main Username in the script settings")
     S.setStat("Phase", "Missing Main Username")
@@ -106,7 +85,7 @@ local function updateStats()
     S.setInfo(string.format("Lent %d | Back %d | Out %d | Claimed %d", n.lent, n.returned, n.out, S.indexClaimed))
 end
 
-S.log("v1.0.2 started as " .. (F.role == "Main" and "the main account" or "a bot"))
+S.log("v1.0.3 started as " .. (F.role == "Main" and "the main account" or "a bot"))
 S.phase = "Loading the account data"
 pcall(updateStats)
 while not (S.dataReady and S.handshakeDone) do

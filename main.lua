@@ -5,11 +5,11 @@
     Alur kerja:
       1. Memuat core/lifecycle.lua & membersihkan instance sebelumnya (anti-duplikat).
       2. Memuat core/ui.lua & core/registry.lua, lalu memvalidasi kecocokan map/PlaceId (Wrong Loader check).
-      3. Memuat core/telemetry.lua (adaptive 30s/60s) & modul map terisolasi (games/<map>.lua).
+      3. Memuat core/telemetry.lua (FPS & ping lokal, tidak mengirim data) & modul map terisolasi (games/<map>.lua).
 ]]
 
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local HUB_VERSION = "v1.7.0"
+local HUB_VERSION = "v1.7.1"
 
 local function safeLoad(src, chunkName)
     if type(src) ~= "string" then
@@ -268,7 +268,7 @@ local function launchGame()
         return
     end
 
-    -- Shared Telemetry Sender (adaptive heartbeat)
+    -- FPS & ping reader for the HUD (sends nothing)
     local okTel, createTelemetry = pcall(fetchModule, "core/telemetry.lua")
     if okTel and type(createTelemetry) == "function" then
         STATE.telemetry = createTelemetry(STATE, entry.id)
