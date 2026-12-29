@@ -446,6 +446,7 @@ local function setupConfig(A)
         autoReady = true,
         resume = false,
         active = { sell = false, accept = false },
+        lastSend = {},
         tradeTimeout = 60,
         antiAfk = false,
         barX = 0,
@@ -516,7 +517,7 @@ local function setupConfig(A)
     -- ---------- Save / Load / Reset ----------
     -- Pengaturan aktif selalu tersimpan otomatis. "Save Config" menyimpan satu salinan terpisah
     -- yang bisa dimuat kembali. Webhook, posisi bar, dan status aktif tidak ikut disalin.
-    local PRIVATE = { "webhook", "barX", "barY", "active" }
+    local PRIVATE = { "webhook", "barX", "barY", "active", "lastSend" }
     A.binds = {}
     function A.bind(apply)
         table.insert(A.binds, apply)
@@ -979,7 +980,11 @@ local function setupSession(A)
             session.theirs = data.theirs
             if data.countdown ~= nil then
                 session.countdownSeen = true
+                session.countdownAt = session.countdownAt or os.clock()
+            else
+                session.countdownAt = nil
             end
+            session.bothReady = session.bothReady or (data.readyMine == true and data.readyTheirs == true)
             A.incoming = nil
         elseif kind == "requested" then
             A.incoming = { userId = tonumber(data), expires = os.clock() + (tonumber(extra) or TRADE_REQUEST_SECONDS) }
@@ -1119,6 +1124,47 @@ local function setupSender(A)
         return wanted
     end
 
+    -- ---------- Pengaman kirim ganda ----------
+    -- Server tidak memberi tahu apakah trade berhasil, dan potongan saldo bisa datang terlambat.
+    -- Karena itu potongan dicari sejak Auto Trade dinyalakan, bukan hanya sejak trade terakhir dibuka.
+    -- Hasil: "exact" (sesuai nominal), "odd" (ada potongan besar yang tidak dikenali), atau nil
+    local function debitOf(batch, kind, gain)
+        local job, amount = batch.jobs[kind], batch[kind]
+        if not job or amount <= 0 then
+            return nil
+        end
+        local slack, odd = math.max(2, math.ceil(amount * 0.02)), nil
+        for _, entry in ipairs(A.deltas[kind]) do
+            if entry.t >= job.started and entry.d < 0 and not entry.used then
+                if math.abs(entry.d + amount) <= slack
+                    or ((gain or 0) > 0 and math.abs(entry.d + amount - gain) <= slack) then
+                    return "exact", entry
+                elseif -entry.d >= amount * 0.5 then
+                    odd = entry
+                end
+            end
+        end
+        if odd then
+            return "odd", odd
+        end
+        -- Cadangan bila perubahan saldo tidak sempat tercatat satu per satu
+        if A.balance(kind) <= job.balance - job.sent - amount * 0.5 then
+            return "odd"
+        end
+        return nil
+    end
+    local function debited(batch)
+        return debitOf(batch, "points") or debitOf(batch, "choco")
+    end
+    -- Dicatat ke file sebelum trade selesai, jadi tetap diingat walau game tertutup di tengah jalan
+    local function remember(batch, state)
+        cfg.lastSend = {
+            name = A.targetName(), points = batch.points, choco = batch.choco, fruits = #batch.fruits,
+            at = os.time(), state = state,
+        }
+        A.save()
+    end
+
     -- ---------- Batch ----------
     local function buildBatch()
         local batch = { points = 0, choco = 0, fruits = {}, jobs = {} }
@@ -1217,11 +1263,16 @@ local function setupSender(A)
             Logic.format(points), Logic.format(choco)), { count = count, points = points, choco = choco }
     end
 
-    -- Memastikan hasil dari inventory/saldo: "sent", "none", atau "partial"
+    -- Memastikan hasil dari inventory/saldo.
+    -- "sent" = terbukti terkirim, "none" = pasti batal, "unsure" = mungkin terkirim (tidak boleh diulang)
     local function verify(batch, session)
         local theirs = session.theirs or {}
         local gain = { points = tonumber(theirs.points) or 0, choco = tonumber(theirs.chocolate) or 0 }
-        local deadline = os.clock() + (session.countdownSeen and 12 or 2)
+        local ended = session.closed or os.clock()
+        -- Hitung mundur yang berjalan (hampir) penuh berarti trade kemungkinan besar selesai di server
+        local ranOut = session.countdownAt ~= nil and ended - session.countdownAt >= 3.5
+        local risky = ranOut or session.paidAt ~= nil
+        local deadline = os.clock() + (risky and 45 or (session.countdownSeen or session.readied) and 15 or 2)
         local gone, paid, needed = 0, 0, 0
         local completeSince = nil
         repeat
@@ -1235,16 +1286,14 @@ local function setupSender(A)
             for _, kind in ipairs({ "points", "choco" }) do
                 if batch[kind] > 0 then
                     needed = needed + 1
-                    local net = gain[kind] - batch[kind]
-                    if A.sawDelta(kind, session.started, -batch[kind])
-                        or (net ~= 0 and A.sawDelta(kind, session.started, net)) then
+                    if debitOf(batch, kind, gain[kind]) == "exact" then
                         paid = paid + 1
                     end
                 end
             end
             -- Harus bertahan 1 detik agar respawn (Backpack kosong sesaat) tidak dihitung terkirim
-            if gone == #batch.fruits and paid == needed and session.countdownSeen
-                and A.rootOf(LocalPlayer) and LocalPlayer:FindFirstChildOfClass("Backpack") then
+            if gone == #batch.fruits and paid == needed and (needed > 0 or session.countdownSeen)
+                and (#batch.fruits == 0 or (A.rootOf(LocalPlayer) and LocalPlayer:FindFirstChildOfClass("Backpack"))) then
                 completeSince = completeSince or os.clock()
                 if os.clock() - completeSince >= 1 then
                     return "sent"
@@ -1252,15 +1301,28 @@ local function setupSender(A)
             else
                 completeSince = nil
             end
+            if session.countdownSeen or session.readied then
+                A.tradeStatus = string.format("Confirming the payment (%ds)", math.max(0, math.ceil(deadline - os.clock())))
+            end
             task.wait(0.25)
         until os.clock() > deadline or not STATE.alive()
-        if gone == 0 and paid == 0 then
-            return "none"
+        -- Hanya hitung mundur yang terlihat berhenti sebelum trade ditutup yang membuktikan batal
+        local stopped = session.countdownSeen and session.countdownAt == nil
+        if risky or (session.bothReady and not stopped) or gone > 0 or paid > 0 or debited(batch) then
+            return "unsure"
         end
-        return "partial"
+        return "none"
     end
 
     local function commit(batch)
+        -- Potongan ini sudah dihitung, supaya tidak dikira milik batch berikutnya
+        for _, kind in ipairs({ "points", "choco" }) do
+            local _, entry = debitOf(batch, kind)
+            if entry then
+                entry.used = true
+            end
+        end
+        remember(batch, "sent")
         A.log("sent", Logic.contents(#batch.fruits, batch.points, batch.choco), "To " .. A.targetName(), "Sent")
         A.stats.trades = A.stats.trades + 1
         A.stats.points = A.stats.points + batch.points
@@ -1291,9 +1353,21 @@ local function setupSender(A)
         end
         while A.session == session and STATE.alive() do
             local state = session.state
+            if state.countdown ~= nil and not session.noted then
+                session.noted = true
+                remember(batch, "pending")
+            end
             if cancelled then
                 A.fire("cancel")
                 task.wait(1)
+            elseif session.paidAt or debited(batch) then
+                -- Sudah terbayar: jangan pernah menawarkan atau Ready lagi, tutup trade yang tersisa
+                session.paidAt = session.paidAt or os.clock()
+                A.tradeStatus = "Payment sent, closing the trade"
+                if not session.countdownSeen or os.clock() - session.paidAt > 3 then
+                    A.fire("cancel")
+                    task.wait(1)
+                end
             elseif not batchAlive(batch) then
                 cancel("Auto Trade was turned off, trade cancelled")
             elseif cfg.targetUserId ~= session.partner then
@@ -1340,6 +1414,7 @@ local function setupSender(A)
                         A.tradeStatus = "Ready, waiting for the target"
                     elseif os.clock() - lastReady > 1.5 and os.clock() - session.changed > 0.6 then
                         lastReady = os.clock()
+                        session.readied = true
                         A.fire("ready", true, { points = batch.points, chocolate = batch.choco })
                     end
                 end
@@ -1349,7 +1424,6 @@ local function setupSender(A)
         if not STATE.alive() then
             return "none"
         end
-        A.tradeStatus = "Checking inventory and balance"
         return verify(batch, session)
     end
 
@@ -1407,6 +1481,9 @@ local function setupSender(A)
             if not batchAlive(batch) then
                 return nil, "Stopped"
             end
+            if debited(batch) then
+                return nil, "The last payment arrived late"
+            end
             if not Players:GetPlayerByUserId(userId) then
                 return nil, "Target left the server"
             end
@@ -1416,11 +1493,20 @@ local function setupSender(A)
         return nil, "Request was not accepted"
     end
 
+    local UNSURE = "Stopped, the last trade could not be confirmed. Check your balance before sending again"
     local function worker()
-        local failures = 0
+        local failures, last = 0, nil
         while anyJob() and STATE.alive() do
             local target, why = gate()
-            if not target then
+            -- Potongan dari percobaan sebelumnya baru muncul: hitung sebagai terkirim, jangan buka trade baru
+            if last and debited(last) then
+                if debited(last) == "exact" and #last.fruits == 0 then
+                    commit(last)
+                else
+                    stopAll(UNSURE, true)
+                end
+                last = nil
+            elseif not target then
                 A.tradeStatus = why
                 task.wait(0.5)
             else
@@ -1440,14 +1526,24 @@ local function setupSender(A)
                     end
                     A.role = nil
                     release(batch)
+                    last = batch
                     if result == "sent" then
-                        failures = 0
+                        failures, last = 0, nil
                         commit(batch)
                         waitWhile(3, "Next batch")
-                    elseif result == "partial" then
+                    elseif result == "unsure" then
                         -- Jangan ulangi: bisa berakibat kirim dua kali
-                        stopAll("Result could not be verified, check your inventory", true)
+                        last = nil
+                        remember(batch, "pending")
+                        if anyJob() then
+                            stopAll(UNSURE, true)
+                        else
+                            A.tradeStatus = UNSURE
+                            A.fail(UNSURE)
+                        end
                     elseif anyJob() then
+                        cfg.lastSend = cfg.lastSend.state == "pending" and {} or cfg.lastSend
+                        A.save()
                         failures = failures + 1
                         if reason and reason ~= "Stopped" then
                             A.fail(reason)
@@ -1480,8 +1576,29 @@ local function setupSender(A)
         end
     end
 
+    -- Peringatan bila Points/Choco baru saja dikirim ke player yang sama, atau trade terakhir belum pasti
+    function A.repeatWarning(plans)
+        local last = cfg.lastSend
+        local at = tonumber(last.at)
+        if not at or tostring(last.name):lower() ~= A.targetName():lower() then
+            return nil
+        end
+        local minutes = math.floor((os.time() - at) / 60)
+        local what = Logic.contents(tonumber(last.fruits) or 0, tonumber(last.points) or 0, tonumber(last.choco) or 0)
+        local ago = minutes < 1 and "less than a minute ago" or minutes == 1 and "1 minute ago" or minutes .. " minutes ago"
+        if last.state == "pending" and minutes < 1440 then
+            return string.format("Your last trade with %s (%s, %s) could not be confirmed. It may have gone through. Check your balance and ask them first.",
+                A.targetName(), what, ago)
+        elseif last.state == "sent" and minutes < 15
+            and ((plans.points and (tonumber(last.points) or 0) > 0) or (plans.choco and (tonumber(last.choco) or 0) > 0)) then
+            return string.format("You already sent %s to %s %s. This sends more on top of that.", what, A.targetName(), ago)
+        end
+        return nil
+    end
+
     -- Satu toggle untuk semua: tidak ada yang mulai jika salah satu pilihan belum benar
-    function A.startTrade()
+    -- confirmed = user sudah menyetujui pengiriman ulang ke player yang sama
+    function A.startTrade(confirmed)
         if anyJob() then
             return
         end
@@ -1501,6 +1618,9 @@ local function setupSender(A)
         elseif #kinds == 0 then
             refuse("Choose what to send first")
             return
+        elseif workerRunning then
+            refuse("Still confirming the last trade, try again shortly")
+            return
         end
         for _, kind in ipairs(kinds) do
             local total, why, keep
@@ -1515,17 +1635,33 @@ local function setupSender(A)
             end
             plans[kind] = { total = total, keep = keep or 0 }
         end
+        local warning = not confirmed and A.repeatWarning(plans)
+        if warning then
+            A.tradeStatus = "Waiting for your confirmation"
+            A.Hud.confirm("Send again?", warning, "Send Again", function()
+                A.startTrade(true)
+                A.toggles.trade:Set(anyJob(), false)
+            end, function()
+                A.tradeStatus = "Not started"
+                A.switchOff("trade", function() return not anyJob() end)
+            end)
+            return
+        end
         A.stats.batch, A.stats.batches = 0, 1
         A.tradeStatus = "Starting"
         for kind, plan in pairs(plans) do
             A.tokens[kind] = A.tokens[kind] + 1
             A.jobs[kind] = {
                 kind = kind, token = A.tokens[kind], total = plan.total, sent = 0, keep = plan.keep,
+                started = os.clock(), balance = kind ~= "fruits" and A.balance(kind) or 0,
                 all = kind == "fruits" and cfg.trade.quantity == "All",
             }
             if kind == "fruits" then
                 A.stats.batches = math.max(1, math.ceil(plan.total / TRADE_MAX_ITEMS))
             end
+        end
+        if A.goToTarget then
+            A.goToTarget()
         end
         if not workerRunning then
             workerRunning = true
@@ -1536,7 +1672,8 @@ local function setupSender(A)
                 if not ok then
                     A.fail(err)
                     stopAll("Stopped by an internal error", true)
-                elseif not anyJob() and not A.tradeStatus:find("Finished", 1, true) then
+                elseif not anyJob() and not A.tradeStatus:find("Finished", 1, true)
+                    and not A.tradeStatus:find("Check your balance", 1, true) then
                     A.tradeStatus = "Idle"
                 end
             end)
@@ -4504,9 +4641,6 @@ local function buildTradePage(A)
     local send = Hud.feature(cells[1], "Auto Trade", "send", function(on)
         if on then
             A.startTrade()
-            if next(A.jobs) then
-                A.goToTarget()
-            end
         else
             A.stopTrade()
         end
@@ -4981,7 +5115,7 @@ function M.init(ctx)
     M.active = A
     setupConfig(A)
     setupHudBase(A)
-    setupHudShell(A, ctx.version or "v2.0.0")
+    setupHudShell(A, ctx.version or "v2.0.1")
     setupHudInputs(A)
     setupHudViews(A)
     setupData(A)
