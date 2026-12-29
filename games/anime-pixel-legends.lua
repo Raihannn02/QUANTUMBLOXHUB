@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.4.0 — In-Game HUD Settings)
+    QUANTUMBLOXHUB — Anime Pixel Legends Module (v1.5.0 — In-Game HUD Settings)
     Fully isolated module for Anime Pixel Legends (PlaceId: 127888232241302 / GameId: 10774764208).
     Supports both central router loading (M.init(ctx)) and standalone loadstring execution.
 
@@ -334,7 +334,7 @@ function M.init(ctx)
         end
     end
 
-    local HUB_VERSION = ctx.version or "v1.4.0"
+    local HUB_VERSION = ctx.version or "v1.5.0"
 
     -- Isolated state for Anime Pixel Legends
     STATE.apl = STATE.apl or {}

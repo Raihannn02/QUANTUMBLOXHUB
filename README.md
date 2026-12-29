@@ -25,9 +25,9 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 
 ### Dedicated Per-Map Executor Endpoints
 - **My Anime Mine — Farm (`v2.9.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine`
-- **My Anime Mine — Main Acc Trade (PS) (`v1.4.2`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Auto Detect Player PS, Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
-- **My Anime Mine — Bot Trade (PS) (`v1.0.3`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
-- **Anime Pixel Legends (`v1.4.0`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
+- **My Anime Mine — Main Acc Trade (PS) (`v1.5.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Auto Detect Player PS, Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
+- **My Anime Mine — Bot Trade (PS) (`v1.1.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
+- **Anime Pixel Legends (`v1.5.0`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
 
 ---
 
@@ -67,8 +67,8 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 | Game | Executor Version | Cloud SDK Bundles | PlaceId | GameId | Status |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **My Anime Mine** | `v2.9.0` (Farm) · `v1.4.0` (Main Trade PS) | `FARM SDK` (`v15`) · `KAITUN SDK` (`v2.0`) · `TRADE SDK` (`v11`) | `79389059854988` | `10740316645` | Active Public |
-| **Anime Pixel Legends** | `v1.4.0` | `FARM SDK` (`v11`) · `KAITUN SDK` (`v2.4.2`) | `127888232241302` | `10774764208` | Active Public |
+| **My Anime Mine** | `v2.9.0` (Farm) · `v1.5.0` (Main Trade PS) | `FARM SDK` (`v15`) · `KAITUN SDK` (`v2.0`) · `TRADE SDK` (`v11`) | `79389059854988` | `10740316645` | Active Public |
+| **Anime Pixel Legends** | `v1.5.0` | `FARM SDK` (`v11`) · `KAITUN SDK` (`v2.4.2`) | `127888232241302` | `10774764208` | Active Public |
 | **Toilet Tower Defense** | `v2.5.0` | — | `13775256536` | `4778845442` | Disabled (`enabled: false`) |
 | **Own A World** | `v1.6.8` | — | `118025312533758` | `10769657998` | Disabled (`enabled: false`) |
 
@@ -82,7 +82,7 @@ QUANTUMBLOXHUB/
 ├── core/                           # [Track A] Executor runtime core (Windows & Android ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager
 │   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme & logo loader
-│   ├── hud.lua                     # Responsive Workspace HUD (v4.3.0) + Mobile Multi-Tab Pill
+│   ├── hud.lua                     # Shared HUD (v5.0.0) used by the farm and trade modules + small bar
 │   ├── settings.lua                # In-game settings pages, saved per account
 │   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
 │   ├── wrong_loader.lua            # Window shown when a loader runs in the wrong game
@@ -93,7 +93,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine.lua           # My Anime Mine (v2.9.0 — Farm)
 │   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.4.2 — Main Acc Trade PS, Cross-Zone 8-Slot + 2-Way Swap)
 │   ├── my-anime-mine-bot-trade.lua # My Anime Mine (v1.0.3 — Bot Trade PS, 4-Phase Harvest)
-│   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.4.0)
+│   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.5.0)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
 │   ├── my-anime-mine/              # Farm SDK v15 (1.0 tab, power-gate anti-stuck Z1-Z16, equip-before-sell, Lv 50/200 caps, M1-M13 mutation, 100% rewards, TradeStatus)
 │   ├── my-anime-mine-kaitun/       # Kaitun SDK v2.1.3 (auto Z1 to newest zone, new-zone detection, purchase planner, activity log, sells every 40s)

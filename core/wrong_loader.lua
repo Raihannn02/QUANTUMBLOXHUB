@@ -12,24 +12,31 @@ pcall(function() UserInputService = game:GetService("UserInputService") end)
 pcall(function() CoreGui = game:GetService("CoreGui") end)
 
 local COLORS = {
-    Bg = Color3.fromHex("#090E1A"),
-    Surface = Color3.fromHex("#0F172A"),
-    Inset = Color3.fromHex("#0B1324"),
-    Border = Color3.fromHex("#1E293B"),
-    AccentCyan = Color3.fromHex("#38BDF8"),
-    PrimaryBlue = Color3.fromHex("#2563EB"),
-    PrimaryHover = Color3.fromHex("#1D4ED8"),
-    SecondaryBtn = Color3.fromHex("#172554"),
-    SecondaryHover = Color3.fromHex("#1E3A8A"),
-    TextPrimary = Color3.fromHex("#F8FAFC"),
-    TextMuted = Color3.fromHex("#94A3B8"),
-    TextDim = Color3.fromHex("#64748B"),
-    Success = Color3.fromHex("#34D399"),
-    SuccessBg = Color3.fromHex("#064E3B"),
-    Warn = Color3.fromHex("#FBBF24"),
-    WarnBg = Color3.fromHex("#451A03"),
-    Danger = Color3.fromHex("#FB7185"),
-    DangerBg = Color3.fromHex("#4C0519"),
+    Bg = Color3.fromHex("#121015"),
+    Surface = Color3.fromHex("#17141C"),
+    Inset = Color3.fromHex("#1D1923"),
+    Border = Color3.fromHex("#38313F"),
+    AccentCyan = Color3.fromHex("#FF9A56"),
+    PrimaryBlue = Color3.fromHex("#FF9A56"),
+    PrimaryHover = Color3.fromHex("#FFB27F"),
+    SecondaryBtn = Color3.fromHex("#282330"),
+    SecondaryHover = Color3.fromHex("#38313F"),
+    TextPrimary = Color3.fromHex("#F6F2F8"),
+    TextMuted = Color3.fromHex("#A89FB3"),
+    TextDim = Color3.fromHex("#7B7287"),
+    Success = Color3.fromHex("#5BD6A2"),
+    SuccessBg = Color3.fromHex("#1B3A2E"),
+    Warn = Color3.fromHex("#FFCE5A"),
+    WarnBg = Color3.fromHex("#3D3115"),
+    Danger = Color3.fromHex("#FF6F85"),
+    DangerBg = Color3.fromHex("#3A1C25"),
+    Ink = Color3.fromHex("#24120A"),
+}
+local FONT_FAMILY = "rbxasset://fonts/families/BuilderSans.json"
+local FONTS = {
+    Bold = Font.new(FONT_FAMILY, Enum.FontWeight.Bold),
+    SemiBold = Font.new(FONT_FAMILY, Enum.FontWeight.SemiBold),
+    Medium = Font.new(FONT_FAMILY, Enum.FontWeight.Medium),
 }
 
 local WrongLoader = {}
@@ -45,7 +52,7 @@ local function getGuiParent()
 end
 
 -- ============================================================================
--- Modern Custom Modal Shell (Midnight Navy + Sky Cyan / Royal Blue + QB Logo)
+-- Window in the shared HUD look (colors and font of core/hud.lua)
 -- ============================================================================
 local function addCorner(inst, radius)
     local c = Instance.new("UICorner")
@@ -68,8 +75,8 @@ local function styleButton(btn, bg, hoverBg, textColor)
     btn.BackgroundColor3 = bg
     btn.TextColor3 = textColor or COLORS.TextPrimary
     btn.AutoButtonColor = false
-    btn.Font = Enum.Font.GothamBold
-    btn.TextSize = 13
+    btn.FontFace = FONTS.SemiBold
+    btn.TextSize = 15
     addCorner(btn, 8)
     btn.MouseEnter:Connect(function()
         TweenService:Create(btn, TweenInfo.new(0.14), { BackgroundColor3 = hoverBg }):Play()
@@ -100,7 +107,7 @@ local function createModalShell(STATE, UI, opts)
     local backdrop = Instance.new("Frame")
     backdrop.Name = "Backdrop"
     backdrop.Size = UDim2.fromScale(1, 1)
-    backdrop.BackgroundColor3 = Color3.fromHex("#020617")
+    backdrop.BackgroundColor3 = COLORS.Bg
     backdrop.BackgroundTransparency = 1
     backdrop.BorderSizePixel = 0
     backdrop.Parent = gui
@@ -117,26 +124,19 @@ local function createModalShell(STATE, UI, opts)
     card.BorderSizePixel = 0
     card.ClipsDescendants = true
     card.Parent = gui
-    addCorner(card, 14)
-    addStroke(card, opts.borderColor or COLORS.AccentCyan, 1.2, 0.45)
+    addCorner(card, 16)
+    addStroke(card, COLORS.Border, 1, 0)
 
     local scale = Instance.new("UIScale")
     scale.Scale = 0.92
     scale.Parent = card
 
-    -- Top accent strip
-    local accentBar = Instance.new("Frame")
-    accentBar.Size = UDim2.new(1, 0, 0, 3)
-    accentBar.BackgroundColor3 = opts.accentColor or COLORS.AccentCyan
-    accentBar.BorderSizePixel = 0
-    accentBar.Parent = card
-
     -- Header (draggable)
     local header = Instance.new("Frame")
     header.Name = "Header"
-    header.Position = UDim2.fromOffset(0, 3)
+    header.Position = UDim2.fromOffset(0, 0)
     header.Size = UDim2.new(1, 0, 0, 54)
-    header.BackgroundColor3 = COLORS.Surface
+    header.BackgroundTransparency = 1
     header.BorderSizePixel = 0
     header.Parent = card
 
@@ -161,10 +161,10 @@ local function createModalShell(STATE, UI, opts)
     titleLabel.Position = UDim2.fromOffset(isCustomLogo and 52 or 18, 10)
     titleLabel.Size = UDim2.new(0, 210, 0, 20)
     titleLabel.BackgroundTransparency = 1
-    titleLabel.Font = Enum.Font.GothamBold
-    titleLabel.Text = "QUANTUMBLOXHUB"
+    titleLabel.FontFace = FONTS.SemiBold
+    titleLabel.Text = "QuantumBlox"
     titleLabel.TextColor3 = COLORS.TextPrimary
-    titleLabel.TextSize = 15
+    titleLabel.TextSize = 16
     titleLabel.TextXAlignment = Enum.TextXAlignment.Left
     titleLabel.Parent = header
 
@@ -172,10 +172,10 @@ local function createModalShell(STATE, UI, opts)
     subLabel.Position = UDim2.fromOffset(isCustomLogo and 52 or 18, 30)
     subLabel.Size = UDim2.new(0, 250, 0, 16)
     subLabel.BackgroundTransparency = 1
-    subLabel.Font = Enum.Font.Gotham
+    subLabel.FontFace = FONTS.Medium
     subLabel.Text = tostring(opts.subtitle or "Secure Access Portal")
     subLabel.TextColor3 = COLORS.TextMuted
-    subLabel.TextSize = 11
+    subLabel.TextSize = 13
     subLabel.TextXAlignment = Enum.TextXAlignment.Left
     subLabel.Parent = header
 
@@ -185,10 +185,10 @@ local function createModalShell(STATE, UI, opts)
     badge.Position = UDim2.new(1, -48, 0.5, 0)
     badge.Size = UDim2.fromOffset(opts.badgeWidth or 126, 24)
     badge.BackgroundColor3 = opts.badgeBg or COLORS.SecondaryBtn
-    badge.Font = Enum.Font.GothamBold
+    badge.FontFace = FONTS.SemiBold
     badge.Text = tostring(opts.badgeText or "REQUIRED")
     badge.TextColor3 = opts.badgeColor or COLORS.AccentCyan
-    badge.TextSize = 10
+    badge.TextSize = 13
     badge.Parent = header
     addCorner(badge, 6)
     addStroke(badge, opts.badgeColor or COLORS.AccentCyan, 1, 0.55)
@@ -199,13 +199,21 @@ local function createModalShell(STATE, UI, opts)
     closeBtn.Position = UDim2.new(1, -12, 0.5, 0)
     closeBtn.Size = UDim2.fromOffset(28, 28)
     closeBtn.BackgroundColor3 = COLORS.Inset
-    closeBtn.Font = Enum.Font.GothamBold
-    closeBtn.Text = "✕"
+    closeBtn.FontFace = FONTS.SemiBold
+    closeBtn.Text = ""
     closeBtn.TextColor3 = COLORS.TextMuted
-    closeBtn.TextSize = 13
+    closeBtn.TextSize = 15
     closeBtn.AutoButtonColor = false
     closeBtn.Parent = header
-    addCorner(closeBtn, 7)
+    addCorner(closeBtn, 9)
+    local closeIcon = Instance.new("ImageLabel")
+    closeIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+    closeIcon.Position = UDim2.fromScale(0.5, 0.5)
+    closeIcon.Size = UDim2.fromOffset(16, 16)
+    closeIcon.BackgroundTransparency = 1
+    closeIcon.Image = "rbxassetid://110786993356448"
+    closeIcon.ImageColor3 = COLORS.TextMuted
+    closeIcon.Parent = closeBtn
 
     local closed = false
     local function closeModal()
@@ -225,10 +233,10 @@ local function createModalShell(STATE, UI, opts)
     end
 
     closeBtn.MouseEnter:Connect(function()
-        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.DangerBg, TextColor3 = COLORS.Danger }):Play()
+        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.SecondaryBtn }):Play()
     end)
     closeBtn.MouseLeave:Connect(function()
-        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.Inset, TextColor3 = COLORS.TextMuted }):Play()
+        TweenService:Create(closeBtn, TweenInfo.new(0.12), { BackgroundColor3 = COLORS.Inset }):Play()
     end)
     closeBtn.Activated:Connect(function()
         task.spawn(closeModal)
@@ -299,13 +307,11 @@ function WrongLoader.show(STATE, UI, info)
     local modal = createModalShell(STATE, UI, {
         width = 480,
         height = 326,
-        subtitle = "Map / PlaceId Validation Failed",
-        badgeText = "WRONG LOADER",
-        badgeWidth = 114,
+        subtitle = "This loader is for another game",
+        badgeText = "Wrong loader",
+        badgeWidth = 104,
         badgeBg = COLORS.DangerBg,
         badgeColor = COLORS.Danger,
-        borderColor = COLORS.Danger,
-        accentColor = COLORS.Danger,
     })
 
     -- Alert description
@@ -321,10 +327,10 @@ function WrongLoader.show(STATE, UI, info)
     alertText.Position = UDim2.fromOffset(14, 8)
     alertText.Size = UDim2.new(1, -28, 1, -16)
     alertText.BackgroundTransparency = 1
-    alertText.Font = Enum.Font.GothamMedium
+    alertText.FontFace = FONTS.Medium
     alertText.Text = "Wrong loader used for this game/map. Please check and use the correct loader for your current map."
-    alertText.TextColor3 = Color3.fromHex("#FECDD3")
-    alertText.TextSize = 12
+    alertText.TextColor3 = COLORS.TextPrimary
+    alertText.TextSize = 14
     alertText.TextWrapped = true
     alertText.TextXAlignment = Enum.TextXAlignment.Left
     alertText.Parent = alertBox
@@ -339,9 +345,9 @@ function WrongLoader.show(STATE, UI, info)
     addStroke(details, COLORS.Border, 1, 0.15)
 
     local rows = {
-        { label = "EXPECTED MAP", value = string.format("%s  (PlaceId: %s)", expectedName, expectedPlaceId), color = COLORS.AccentCyan },
-        { label = "CURRENT MAP", value = string.format("%s  (PlaceId: %s)", currentName, currentPlaceId), color = COLORS.TextPrimary },
-        { label = "VALIDATION", value = string.format("BLOCKED • PlaceId Mismatch  •  %s", userTag), color = COLORS.Warn },
+        { label = "Made for", value = string.format("%s (PlaceId %s)", expectedName, expectedPlaceId), color = COLORS.AccentCyan },
+        { label = "You are in", value = string.format("%s (PlaceId %s)", currentName, currentPlaceId), color = COLORS.TextPrimary },
+        { label = "Status", value = string.format("Not started for %s", userTag), color = COLORS.Warn },
     }
     for i, r in ipairs(rows) do
         local y = 10 + (i - 1) * 32
@@ -349,10 +355,10 @@ function WrongLoader.show(STATE, UI, info)
         lbl.Position = UDim2.fromOffset(14, y)
         lbl.Size = UDim2.fromOffset(106, 24)
         lbl.BackgroundTransparency = 1
-        lbl.Font = Enum.Font.GothamBold
+        lbl.FontFace = FONTS.SemiBold
         lbl.Text = r.label
         lbl.TextColor3 = COLORS.TextDim
-        lbl.TextSize = 10
+        lbl.TextSize = 13
         lbl.TextXAlignment = Enum.TextXAlignment.Left
         lbl.Parent = details
 
@@ -360,10 +366,10 @@ function WrongLoader.show(STATE, UI, info)
         val.Position = UDim2.fromOffset(124, y)
         val.Size = UDim2.new(1, -138, 0, 24)
         val.BackgroundTransparency = 1
-        val.Font = Enum.Font.GothamMedium
+        val.FontFace = FONTS.Medium
         val.Text = r.value
         val.TextColor3 = r.color
-        val.TextSize = 12
+        val.TextSize = 14
         val.TextTruncate = Enum.TextTruncate.AtEnd
         val.TextXAlignment = Enum.TextXAlignment.Left
         val.Parent = details
@@ -375,8 +381,7 @@ function WrongLoader.show(STATE, UI, info)
     copyBtn.Size = UDim2.new(0.58, -6, 0, 38)
     copyBtn.Text = "Copy PlaceId / Info"
     copyBtn.Parent = modal.body
-    styleButton(copyBtn, COLORS.SecondaryBtn, COLORS.SecondaryHover, COLORS.AccentCyan)
-    addStroke(copyBtn, COLORS.AccentCyan, 1, 0.55)
+    styleButton(copyBtn, COLORS.SecondaryBtn, COLORS.SecondaryHover, COLORS.TextPrimary)
 
     copyBtn.Activated:Connect(function()
         local payload = string.format(
@@ -399,7 +404,7 @@ function WrongLoader.show(STATE, UI, info)
     closeBtn.Size = UDim2.new(0.42, -6, 0, 38)
     closeBtn.Text = "Close"
     closeBtn.Parent = modal.body
-    styleButton(closeBtn, COLORS.PrimaryBlue, COLORS.PrimaryHover, COLORS.TextPrimary)
+    styleButton(closeBtn, COLORS.PrimaryBlue, COLORS.PrimaryHover, COLORS.Ink)
 
     closeBtn.Activated:Connect(function()
         task.spawn(modal.close)

@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB - In-Game HUD Settings (v1.0.0)
+    QUANTUMBLOXHUB - In-Game HUD Settings (v2.0.0)
     Generic, schema-driven settings store + settings pages for core/hud.lua.
     Contains no game-specific code: every game module passes its own schema.
 
@@ -232,309 +232,155 @@ local function readJson(fileName)
 end
 
 -- ============================================================================
--- Page renderer. Row positions are computed here (no AutomaticSize), so pages
--- stay correct under the HUD's UIScale. Rows are children of one scrolling
--- frame that is cleared on every render, so their connections die with them.
+-- Page renderer, made of the shared HUD parts (hudView.kit). Every page is built
+-- once, when it first opens; each control has a paint function that reads the store.
 -- ============================================================================
-local function textHeight(text, width, size)
-    local perLine = math.max(8, math.floor(width / (size * 0.56)))
-    local lines, used = 1, 0
-    for word in tostring(text):gmatch("%S+") do
-        local len = #word
-        if used > 0 and used + 1 + len > perLine then
-            lines = lines + 1
-            used = len
-        else
-            used = used + (used > 0 and 1 or 0) + len
-        end
-    end
-    return lines * (size + 3)
-end
-
-local function createRenderer(store, theme)
-    local C, F = theme.COLORS, theme.FONTS
-    local openPickers = {}
-    local scrollPos = {}
+local function createRenderer(STATE, store, hudView)
+    local Kit = hudView.kit
+    local painters = {} -- [tab id] = { paint, ... }
     local renderer = {}
 
-    local function make(class, props, parent)
-        local o = Instance.new(class)
-        if class == "Frame" or class == "TextButton" or class == "TextBox" then
-            o.BorderSizePixel = 0
-        end
-        for k, v in pairs(props) do
-            o[k] = v
-        end
-        o.Parent = parent
-        return o
-    end
-
-    local function label(parent, text, font, size, color, x, y, w, h, align)
-        local l = make("TextLabel", {
-            BackgroundTransparency = 1,
-            Text = text,
-            Size = UDim2.fromOffset(w, h),
-            Position = UDim2.fromOffset(x, y),
-            TextWrapped = true,
-            TextXAlignment = align or Enum.TextXAlignment.Left,
-            TextYAlignment = Enum.TextYAlignment.Center,
-        }, parent)
-        theme.applyFont(l, font, size, color)
-        return l
-    end
-
-    local function button(parent, text, x, y, w, h, color)
-        local b = make("TextButton", {
-            Text = text,
-            Size = UDim2.fromOffset(w, h),
-            Position = UDim2.fromOffset(x, y),
-            BackgroundColor3 = C.Inset,
-            AutoButtonColor = false,
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, parent)
-        theme.applyFont(b, F.SemiBold, 12, color or C.TextSecondary)
-        theme.addCorner(b, 8)
-        local stroke = theme.addStroke(b, C.Border, 1, 0.15)
-        return b, stroke
-    end
-
-    local function textBox(parent, text, placeholder, x, y, w, h)
-        local b = make("TextBox", {
-            Text = text,
-            PlaceholderText = placeholder or "",
-            PlaceholderColor3 = C.TextDim,
-            ClearTextOnFocus = false,
-            Size = UDim2.fromOffset(w, h),
-            Position = UDim2.fromOffset(x, y),
-            BackgroundColor3 = C.Inset,
-            ClipsDescendants = true,
-        }, parent)
-        theme.applyFont(b, F.SemiBold, 13, C.TextPrimary)
-        theme.addCorner(b, 8)
-        theme.addStroke(b, C.Border, 1, 0.15)
-        return b
-    end
-
-    local function paintChip(chip, stroke, on)
-        chip.BackgroundColor3 = on and C.CardHover or C.Inset
-        chip.TextColor3 = on and C.AccentCyan or C.TextSecondary
-        stroke.Color = on and C.AccentCyan or C.Border
-    end
-
-    -- Draws options as a grid of chips; returns the height used.
-    local function chipGrid(parent, options, x, y, width, isOn, onClick)
-        local longest = 6
-        for _, opt in ipairs(options) do
-            longest = math.max(longest, #opt.label)
-        end
-        local cols = math.max(1, math.floor((width + 6) / (math.min(width, longest * 7 + 22) + 6)))
-        cols = math.min(cols, 6)
-        local chipW = math.floor((width - (cols - 1) * 6) / cols)
-        local painters = {}
-        for i, opt in ipairs(options) do
-            local col = (i - 1) % cols
-            local row = math.floor((i - 1) / cols)
-            local chip, stroke = button(parent, opt.label, x + col * (chipW + 6), y + row * 38, chipW, 32)
-            local function paint()
-                paintChip(chip, stroke, isOn(opt.value))
+    -- Chips whose options may change while the script runs (zones, saved values)
+    local function liveChips(body, listOptions, isOn, onClick)
+        local holder, paintChips, signature = nil, nil, nil
+        return function()
+            local options = listOptions()
+            local parts = {}
+            for _, opt in ipairs(options) do
+                table.insert(parts, opt.value .. "=" .. opt.label)
             end
-            table.insert(painters, paint)
-            paint()
-            chip.MouseButton1Click:Connect(function()
-                onClick(opt.value)
-                for _, fn in ipairs(painters) do
-                    fn()
+            local now = table.concat(parts, "|")
+            if now ~= signature then
+                signature = now
+                if holder then
+                    holder:Destroy()
                 end
-            end)
+                paintChips, holder = Kit.chips(body, options, isOn, onClick)
+            end
+            paintChips()
         end
-        return math.ceil(#options / cols) * 38
     end
 
-    function renderer.render(view, tab)
-        local scroll = view.frame
-        if renderer.tabId then
-            scrollPos[renderer.tabId] = scroll.CanvasPosition
-        end
-        renderer.tabId = tab.id
-        for _, child in ipairs(scroll:GetChildren()) do
-            child:Destroy()
-        end
+    local draw = {}
 
-        local W = view.width
-        local y = 0
-        local rerender = function()
-            renderer.render(view, tab)
-        end
+    function draw.toggle(field, parent, bind)
+        local object = Kit.toggle(parent, field.label, field.desc, store.get(field.key), function(on)
+            store.set(field.key, on)
+        end)
+        object.frame.Name = "Toggle_" .. field.key
+        bind(function() object:Set(store.get(field.key), false) end)
+    end
 
-        -- Card with a title/description on the left and `rightW` px free on the right
-        local function row(field, rightW)
-            local textW = W - 24 - rightW - (rightW > 0 and 10 or 0)
-            local titleH = textHeight(field.label, textW, 13)
-            local descH = field.desc and textHeight(field.desc, textW, 11) or 0
-            local h = math.max(46, titleH + descH + 18)
-            local card = make("Frame", {
-                Size = UDim2.fromOffset(W, h),
-                Position = UDim2.fromOffset(0, y),
-                BackgroundColor3 = C.Card,
-            }, scroll)
-            theme.addCorner(card, 10)
-            local stroke = theme.addStroke(card, C.Border, 1, 0.25)
-            local top = math.floor((h - titleH - descH) / 2)
-            label(card, field.label, F.SemiBold, 13, C.TextPrimary, 12, top, textW, titleH)
-            if field.desc then
-                label(card, field.desc, F.Medium, 11, C.TextMuted, 12, top + titleH, textW, descH)
-            end
-            return card, h, stroke
-        end
-
-        local function finish(card, h)
-            card.Size = UDim2.fromOffset(W, h)
-            y = y + h + 6
-        end
-
-        local draw = {}
-
-        function draw.toggle(field)
-            local card, h, stroke = row(field, 46)
-            local track = make("Frame", {
-                Size = UDim2.fromOffset(46, 24),
-                Position = UDim2.fromOffset(W - 58, math.floor((h - 24) / 2)),
-            }, card)
-            theme.addCorner(track, 12)
-            local knob = make("Frame", { Size = UDim2.fromOffset(18, 18) }, track)
-            theme.addCorner(knob, 9)
-            local function paint()
-                local on = store.get(field.key) == true
-                track.BackgroundColor3 = on and C.Success or C.Border
-                knob.BackgroundColor3 = on and C.TextPrimary or C.TextMuted
-                knob.Position = UDim2.fromOffset(on and 25 or 3, 3)
-                stroke.Color = on and C.Success or C.Border
+    function draw.number(field, parent, bind)
+        local box, paint = nil, nil
+        local function commit(raw)
+            local n = cleanNumber(field, raw)
+            if n and n ~= store.get(field.key) then
+                store.set(field.key, n)
             end
             paint()
-            local hit = make("TextButton", {
-                Name = "Toggle_" .. field.key,
-                Size = UDim2.fromScale(1, 1),
-                BackgroundTransparency = 1,
-                Text = "",
-            }, card)
-            hit.MouseButton1Click:Connect(function()
-                store.set(field.key, not store.get(field.key))
-                paint()
-            end)
-            finish(card, h)
         end
+        box = Kit.stepper(parent, field.label, field.desc, function(direction)
+            commit(store.get(field.key) + direction * (field.step or 1))
+        end, function(text)
+            commit((text:gsub(",", ""):match("%-?[%d%.]+")))
+        end)
+        box.Name = "Number_" .. field.key
+        function paint()
+            local v = store.get(field.key)
+            box.Text = v == 0 and field.zero or tostring(v) .. (field.unit and (" " .. field.unit) or "")
+        end
+        STATE.connect(box.Focused, function()
+            box.Text = tostring(store.get(field.key))
+        end)
+        bind(paint)
+    end
 
-        function draw.number(field)
-            local card, h = row(field, 172)
-            local top = math.floor((h - 32) / 2)
-            local x = W - 184
-            local minus = button(card, "-", x, top, 34, 32, C.AccentCyan)
-            local plus = button(card, "+", x + 138, top, 34, 32, C.AccentCyan)
-            local box = textBox(card, "", "", x + 38, top, 96, 32)
-            local function paint()
-                local v = store.get(field.key)
-                if v == 0 and field.zero then
-                    box.Text = field.zero
-                else
-                    box.Text = tostring(v) .. (field.unit and (" " .. field.unit) or "")
-                end
+    function draw.text(field, parent, bind)
+        local box, group
+        box, group = Kit.input(parent, field.label, field.desc, store.get(field.key), field.placeholder, function(text)
+            local v = cleanValue(field, text)
+            box.Text = v
+            if v ~= store.get(field.key) then
+                store.set(field.key, v)
             end
-            local function commit(v)
-                local n = cleanNumber(field, v)
-                if n and n ~= store.get(field.key) then
-                    store.set(field.key, n)
-                end
-                paint()
-            end
-            paint()
-            local step = field.step or 1
-            minus.MouseButton1Click:Connect(function()
-                commit(store.get(field.key) - step)
-            end)
-            plus.MouseButton1Click:Connect(function()
-                commit(store.get(field.key) + step)
-            end)
-            box.Focused:Connect(function()
-                box.Text = tostring(store.get(field.key))
-            end)
-            box.FocusLost:Connect(function()
-                commit((box.Text:gsub(",", ""):match("%-?[%d%.]+")))
-            end)
-            finish(card, h)
-        end
+        end)
+        box.Name = "Text_" .. field.key
+        bind(function() box.Text = store.get(field.key) end)
+        return box, group
+    end
 
-        function draw.text(field)
-            local card, h = row(field, 0)
-            local box = textBox(card, store.get(field.key), field.placeholder, 12, h - 4, W - 24, 34)
-            box.FocusLost:Connect(function()
-                local v = cleanValue(field, box.Text)
-                box.Text = v
-                if v ~= store.get(field.key) then
-                    store.set(field.key, v)
-                end
-            end)
-            finish(card, h + 40)
-            return box
-        end
-
-        function draw.player(field)
-            local box = draw.text(field)
-            local card = box.Parent
-            local h = card.Size.Y.Offset
+    function draw.player(field, parent, bind)
+        local box, group = draw.text(field, parent, bind)
+        local paint = liveChips(group, function()
             local options = {}
             for _, p in ipairs(Players:GetPlayers()) do
                 if p ~= Players.LocalPlayer and #options < 24 then
                     table.insert(options, { value = p.Name, label = p.Name })
                 end
             end
-            if #options > 0 then
-                local extra = chipGrid(card, options, 12, h, W - 24, function(v)
-                    return string.lower(v) == string.lower(store.get(field.key))
-                end, function(v)
-                    local same = string.lower(v) == string.lower(store.get(field.key))
-                    store.set(field.key, same and "" or v)
-                    box.Text = store.get(field.key)
-                end)
-                y = y - h - 6
-                finish(card, h + extra + 4)
-            end
-        end
+            return options
+        end, function(v)
+            return string.lower(v) == string.lower(store.get(field.key))
+        end, function(v)
+            local same = string.lower(v) == string.lower(store.get(field.key))
+            store.set(field.key, same and "" or v)
+            box.Text = store.get(field.key)
+        end)
+        bind(paint)
+        STATE.connect(box.FocusLost, function() task.defer(paint) end)
+        STATE.connect(Players.PlayerAdded, paint)
+        STATE.connect(Players.PlayerRemoving, function() task.defer(paint) end)
+    end
 
-        function draw.choice(field)
-            local options = resolveOptions(field)
-            local card, h = row(field, 190)
+    function draw.choice(field, parent, bind)
+        local options = resolveOptions(field)
+        local letters = 0
+        for _, opt in ipairs(options) do
+            letters = letters + #opt.label + 4
+        end
+        if type(field.options) ~= "function" and not field.clearable and not field.open and #options <= 4 and letters <= 56 then
+            local segment = Kit.segment(parent, field.label, field.desc, options, store.get(field.key), function(v)
+                store.set(field.key, v)
+            end)
+            segment.frame.Name = "Pick_" .. field.key
+            bind(function() segment:Set(store.get(field.key), false) end)
+            return
+        end
+        local folder, paintChips = nil, nil
+        local function paint()
             local current = store.get(field.key)
             local shown = current == "" and "None selected" or current
-            for _, opt in ipairs(options) do
+            for _, opt in ipairs(resolveOptions(field)) do
                 if opt.value == current then
                     shown = opt.label
                 end
             end
-            local isOpen = openPickers[field.key]
-            local pick = button(card, shown, W - 202, math.floor((h - 32) / 2), 190, 32, C.AccentCyan)
-            pick.Name = "Pick_" .. field.key
-            pick.MouseButton1Click:Connect(function()
-                openPickers[field.key] = not isOpen or nil
-                rerender()
-            end)
-            if isOpen then
-                h = h + 4 + chipGrid(card, options, 12, h, W - 24, function(v)
-                    return v == store.get(field.key)
-                end, function(v)
-                    if field.clearable and v == store.get(field.key) then
-                        v = ""
-                    end
-                    store.set(field.key, v)
-                    openPickers[field.key] = nil
-                    rerender()
-                end)
+            folder.info(shown, nil, current == "" and "muted" or nil)
+            if paintChips then
+                paintChips()
             end
-            finish(card, h)
         end
+        folder = Kit.folder(parent, field.label, field.desc, function(body)
+            paintChips = liveChips(body, function() return resolveOptions(field) end, function(v)
+                return v == store.get(field.key)
+            end, function(v)
+                if field.clearable and v == store.get(field.key) then
+                    v = ""
+                end
+                store.set(field.key, v)
+                paint()
+                folder.open(false)
+            end)
+            paintChips()
+        end)
+        folder.head.Name = "Pick_" .. field.key
+        bind(paint)
+    end
 
-        function draw.multi(field)
-            local options = resolveOptions(field)
-            local known = {}
+    function draw.multi(field, parent, bind)
+        local function listOptions()
+            local options, known = resolveOptions(field), {}
             for _, opt in ipairs(options) do
                 known[opt.value] = opt.label
             end
@@ -545,190 +391,228 @@ local function createRenderer(store, theme)
                     table.insert(options, { value = v, label = v })
                 end
             end
-            local function summary()
-                local list = store.get(field.key)
-                if #list == 0 then
-                    return field.empty or "None selected"
-                elseif #list == 1 then
-                    return known[list[1]] or list[1]
-                end
-                return tostring(#list) .. " selected"
+            return options, known
+        end
+        local folder, paintChips = nil, nil
+        local function paint()
+            local list = store.get(field.key)
+            local options, known = listOptions()
+            local names = {}
+            for _, v in ipairs(list) do
+                table.insert(names, known[v] or v)
             end
-            local card, h = row(field, 190)
-            local isOpen = openPickers[field.key]
-            local pick = button(card, summary(), W - 202, math.floor((h - 32) / 2), 190, 32, C.AccentCyan)
-            pick.Name = "Pick_" .. field.key
-            pick.MouseButton1Click:Connect(function()
-                openPickers[field.key] = not isOpen or nil
-                rerender()
-            end)
-            if isOpen then
-                local all = button(card, "Select all", 12, h, 110, 32, C.TextPrimary)
-                local none = button(card, "Clear", 128, h, 90, 32, C.TextPrimary)
-                all.MouseButton1Click:Connect(function()
+            local all = (field.all and table.find(list, field.all) ~= nil) or #list == #options
+            folder.info(#list == 0 and (field.empty or "None selected") or table.concat(names, ", "),
+                all and #list > 0 and "All" or #list > 0 and #list .. "/" .. (#options - (field.all and 1 or 0)) or "", #list == 0 and "muted" or nil)
+            if paintChips then
+                paintChips()
+            end
+        end
+        folder = Kit.folder(parent, field.label, field.desc, function(body)
+            Kit.buttons(body, {
+                { "Select All", "check", function()
                     local list = {}
                     if field.all then
                         list = { field.all }
                     else
-                        for _, opt in ipairs(options) do
+                        for _, opt in ipairs(listOptions()) do
                             table.insert(list, opt.value)
                         end
                     end
                     store.set(field.key, list)
-                    rerender()
-                end)
-                none.MouseButton1Click:Connect(function()
+                    paint()
+                end },
+                { "Clear", "close", function()
                     store.set(field.key, {})
-                    rerender()
+                    paint()
+                end },
+            })
+            paintChips = liveChips(body, listOptions, function(v)
+                return table.find(store.get(field.key), v) ~= nil
+            end, function(v)
+                local list = deepCopy(store.get(field.key))
+                local at = table.find(list, v)
+                if at then
+                    table.remove(list, at)
+                elseif v == field.all then
+                    list = { v }
+                else
+                    local allAt = field.all and table.find(list, field.all)
+                    if allAt then
+                        table.remove(list, allAt)
+                    end
+                    table.insert(list, v)
+                end
+                store.set(field.key, list)
+                -- Deferred: painting may replace the chip that is still handling this click
+                task.defer(paint)
+            end)
+            paintChips()
+        end)
+        folder.head.Name = "Pick_" .. field.key
+        bind(paint)
+    end
+
+    function draw.items(field, parent, bind)
+        local folder, rows, holder, signature = nil, {}, nil, nil
+        local list = nil
+        local paint
+        local function change(edit)
+            local copy = deepCopy(store.get(field.key))
+            edit(copy)
+            store.set(field.key, copy)
+            task.defer(paint)
+        end
+        local function buildRows(rules)
+            if holder then
+                holder:Destroy()
+            end
+            holder = Kit.group(list, 6)
+            holder.LayoutOrder = 0
+            rows = {}
+            for index, rule in ipairs(rules) do
+                local frame = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, holder)
+                local side = rule.custom and 142 or 102
+                local chip = Kit.make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.new(1, -side, 1, 0), BackgroundColor3 = Kit.color("back") }, frame)
+                Kit.corner(chip, 9)
+                local row = {
+                    chip = chip, edge = Kit.stroke(chip, "line"),
+                    label = Kit.label(chip, rule.name, 14, "muted", nil, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -20, 1, 0) }),
+                }
+                Kit.click(chip, function()
+                    change(function(copy) copy[index].enabled = not copy[index].enabled end)
                 end)
-                h = h + 40
-                h = h + 4 + chipGrid(card, options, 12, h, W - 24, function(v)
-                    return table.find(store.get(field.key), v) ~= nil
-                end, function(v)
-                    local list = deepCopy(store.get(field.key))
-                    local at = table.find(list, v)
-                    if at then
-                        table.remove(list, at)
-                    elseif v == field.all then
-                        list = { v }
+                row.box = Kit.field(frame, "", "All", function(text)
+                    local amount = cleanAmount((text:gsub("[,%s]", "")))
+                    if amount ~= store.get(field.key)[index].amount then
+                        change(function(copy) copy[index].amount = amount end)
                     else
-                        local allAt = field.all and table.find(list, field.all)
-                        if allAt then
-                            table.remove(list, allAt)
-                        end
-                        table.insert(list, v)
+                        paint()
                     end
-                    store.set(field.key, list)
-                    pick.Text = summary()
-                end)
-            end
-            finish(card, h)
-        end
-
-        function draw.items(field)
-            local card, h = row(field, 190)
-            local isOpen = openPickers[field.key]
-            local function summary()
-                local n = 0
-                for _, rule in ipairs(store.get(field.key)) do
-                    n = n + (rule.enabled and 1 or 0)
+                end, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, rule.custom and -40 or 0, 0, 0), Size = UDim2.new(0, 96, 1, 0) })
+                if rule.custom then
+                    local side_ = Kit.make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 34, 1, 0), BackgroundTransparency = 1 }, frame)
+                    Kit.button(side_, "", "close", function()
+                        change(function(copy) table.remove(copy, index) end)
+                    end, "danger")
                 end
-                return n == 0 and "None selected" or (tostring(n) .. " selected")
+                rows[index] = row
             end
-            local pick = button(card, summary(), W - 202, math.floor((h - 32) / 2), 190, 32, C.AccentCyan)
-            pick.Name = "Pick_" .. field.key
-            pick.MouseButton1Click:Connect(function()
-                openPickers[field.key] = not isOpen or nil
-                rerender()
-            end)
-            if isOpen then
-                for index, rule in ipairs(store.get(field.key)) do
-                    local nameW = W - 24 - 106 - (rule.custom and 40 or 0)
-                    local chip, stroke = button(card, rule.name, 12, h, nameW, 32)
-                    paintChip(chip, stroke, rule.enabled)
-                    chip.MouseButton1Click:Connect(function()
-                        local list = deepCopy(store.get(field.key))
-                        list[index].enabled = not list[index].enabled
-                        store.set(field.key, list)
-                        paintChip(chip, stroke, list[index].enabled)
-                        pick.Text = summary()
-                    end)
-                    local box = textBox(card, rule.amount == 0 and "All" or tostring(rule.amount), "All", 12 + nameW + 6, h, 100, 32)
-                    box.FocusLost:Connect(function()
-                        local list = deepCopy(store.get(field.key))
-                        list[index].amount = cleanAmount((box.Text:gsub("[,%s]", "")))
-                        if list[index].amount ~= store.get(field.key)[index].amount then
-                            store.set(field.key, list)
-                        end
-                        box.Text = list[index].amount == 0 and "All" or tostring(list[index].amount)
-                    end)
-                    if rule.custom then
-                        local del = button(card, "X", W - 12 - 34, h, 34, 32, C.Danger)
-                        del.MouseButton1Click:Connect(function()
-                            local list = deepCopy(store.get(field.key))
-                            table.remove(list, index)
-                            store.set(field.key, list)
-                            rerender()
-                        end)
-                    end
-                    h = h + 38
+        end
+        function paint()
+            local rules = store.get(field.key)
+            local on, names = {}, {}
+            for _, rule in ipairs(rules) do
+                table.insert(names, rule.name)
+                if rule.enabled then
+                    table.insert(on, rule.name)
                 end
-                local addBox = textBox(card, "", "Other item name", 12, h, W - 24 - 106, 32)
-                local add = button(card, "Add item", W - 112, h, 100, 32, C.AccentCyan)
-                add.MouseButton1Click:Connect(function()
-                    local list = deepCopy(store.get(field.key))
-                    table.insert(list, { name = addBox.Text, enabled = true, amount = 0 })
-                    store.set(field.key, cleanItems(field, list))
-                    rerender()
-                end)
-                h = h + 42
             end
-            finish(card, h)
-        end
-
-        function draw.action(field)
-            local card, h = row(field, 150)
-            local b = button(card, field.button or "Run", W - 162, math.floor((h - 32) / 2), 150, 32, C.AccentCyan)
-            b.Name = "Action_" .. field.key
-            local busy = false
-            b.MouseButton1Click:Connect(function()
-                if busy then
-                    return
-                end
-                busy = true
-                store.fire(field.key)
-                b.Text = "Sent"
-                task.delay(1, function()
-                    busy = false
-                    if b.Parent then
-                        b.Text = field.button or "Run"
-                    end
-                end)
-            end)
-            finish(card, h)
-        end
-
-        function draw.note(field)
-            local h = textHeight(field.label, W - 24, 11) + 8
-            label(scroll, field.label, F.Medium, 11, C.TextMuted, 12, y, W - 24, h)
-            y = y + h + 6
-        end
-
-        for i, section in ipairs(tab.sections) do
-            if i > 1 then
-                y = y + 8
-            end
-            label(scroll, string.upper(section.title), F.Bold, 11, C.AccentCyan, 2, y, W, 20)
-            y = y + 24
-            for _, field in ipairs(section.fields) do
-                draw[field.kind](field)
-            end
-        end
-
-        -- Reset needs a second tap, so one accidental touch never wipes a page
-        local reset = button(scroll, "Reset " .. tab.title .. " to default", 0, y + 8, W, 36, C.TextMuted)
-        local armed = false
-        reset.MouseButton1Click:Connect(function()
-            if armed then
-                store.resetTab(tab)
-                rerender()
+            folder.info(#on == 0 and "None selected" or table.concat(on, ", "), #on > 0 and #on .. "/" .. #rules or "", #on == 0 and "muted" or nil)
+            if not list then
                 return
             end
-            armed = true
-            reset.Text = "Tap again to reset " .. tab.title
-            reset.TextColor3 = C.Danger
-            task.delay(3, function()
-                armed = false
-                if reset.Parent then
-                    reset.Text = "Reset " .. tab.title .. " to default"
-                    reset.TextColor3 = C.TextMuted
+            local now = table.concat(names, "|")
+            if now ~= signature then
+                signature = now
+                buildRows(rules)
+            end
+            for index, rule in ipairs(rules) do
+                local row = rows[index]
+                Kit.set(row.chip, "BackgroundColor3", Kit.color(rule.enabled and "raised" or "back"))
+                Kit.set(row.edge, "Color", Kit.color(rule.enabled and "accent" or "line"))
+                Kit.set(row.label, "TextColor3", Kit.color(rule.enabled and "text" or "muted"))
+                row.box.Text = rule.amount == 0 and "All" or tostring(rule.amount)
+            end
+        end
+        folder = Kit.folder(parent, field.label, field.desc, function(body)
+            list = Kit.group(body, 6)
+            local addRow = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, body)
+            local addBox = Kit.field(addRow, "", "Other item name", function() end, { Size = UDim2.new(1, -102, 1, 0) })
+            local side = Kit.make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0, 96, 1, 0), BackgroundTransparency = 1 }, addRow)
+            Kit.button(side, "Add", "plus", function()
+                local copy = deepCopy(store.get(field.key))
+                table.insert(copy, { name = addBox.Text, enabled = true, amount = 0 })
+                store.set(field.key, cleanItems(field, copy))
+                addBox.Text = ""
+                paint()
+            end)
+            paint()
+        end)
+        folder.head.Name = "Pick_" .. field.key
+        bind(paint)
+    end
+
+    function draw.action(field, parent)
+        local row = Kit.row(parent, field.label, field.desc, 154)
+        local side = Kit.make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(140, 34), BackgroundTransparency = 1 }, row)
+        local busy, button = false, nil
+        button = Kit.button(side, field.button or "Run", nil, function()
+            if busy then
+                return
+            end
+            busy = true
+            button.text("Sent")
+            store.fire(field.key)
+            task.delay(1, function()
+                busy = false
+                if STATE.alive() then
+                    button.text(field.button or "Run")
                 end
             end)
         end)
-        y = y + 52
+        button.frame.Name = "Action_" .. field.key
+    end
 
-        scroll.CanvasSize = UDim2.fromOffset(0, y)
-        scroll.CanvasPosition = scrollPos[tab.id] or Vector2.new(0, 0)
+    function draw.note(field, parent)
+        Kit.paragraph(parent, field.label, 14, "muted")
+    end
+
+    function renderer.render(view, tab)
+        local list = {}
+        painters[tab.id] = list
+        for _, section in ipairs(tab.sections) do
+            local card = Kit.card(view.frame, section.title, section.icon)
+            for _, field in ipairs(section.fields) do
+                draw[field.kind](field, card.body, function(paint)
+                    table.insert(list, paint)
+                    paint()
+                end)
+            end
+            local function count()
+                local on, any = 0, false
+                for _, field in ipairs(section.fields) do
+                    if field.kind == "toggle" and not field.guard then
+                        any = true
+                        on = on + (store.get(field.key) == true and 1 or 0)
+                    end
+                end
+                Kit.set(card.note, "Text", any and (on > 0 and on .. " on" or "Off") or "")
+                Kit.set(card.note, "TextColor3", Kit.color(on > 0 and "good" or "faint"))
+            end
+            table.insert(list, count)
+            list.counts = list.counts or {}
+            table.insert(list.counts, count)
+            count()
+        end
+        local holder = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, view.frame)
+        Kit.button(holder, "Reset " .. tab.title .. " to Default", "reset", function()
+            hudView.confirm("Reset " .. tab.title .. "?", "Every setting on this page goes back to its default. Features on this page turn off.", "Reset", function()
+                store.resetTab(tab)
+                for _, paint in ipairs(list) do
+                    paint()
+                end
+            end)
+        end)
+    end
+
+    -- Cheap refresh of the "n on" notes after any change
+    function renderer.refreshCounts()
+        for _, list in pairs(painters) do
+            for _, count in ipairs(list.counts or {}) do
+                count()
+            end
+        end
     end
 
     return renderer
@@ -758,6 +642,7 @@ function Settings.create(STATE, hudView, opts)
     local values = {}
     local store = {}
     local pages = nil
+    local renderer = nil
 
     local function fillFrom(source)
         for key, field in pairs(fields) do
@@ -863,6 +748,7 @@ function Settings.create(STATE, hudView, opts)
             end
             pages.setBadge(tab.id, on)
         end
+        renderer.refreshCounts()
     end
 
     local function changed()
@@ -934,8 +820,8 @@ function Settings.create(STATE, hudView, opts)
     end
 
     -- ---- Pages --------------------------------------------------------------
-    if hudView and type(hudView.addPages) == "function" then
-        local renderer = createRenderer(store, hudView.theme)
+    if hudView and type(hudView.addPages) == "function" and type(hudView.kit) == "table" then
+        renderer = createRenderer(STATE, store, hudView)
         local byId = {}
         for _, tab in ipairs(schema) do
             byId[tab.id] = tab

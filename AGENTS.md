@@ -24,7 +24,7 @@ QUANTUMBLOXHUB/
 ├── core/                           # [Track A] Executor runtime core (Windows & Mobile ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, event cleanup, anti-duplicate
 │   ├── ui.lua                      # WindUI loader, QuantumBlue theme, assets/logo.png loader
-│   ├── hud.lua                     # Wide Responsive Workspace HUD (v4.3.0, settings pages + toast) + Mobile Multi-Tab Pill & Ghost Mode
+│   ├── hud.lua                     # HUD bersama (v5.0.0, gaya Chop a Tree): HUD.create untuk modul farm, HUD.window untuk modul trade, bar kecil + Ghost Bar
 │   ├── settings.lua                # Schema-driven settings pages + per-account settings file (tanpa kode spesifik game)
 │   ├── registry.lua                # Mapping PlaceId / GameId -> isolated game module
 │   ├── wrong_loader.lua            # Window shown when a loader runs in the wrong game
@@ -33,9 +33,9 @@ QUANTUMBLOXHUB/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.9.0 — In-Game HUD Settings)
-│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.4.2 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
-│   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.0.3 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
-│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.4.0 — In-Game HUD Settings)
+│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.5.0 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
+│   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.1.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
+│   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.5.0 — In-Game HUD Settings)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15.2 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v2.1.3 — Activity log, sells & takes the chest every 40s, defaults in DATA.KAITUN, Auto Z1 to newest zone, new zones detected from MineConfig Zone{n}Active, purchase planner in planner.lua, setting: MaxDamageLevel 70 — 0 Trade)
