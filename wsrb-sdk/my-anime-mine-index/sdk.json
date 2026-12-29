@@ -24,7 +24,7 @@
       "key": "LicenseKey",
       "label": "License Key",
       "kind": "secret",
-      "section": "License & Server",
+      "section": "License & Accounts",
       "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
     },
     {
