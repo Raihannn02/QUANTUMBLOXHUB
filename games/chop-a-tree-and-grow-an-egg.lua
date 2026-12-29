@@ -436,7 +436,6 @@ local function setupConfig(A)
         targetManual = "",
         targetUserId = 0,
         walkToTarget = true,
-        send = {},
         points = { mode = "Amount", amount = "", keep = "" },
         choco = { mode = "Amount", amount = "", keep = "" },
         trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "" },
@@ -533,6 +532,7 @@ local function setupConfig(A)
         end
         Logic.replace(cfg, data)
         A.migrateSell()
+        A.migrateSend()
         for _, refresh in ipairs(A.binds) do
             local ok, err = pcall(refresh)
             if not ok then
@@ -855,6 +855,16 @@ local function setupData(A)
         end
         if A.targetName():lower() ~= before then
             cfg.targetUserId = 0
+        end
+        A.save()
+    end
+
+    -- Trade sudah selesai: kosongkan target supaya kiriman berikutnya tidak salah orang
+    function A.clearTarget()
+        cfg.targetSelected, cfg.targetManual, cfg.targetUserId = "", "", 0
+        A.traded = nil
+        if A.stopFollow and A.walking == "player" then
+            A.stopFollow()
         end
         A.save()
     end
@@ -1186,6 +1196,7 @@ local function setupSender(A)
             local need = math.min(TRADE_MAX_ITEMS, job.total - job.sent)
             if #list < need then
                 if job.all and #list == 0 then
+                    job.finished = true
                     A.stopJob("fruits", "Finished, " .. job.sent .. " fruits sent")
                 elseif not job.all then
                     A.stopJob("fruits", string.format("Not enough matching fruits (%d of %d sent)", job.sent, job.total), true)
@@ -1555,18 +1566,92 @@ local function setupSender(A)
         end
     end
 
-    -- Jenis yang dipilih di "What to Send", dalam urutan tetap
-    function A.sendKinds()
-        local chosen, kinds = {}, {}
-        for _, name in ipairs(cfg.send) do
-            chosen[name] = true
+    -- ---------- Isi pengaturan kirim ----------
+    -- Tidak ada saklar per jenis: yang sudah diisi akan dikirim, yang kosong dilewati
+    local function filled(kind)
+        if kind == "fruits" then
+            return #cfg.trade.types > 0
         end
+        local amount = Logic.trim(cfg[kind].amount)
+        return cfg[kind].mode == "All" or (amount ~= "" and amount ~= "0")
+    end
+    function A.sendKinds()
+        local kinds = {}
         for _, kind in ipairs(SEND_KINDS) do
-            if chosen[LABELS[kind]] then
+            if filled(kind) then
                 table.insert(kinds, kind)
             end
         end
         return kinds
+    end
+    -- Hasil: teks yang akan dikirim, atau nil dan alasannya bila pengaturannya belum benar
+    function A.describeSend(kind)
+        local total, why
+        if kind == "fruits" then
+            total, why = A.planFruits()
+        else
+            total, why = A.planCurrency(kind)
+        end
+        if not total then
+            return nil, why
+        end
+        return kind == "fruits" and total .. (total == 1 and " fruit" or " fruits") or Logic.format(total) .. " " .. LABELS[kind]
+    end
+    local function setupKey(kind)
+        if kind == "fruits" then
+            return table.concat({ table.concat(cfg.trade.types, ","), table.concat(cfg.trade.mutations, ","),
+                cfg.trade.match, cfg.trade.quantity, cfg.trade.custom }, "|")
+        end
+        return cfg[kind].mode .. "|" .. cfg[kind].amount
+    end
+    -- Batas "Always Keep" dan pilihan mutasi dipertahankan; tanpa jumlah atau jenis fruit tidak ada yang terkirim
+    local function clearSetup(kind)
+        if kind == "fruits" then
+            cfg.trade.types, cfg.trade.quantity, cfg.trade.custom = {}, "1", ""
+        else
+            cfg[kind].mode, cfg[kind].amount = "Amount", ""
+        end
+        A.save()
+    end
+    -- Versi lama punya saklar per jenis. Isi yang saklarnya mati dikosongkan agar tidak ikut terkirim.
+    function A.migrateSend()
+        if type(cfg.send) ~= "table" then
+            return
+        end
+        local last = cfg.lastSend
+        local done = last.state == "sent" and tostring(last.name):lower() == A.targetName():lower()
+        for _, kind in ipairs(SEND_KINDS) do
+            if done or not table.find(cfg.send, LABELS[kind]) then
+                clearSetup(kind)
+            end
+        end
+        if done then
+            A.clearTarget()
+        end
+        cfg.send = nil
+        A.save()
+    end
+    A.migrateSend()
+
+    -- Setelah selesai: kosongkan yang sudah terkirim penuh, lalu targetnya bila semuanya beres.
+    -- Kalau hasilnya belum pasti atau baru sebagian, semua tetap agar bisa dicek.
+    local function finishRun(run)
+        local all = A.stats.batch > 0
+        for kind, job in pairs(run.jobs) do
+            if job.finished or job.sent >= job.total then
+                if setupKey(kind) == run.keys[kind] then
+                    clearSetup(kind)
+                end
+            else
+                all = false
+            end
+        end
+        if all and not A.accept.request and A.targetName() == run.target then
+            A.clearTarget()
+        end
+        if A.refreshSend then
+            A.refreshSend()
+        end
     end
 
     function A.stopTrade()
@@ -1616,7 +1701,7 @@ local function setupSender(A)
             refuse("Select a target player first")
             return
         elseif #kinds == 0 then
-            refuse("Choose what to send first")
+            refuse("Set an amount or pick fruits first")
             return
         elseif workerRunning then
             refuse("Still confirming the last trade, try again shortly")
@@ -1649,6 +1734,7 @@ local function setupSender(A)
         end
         A.stats.batch, A.stats.batches = 0, 1
         A.tradeStatus = "Starting"
+        local run = { target = A.targetName(), jobs = {}, keys = {} }
         for kind, plan in pairs(plans) do
             A.tokens[kind] = A.tokens[kind] + 1
             A.jobs[kind] = {
@@ -1656,6 +1742,7 @@ local function setupSender(A)
                 started = os.clock(), balance = kind ~= "fruits" and A.balance(kind) or 0,
                 all = kind == "fruits" and cfg.trade.quantity == "All",
             }
+            run.jobs[kind], run.keys[kind] = A.jobs[kind], setupKey(kind)
             if kind == "fruits" then
                 A.stats.batches = math.max(1, math.ceil(plan.total / TRADE_MAX_ITEMS))
             end
@@ -1669,6 +1756,7 @@ local function setupSender(A)
                 local ok, err = pcall(worker)
                 workerRunning = false
                 A.role = nil
+                finishRun(run)
                 if not ok then
                     A.fail(err)
                     stopAll("Stopped by an internal error", true)
@@ -1694,6 +1782,13 @@ local function setupReceiver(A)
     function A.setAccept(on)
         accept.request = on == true
         accept.ready = accept.request and cfg.autoReady == true
+        A.releaseTarget()
+    end
+    -- Selama Auto Accept menyala target dipertahankan, karena kiriman bisa datang dalam beberapa trade
+    function A.releaseTarget()
+        if not accept.request and A.traded and A.traded == A.targetName() and next(A.jobs) == nil then
+            A.clearTarget()
+        end
     end
 
     local function targetId()
@@ -1718,6 +1813,8 @@ local function setupReceiver(A)
                 and (points == 0 or A.sawDelta("points", session.started, points))
                 and (choco == 0 or A.sawDelta("choco", session.started, choco)) then
                 A.stats.received = A.stats.received + 1
+                A.traded = A.targetName()
+                A.releaseTarget()
                 A.stats.gotFruits = A.stats.gotFruits + fruits
                 A.stats.gotPoints = A.stats.gotPoints + points
                 A.stats.gotChoco = A.stats.gotChoco + choco
@@ -4573,37 +4670,20 @@ end
 
 local function buildSendPanel(A, parent)
     local cfg, Hud = A.cfg, A.Hud
-    Hud.paragraph(parent, "Turn on what you want to send, then start Auto Trade. Amounts are totals, not per trade.", 14, "muted")
-    local cards = {}
-    local function sends(kind)
-        return table.find(cfg.send, LABELS[kind]) ~= nil
-    end
+    local first = #A.binds + 1
+    Hud.paragraph(parent, "Set up what you want to send, then turn on Auto Trade. Anything left empty is not sent. Amounts are totals, not per trade.", 14, "muted")
     local function section(kind, icon)
-        local card = Hud.card(parent)
-        local body
-        local toggle = Hud.toggle(card.body, LABELS[kind], nil, sends(kind), function(on)
-            local index = table.find(cfg.send, LABELS[kind])
-            if on and not index then
-                table.insert(cfg.send, LABELS[kind])
-            elseif not on and index then
-                table.remove(cfg.send, index)
-            end
-            A.save()
-            body.Visible = on
-        end)
-        body = Hud.group(card.body, 10)
-        body.Visible = sends(kind)
-        cards[kind] = { toggle = toggle, body = body, icon = icon }
-        A.bind(function()
-            toggle:Set(sends(kind), false)
-            body.Visible = sends(kind)
-        end)
-        return body
+        local card = Hud.card(parent, LABELS[kind], icon)
+        A.cards["send_" .. kind] = function(text, tone)
+            Hud.set(card.note, "Text", text)
+            Hud.set(card.note, "TextColor3", Hud.color(tone))
+        end
+        return card.body
     end
 
     for _, kind in ipairs({ "points", "choco" }) do
         local info = cfg[kind]
-        local body = section(kind)
+        local body = section(kind, kind == "points" and "coins" or "candy")
         local amount
         local function arrange()
             if amount then
@@ -4617,7 +4697,7 @@ local function buildSendPanel(A, parent)
         arrange()
     end
 
-    local body = section("fruits")
+    local body = section("fruits", "apple")
     A.pickers.trade = Hud.picker(body, "Fruits", A.tradeFruits, cfg.trade, "types")
     Hud.picker(body, "Mutations", A.mutationNames, cfg.trade, "mutations")
     addChoice(A, body, cfg.trade, "match", { "Exact", "Contains Any" }, "Fruits With Several Mutations", "Exact needs every mutation selected. Contains Any needs one")
@@ -4630,6 +4710,13 @@ local function buildSendPanel(A, parent)
     addChoice(A, body, cfg.trade, "quantity", { "1", "Custom", "All" }, "How Many", "Locked and equipped fruits are always skipped", arrange)
     custom = addText(A, body, cfg.trade, "custom", nil, nil, "Number of fruits")
     arrange()
+
+    local last = #A.binds
+    function A.refreshSend()
+        for index = first, last do
+            pcall(A.binds[index])
+        end
+    end
 end
 
 local function buildTradePage(A)
@@ -4914,6 +5001,19 @@ local function setupUI(A)
             status, tone = "Pick someone below or type a username", "line"
         end
         put("target", player, status, tone)
+        for _, kind in ipairs(SEND_KINDS) do
+            local job, text, reason = A.jobs[kind], nil, nil
+            if not job and table.find(A.sendKinds(), kind) then
+                text, reason = A.describeSend(kind)
+            end
+            if job then
+                put("send_" .. kind, Logic.format(job.sent) .. " of " .. Logic.format(job.total) .. " sent", "good")
+            elseif text then
+                put("send_" .. kind, "Sends " .. (kind == "fruits" and text or text:match("^%S+")), "accent")
+            else
+                put("send_" .. kind, reason or "Not sent", reason and "warn" or "faint")
+            end
+        end
 
         local sending = next(A.jobs) ~= nil
         local detail
@@ -4927,11 +5027,16 @@ local function setupUI(A)
             end
             detail = table.concat(parts, ", ")
         else
-            local chosen = {}
+            local chosen, problem = {}, nil
             for _, kind in ipairs(A.sendKinds()) do
-                table.insert(chosen, kind == "fruits" and plural(A.filterEmpty(cfg.trade) and 0 or #A.collect(A.filterOf(cfg.trade), "trade"), "matching fruit") or LABELS[kind])
+                local text, reason = A.describeSend(kind)
+                if text then
+                    table.insert(chosen, text)
+                else
+                    problem = problem or LABELS[kind] .. ": " .. tostring(reason)
+                end
             end
-            detail = #chosen > 0 and "Will send: " .. table.concat(chosen, ", ") or "Choose what to send below"
+            detail = problem or #chosen > 0 and "Will send: " .. table.concat(chosen, ", ") or "Set up what to send below"
         end
         A.toggles.trade.status(sending and A.tradeStatus or A.tradeStatus == "Idle" and "Off" or A.tradeStatus, errorText or detail, errorText and "bad" or sending and "good" or "muted")
         local accepting = A.accept.request
@@ -5115,7 +5220,7 @@ function M.init(ctx)
     M.active = A
     setupConfig(A)
     setupHudBase(A)
-    setupHudShell(A, ctx.version or "v2.0.1")
+    setupHudShell(A, ctx.version or "v2.0.2")
     setupHudInputs(A)
     setupHudViews(A)
     setupData(A)
