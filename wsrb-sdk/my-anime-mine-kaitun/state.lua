@@ -107,6 +107,28 @@ function M.setStatus(text)
     pcall(api.set_status, clean)
 end
 
+-- Activity log: one readable line per thing the bot does. The same line is not repeated within half a minute.
+local lastLines = {}
+
+function M.log(text)
+    local line = tostring(text or ""):sub(1, 220)
+    local now = api.now()
+    if line == "" or (lastLines[line] and now - lastLines[line] < 30) then
+        return
+    end
+    for old, at in pairs(lastLines) do
+        if now - at >= 30 then
+            lastLines[old] = nil
+        end
+    end
+    lastLines[line] = now
+    print("[Kaitun] " .. line)
+end
+
+M.tapCount = 0
+-- What the bot is working towards, shown behind the zone progress in the status column.
+M.activity = ""
+
 function M.setInfo(text)
     local clean = tostring(text or ""):sub(1, 100)
     if clean == lastInfo then
@@ -214,21 +236,13 @@ function M.getMoney()
     return tonumber(mg.Money or mg.Cash) or 0
 end
 
-function M.getReservePct()
-    -- Kaitun Auto Mode uses 0% static reserve and protects Zone/Research cash dynamically
-    return 0
-end
-
+-- Part of the cash that optional miner levels may use; the rest is kept for zones, research and pickaxes.
 function M.computeSpendableMoney(money)
     local m = tonumber(money) or M.getMoney()
     if m <= 0 or m ~= m then
         return 0
     end
-    local pct = M.getReservePct()
-    if pct <= 0 then
-        return m
-    end
-    return math.max(0, m * (1 - pct / 100))
+    return m * (1 - DATA.KAITUN.RESERVE_PCT / 100)
 end
 
 function M.isControlEnabled(_remoteKey, fallbackSettingVal)

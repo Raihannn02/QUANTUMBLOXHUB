@@ -3,6 +3,7 @@
 local S = require("./state")
 local DATA = S.DATA
 local P = require("./planner")
+local KAITUN = DATA.KAITUN
 
 local F = {}
 
@@ -29,6 +30,10 @@ function F.formatZoneProgressStatus(mg)
         pct = 99
     end
     return string.format("Z%d → Z%d · PRG %d%%", curZ, curZ + 1, pct), string.format("%d%%", pct)
+end
+
+function F.withActivity(text)
+    return S.activity ~= "" and (text .. " | " .. S.activity) or text
 end
 
 local function listContainsCI(list, val)
@@ -198,6 +203,12 @@ local function travelToSellStand()
     return nearTarget()
 end
 
+function F.goToPlot()
+    S.setCooldown("go_plot", 20)
+    S.sendGameEvent("MineTeleport", "Plot")
+    S.travelSettledAt = api.now() + 1.5
+end
+
 local function runSellPass()
     if S.sellTravelActive then
         return
@@ -289,23 +300,6 @@ local function runSellPass()
     if #batch == 0 then
         return
     end
-    local stayAtStand = (true)
-        and (not false)
-        and (not isFreshBootstrapNeeded(mg))
-
-    -- Anti-Rejoin & Anti-Hub-Hop Flood (cheap-scripts):
-    -- 1. If already parked at Sell Stand (or inside Hub), sell immediately with zero teleport.
-    -- 2. If still at Plot on Z2+ with Cash > 0, avoid streaming the Hub map for tiny batches unless >= 180s elapsed.
-    local alreadyInHub = isParkedAtSellStand() or isInsideHubRegion()
-    local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
-    local sinceLastSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
-    if (not alreadyInHub) and S.getZoneNum(mg) >= 2 and S.getMoney() > 0 and (not isFreshBootstrapNeeded(mg)) then
-        local minBatch = stayAtStand and 25 or 120
-        if totalBefore < minBatch and sinceLastSell < 180 then
-            return
-        end
-    end
-
     local function countRemainingSellable(mgCheck)
         local rem = 0
         if wantOres and type(mgCheck.Ores) == "table" then
@@ -337,6 +331,7 @@ local function runSellPass()
     S.sellTravelActive = true
     pcall(api.hold_session, "selling ores", 20)
     S.setStatus("Selling Ores & Bag")
+    S.log(string.format("Going to the Sell Stand with %s items", S.formatNumber(totalBefore)))
     local okReach = travelToSellStand()
     if okReach then
         local cashBefore = S.getMoney()
@@ -359,21 +354,48 @@ local function runSellPass()
             S.lastSellSuccessAt = api.now()
             api.remember("qbx_last_sell_ts", tostring(math.floor(api.time())))
             S.setStat("OresSold", S.oresSoldCount)
+            S.log(string.format("Sold %s items for $%s, cash $%s. Back to the plot", S.formatNumber(soldDelta), S.formatNumber(math.max(0, cashAfter - cashBefore)), S.formatNumber(cashAfter)))
         else
-            S.setCooldown("auto_sell", 35)
-        end
-        if not stayAtStand then
-            S.sendGameEvent("MineTeleport", "Plot")
-            S.travelSettledAt = api.now() + 1.5
+            S.log("The Sell Stand did not take the items, trying again later")
         end
     else
-        S.setCooldown("auto_sell", 35)
+        S.log("Could not reach the Sell Stand, trying again later")
     end
+    F.goToPlot()
     pcall(api.hold_session, "", 0)
     S.sellTravelActive = false
     local stText, prgLbl = F.formatZoneProgressStatus(S.getMineGame())
     S.setStat("NextPRG", prgLbl)
-    S.setStatus(stText)
+    S.setStatus(F.withActivity(stText))
+end
+
+-- Logs who joined the crew since the last look.
+local lastCrew = nil
+local function logCrewChanges(mg)
+    if type(mg.Holders) ~= "table" then
+        return
+    end
+    local crew = {}
+    for key, hv in pairs(mg.Holders) do
+        if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+            crew[key] = hv.CharName
+        end
+    end
+    if lastCrew then
+        local changes = {}
+        for key, name in pairs(crew) do
+            if lastCrew[key] ~= name then
+                table.insert(changes, tostring(key) .. " " .. name)
+            end
+        end
+        if #changes > 0 then
+            table.sort(changes)
+            S.log("New miners equipped: " .. table.concat(changes, ", "))
+        end
+    end
+    if next(crew) ~= nil then
+        lastCrew = crew
+    end
 end
 
 local function hasBetterMinerAvailable(mg)
@@ -457,6 +479,7 @@ local function runEquipAcesPass(mg)
         end
         if cand.score > curSc then
             S.sendGameEvent("MineAceSet", slotIdx, cand.key, "bag")
+            S.log(string.format("Equipped ace %s in slot %d", (S.parseCharStack(cand.key)), slotIdx))
             idx = idx + 1
             api.wait(0.25)
         end
@@ -515,6 +538,7 @@ local function runEquipPickaxesPass()
         rem[op.name] = op.count
     end
     local equippedAny = 0
+    local given = {}
     for _, h in ipairs(holders) do
         local best = nil
         for _, op in ipairs(ownedPool) do
@@ -530,11 +554,15 @@ local function runEquipPickaxesPass()
                 worn[h.cur] = math.max(0, (worn[h.cur] or 1) - 1)
                 worn[best.name] = (worn[best.name] or 0) + 1
                 S.sendGameEvent("MineEquipPickaxe", h.key, best.name)
+                given[best.name] = (given[best.name] or 0) + 1
                 equippedAny = equippedAny + 1
                 if equippedAny >= 8 then break end
                 api.wait(0.16)
             end
         end
+    end
+    for name, count in pairs(given) do
+        S.log(string.format("Equipped %s on %d miner%s", name, count, count == 1 and "" or "s"))
     end
 end
 
@@ -578,6 +606,7 @@ local function runEquipEnchantsPass(mg)
         if best and best.tier > curTier and not S.isCooling("eench:" .. hk) then
             S.setCooldown("eench:" .. hk, 10)
             S.sendGameEvent("MineEquipEnchant", hk, best.name)
+            S.log(string.format("Equipped enchant %s on %s", best.name, tostring(hk)))
             best.count = best.count - 1
             enchEquipped = enchEquipped + 1
             if enchEquipped >= 4 then break end
@@ -619,6 +648,7 @@ local function runEquipGearPass(mg)
                 for _, sg in ipairs(gearPool) do
                     if sg.count > 0 then
                         S.sendGameEvent("MineEquipGear", hk, sIdx, sg.name)
+                        S.log(string.format("Equipped gear %s on %s", sg.name, tostring(hk)))
                         sg.count = sg.count - 1
                         gearEquipped = gearEquipped + 1
                         if gearEquipped >= 4 then return end
@@ -677,6 +707,7 @@ local function runEventsClaimPass(mg)
         end
     end
     if claimedAny then
+        S.log("Claiming event rewards")
         -- Refresh MineEventsState shortly after claiming so Claimed/Got flags stay authoritative
         S.setCooldown("event_open", 8)
     end
@@ -739,6 +770,9 @@ local function runRewardsPass()
         if mg.Mailbox ~= d2.Mailbox then
             processMailboxContainer(mg.Mailbox)
         end
+        if claimedMail then
+            S.log("Claiming mailbox rewards")
+        end
         S.setCooldown("claim_mail", claimedMail and 8 or 90)
     end
     if true and not S.isCooling("claim_dq") then
@@ -763,6 +797,9 @@ local function runRewardsPass()
                 end
             end
         end
+        if claimedDq then
+            S.log("Claiming daily quest rewards")
+        end
         S.setCooldown("claim_dq", claimedDq and 8 or 90)
     end
     if true and not S.isCooling("daily_spin") then
@@ -773,6 +810,11 @@ local function runRewardsPass()
         if nextAt <= nowUnix or extraSpins > 0 then
             S.sendGameEvent("MineDailySpin")
             S.setCooldown("daily_spin", extraSpins > 1 and 4 or 90)
+            api.wait(0.6)
+            local after = type(S.getMineGame().DailySpin) == "table" and S.getMineGame().DailySpin or {}
+            if (tonumber(after.NextAt or after.nextAt) or 0) > nextAt then
+                S.log("Used the free daily spin")
+            end
         else
             S.setCooldown("daily_spin", math.min(600, math.max(30, nextAt - nowUnix + 5)))
         end
@@ -786,6 +828,14 @@ local function runRewardsPass()
         local claimedMap = type(mg.IndexRewards) == "table" and mg.IndexRewards
             or (type(mg.IndexClaimed) == "table" and mg.IndexClaimed)
             or {}
+        local function countClaimed(tbl)
+            local n = 0
+            for _, v in pairs(type(tbl) == "table" and tbl or {}) do
+                n = n + (v == true and 1 or type(v) == "table" and countClaimed(v) or 0)
+            end
+            return n
+        end
+        local claimedBefore = countClaimed(mg.IndexRewards)
         local sentIdx = 0
         if type(discMap) == "table" then
             local totalFound = 0
@@ -858,6 +908,10 @@ local function runRewardsPass()
                 end
             end
         end
+        local newClaims = countClaimed(S.getMineGame().IndexRewards) - claimedBefore
+        if newClaims > 0 then
+            S.log(string.format("Claimed %d index reward%s", newClaims, newClaims == 1 and "" or "s"))
+        end
         S.setCooldown("claim_index", sentIdx > 0 and 4 or 60)
     end
     if true and not S.isCooling("event_claim") then
@@ -885,6 +939,9 @@ local function runRewardsPass()
                     api.wait(0.3)
                 end
             end
+        end
+        if claimedAny then
+            S.log("Claiming Infinity Trial rewards")
         end
         S.setCooldown("trial_claim", claimedAny and 8 or 25)
     end
@@ -921,6 +978,7 @@ local function runRewardsPass()
                 S.setCooldown("trial_start", math.min(300, math.max(15, secsToReset + 2)))
             else
                 S.sendGameEvent("MineTrialStart")
+                S.log("Started today's Infinity Trial")
                 S.smartTrialDoneDay = dayIdx
                 api.remember("qbx_trial_done_day", tostring(dayIdx))
                 S.setCooldown("trial_start", 120)
@@ -929,12 +987,14 @@ local function runRewardsPass()
     end
     if true and not S.isCooling("codes") then
         S.setCooldown("codes", 300)
+        local codesSent = 0
         local redeemed = type(d2.RedeemedCodes) == "table" and d2.RedeemedCodes or {}
         if type(d2.Codes) == "table" then
             for k, v in pairs(d2.Codes) do
                 local cname = type(v) == "string" and v or (type(v) == "table" and (v.Code or k)) or (type(k) == "string" and k or nil)
                 if type(cname) == "string" and cname ~= "" and not redeemed[cname] and not S.sessionRedeemedCodes[string.lower(cname)] then
                     S.sessionRedeemedCodes[string.lower(cname)] = true
+                    codesSent = codesSent + 1
                     S.sendGameEvent("UseCode", cname)
                     api.wait(0.45)
                 end
@@ -947,42 +1007,70 @@ local function runRewardsPass()
             for _, cname in ipairs(DATA.BUILTIN_CODES) do
                 if not redeemed[cname] and not S.sessionRedeemedCodes[string.lower(cname)] then
                     S.sessionRedeemedCodes[string.lower(cname)] = true
+                    codesSent = codesSent + 1
                     S.sendGameEvent("UseCode", cname)
                     api.wait(0.45)
                 end
             end
         end
+        if codesSent > 0 then
+            S.log(string.format("Tried %d reward code%s", codesSent, codesSent == 1 and "" or "s"))
+        end
     end
 end
 
-function F.stepFast()
-    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
+local lastFocusIdx = nil
+local lastFocusAt = 0
+
+-- Sends the whole crew to a Colossus, motherlode or other special rock while one stands on the plot.
+local function focusSpecialRock(mg)
+    local node, idx = pickRockNode("special")
+    if not node or not isSpecialRock(node) then
+        lastFocusIdx = nil
         return
     end
-    local mgFast = S.getMineGame()
-    local wantTap = false or isFreshBootstrapNeeded(mgFast)
-    if wantTap and not S.sellTravelActive then
-        if (S.travelSettledAt or 0) > api.now() then
-            return
+    local now = api.now()
+    if idx == lastFocusIdx and now - lastFocusAt < 4 then
+        return
+    end
+    local keys = {}
+    for key, hv in pairs(type(mg.Holders) == "table" and mg.Holders or {}) do
+        if type(key) == "string" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+            table.insert(keys, key)
         end
-        local okHub, attrHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
-        if okHub and attrHub == true then
-            return
-        end
-        local tapTarget = tostring("lowest_hp")
-        local node = pickRockNode(tapTarget)
-        if not node then
-            return
-        end
-        local okHp, curHp = pcall(api.get_attribute, node, "NodeHP")
-        if not okHp or (tonumber(curHp) or 0) <= 0 then
-            return
-        end
-        local cd = node:child("NodeClick")
-        if cd then
-            pcall(api.click, cd)
-            S.bumpActions()
-        end
+    end
+    if #keys == 0 then
+        return
+    end
+    table.sort(keys)
+    if idx ~= lastFocusIdx then
+        S.log("Special rock on the plot, the whole crew is mining it")
+    end
+    lastFocusIdx, lastFocusAt = idx, now
+    S.sendGameEvent("MineFocusMany", keys, idx)
+end
+
+local nextFocusCheck = 0
+
+-- Taps the rock with the lowest health; only possible on the own plot.
+function F.stepFast()
+    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) or S.sellTravelActive then
+        return
+    end
+    if (S.travelSettledAt or 0) > api.now() or isInsideHubRegion() then
+        return
+    end
+    local mg = S.getMineGame()
+    if mg.TutorialDone == true and api.now() >= nextFocusCheck then
+        nextFocusCheck = api.now() + 1.5
+        focusSpecialRock(mg)
+    end
+    local node = pickRockNode("lowest_hp")
+    local detector = node and node:child("NodeClick")
+    if detector then
+        pcall(api.click, detector)
+        S.tapCount = S.tapCount + 1
+        S.bumpActions()
     end
 end
 
@@ -996,14 +1084,18 @@ function F.stepSlow()
 
     if true and mg.TutorialDone ~= true and not S.isCooling("tutorial") then
         S.setCooldown("tutorial", freshBoot and 8 or 20)
+        S.log("Finishing the tutorial")
         S.sendGameEvent("MineTutorialDone", "complete")
         api.wait(0.35)
         S.sendGameEvent("MineTutorialGoalsDone")
     end
 
     if true and not S.sellTravelActive and not S.isCooling("take_chest") then
-        local sec = freshBoot and 8 or math.max(5, math.min(60, tonumber(S.getControlVal("takeChestIntervalSec", 15)) or 15))
+        local sec = freshBoot and 8 or KAITUN.TAKE_EVERY
         if freshBoot or hasChestLoot(mg) or not next(mg.Pickaxes or {}) then
+            if hasChestLoot(mg) then
+                S.log("Taking the loot out of the chest")
+            end
             S.sendGameEvent("MineTakeChest")
             api.wait(0.35)
             mg = S.getMineGame()
@@ -1040,29 +1132,30 @@ function F.stepSlow()
     end
 
     local tutorialBlockingSell = true and mg.TutorialDone ~= true
-    if not tutorialBlockingSell and (true or true or true) then
-        if not S.isCooling("auto_sell") then
-            local cfgIv = math.max(15, math.min(300, tonumber(120) or 120))
-            local isZ1Zero = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
-            local parkedInHub = isParkedAtSellStand() or isInsideHubRegion()
-            -- When already parked at Sell Stand / inside Hub (no MineTeleport, no streaming cost), sell every 15s so Cash compounds faster
-            local iv = isZ1Zero and 15 or (parkedInHub and math.min(cfgIv, 15) or cfgIv)
-            -- Staggered Anti-Rejoin Stream Guard: wait 45-70s after join before Hub teleport so mass restarts stay at 1.0 tab
-            local okUidS, uidS = pcall(api.get, S.lp, "UserId")
-            local joinGrace = 45 + (math.abs(math.floor(tonumber(uidS) or 0)) % 26)
-            local sessionAge = api.now() - (S.sessionStartedAt or 0)
-            local lastSellUnix = tonumber(api.recall("qbx_last_sell_ts")) or 0
-            local elapsedSinceSell = (lastSellUnix > 0) and math.max(0, api.time() - lastSellUnix) or 999999
-            if (not isZ1Zero) and (not parkedInHub) and sessionAge < joinGrace then
-                S.setCooldown("auto_sell", math.max(5, joinGrace - sessionAge))
-            elseif (not isZ1Zero) and (not parkedInHub) and elapsedSinceSell < cfgIv then
-                S.setCooldown("auto_sell", math.max(10, cfgIv - elapsedSinceSell))
-            else
-                S.setCooldown("auto_sell", iv)
-                pcall(runSellPass)
-                S.sellTravelActive = false
+    if not tutorialBlockingSell and not S.isCooling("auto_sell") then
+        -- One trip about every 40 seconds, also across rejoins. The first one after a join waits 15-30 seconds
+        -- so accounts that start together do not all load the Hub at once.
+        local needsCash = freshBoot or (S.getZoneNum(mg) == 1 and S.getMoney() <= 0)
+        local okUid, uid = pcall(api.get, S.lp, "UserId")
+        local joinGrace = 15 + (math.abs(math.floor(okUid and tonumber(uid) or 0)) % 16)
+        local lastSell = tonumber(api.recall("qbx_last_sell_ts")) or 0
+        local wait = math.max(joinGrace - (api.now() - (S.sessionStartedAt or 0)), KAITUN.SELL_EVERY - math.max(0, api.time() - lastSell))
+        if needsCash or wait <= 0 then
+            S.setCooldown("auto_sell", needsCash and 15 or KAITUN.SELL_EVERY)
+            local okSell, sellErr = pcall(runSellPass)
+            S.sellTravelActive = false
+            if not okSell then
+                S.log("Selling failed: " .. tostring(sellErr))
             end
+        else
+            S.setCooldown("auto_sell", math.max(1, wait))
         end
+    end
+
+    -- Mining and tapping happen on the plot: leave the Hub when a join or a trip ended there.
+    if not S.sellTravelActive and not S.isCooling("go_plot") and isInsideHubRegion() then
+        S.log("Returning to the plot")
+        F.goToPlot()
     end
 
     -- Zone first, then research / pickaxes / levels / slots by payback time (see planner.lua)
@@ -1070,56 +1163,33 @@ function F.stepSlow()
     P.spend()
     P.learnZone()
 
-    -- Use Free Summon Scrolls ONLY (strict 0-Gems circuit breaker; uses x10 batch when >= 10 scrolls available!)
-    if mg.TutorialDone == true and not S.sellTravelActive and not S.isCooling("free_summon") then
-        local scrollsNow = math.floor(tonumber(mg.SummonScrolls) or 0)
-        if scrollsNow >= 1 then
-            local summonedAny = false
-            for _ = 1, 2 do
-                local mgBeforeSum = S.getMineGame()
-                local sBefore = math.floor(tonumber(mgBeforeSum.SummonScrolls) or 0)
-                local gBefore = tonumber(mgBeforeSum.Gems) or 0
-                if sBefore < 1 then
-                    break
-                end
-                local batchQty = (sBefore >= 10) and 10 or 1
-                S.sendGameEvent("MineSummon", batchQty)
-                api.wait(0.65)
-                local mgAfterSum = S.getMineGame()
-                local sAfter = math.floor(tonumber(mgAfterSum.SummonScrolls) or sBefore)
-                local gAfter = tonumber(mgAfterSum.Gems) or gBefore
-                if gAfter < gBefore then
-                    -- Strict 0-Gem safety stop
-                    S.setCooldown("free_summon", 180)
-                    break
-                end
-                if sAfter >= sBefore then
-                    -- If x10 isn't unlocked yet on early zone, fall back cleanly to x1
-                    if batchQty == 10 then
-                        S.sendGameEvent("MineSummon", 1)
-                        api.wait(0.65)
-                        local mgFb = S.getMineGame()
-                        local sFb = math.floor(tonumber(mgFb.SummonScrolls) or sBefore)
-                        local gFb = tonumber(mgFb.Gems) or gBefore
-                        if gFb < gBefore or sFb >= sBefore then
-                            S.setCooldown("free_summon", 120)
-                            break
-                        end
-                    else
-                        S.setCooldown("free_summon", 120)
-                        break
-                    end
-                end
-                summonedAny = true
+    -- Roll Enchanted Dice until one enchant of the target tier or better is owned
+    if mg.TutorialDone == true and not S.isCooling("roll_enchant") then
+        S.setCooldown("roll_enchant", 12)
+        local function bestTier(g)
+            local best = 0
+            for _, name in pairs(type(g.Enchants) == "table" and g.Enchants or {}) do
+                best = math.max(best, DATA.ENCHANT_ORDER[string.lower(tostring(name))] or 0)
             end
-            if summonedAny then
-                -- Immediately trigger Best Miner equip & Index Gem reward scan
-                S.cooldowns["equip_best"] = nil
-                S.cooldowns["claim_index"] = nil
-                S.setCooldown("free_summon", 3)
+            for name, qty in pairs(type(g.EnchantItems) == "table" and g.EnchantItems or {}) do
+                if (tonumber(qty) or 0) > 0 then
+                    best = math.max(best, DATA.ENCHANT_ORDER[string.lower(tostring(name))] or 0)
+                end
             end
-        else
-            S.setCooldown("free_summon", 45)
+            return best
+        end
+        local dice = tonumber(mg.EnchantDice) or 0
+        if dice >= 1 and bestTier(mg) < DATA.ENCHANT_ORDER[KAITUN.ENCHANT_TARGET] then
+            S.sendGameEvent("MineRollEnchant", 1, nil)
+            api.wait(0.8)
+            local left = tonumber(S.getMineGame().EnchantDice) or 0
+            if left < dice then
+                S.log(string.format("Rolled an enchant for Surging or better, %d dice left", left))
+                S.setCooldown("roll_enchant", 4.5)
+                S.cooldowns["equip_enchants"] = nil
+            else
+                S.setCooldown("roll_enchant", 120)
+            end
         end
     end
 
@@ -1141,7 +1211,7 @@ function F.stepSlow()
     end
 
     if true and not S.sellTravelActive and not S.isCooling("equip_best") then
-        local iv = freshBoot and 5 or math.max(5, math.min(120, tonumber(S.getControlVal("equipBestIntervalSec", 15)) or 15))
+        local iv = freshBoot and 5 or KAITUN.EQUIP_EVERY
         S.setCooldown("equip_best", iv)
         -- Always run authoritative server MineEquipBest whenever bag has characters or during fresh bootstrap
         if freshBoot or (type(mg.Characters) == "table" and next(mg.Characters) ~= nil) or hasBetterMinerAvailable(mg) then
@@ -1182,8 +1252,23 @@ function F.stepSlow()
         S.setCooldown("colossus", 12)
     end
 
+    logCrewChanges(S.getMineGame())
     runRewardsPass()
     S.flushActions()
+
+    if not S.isCooling("log_summary") then
+        S.setCooldown("log_summary", 60)
+        local g = S.getMineGame()
+        local miners = 0
+        for _, hv in pairs(type(g.Holders) == "table" and g.Holders or {}) do
+            if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                miners = miners + 1
+            end
+        end
+        local _, progress = F.formatZoneProgressStatus(g)
+        local rate = P.incomeRate and P.incomeRate > 0 and string.format(" (+$%s/min)", S.formatNumber(P.incomeRate * 60)) or ""
+        S.log(string.format("Mining Zone %d with %d miners | progress %s | cash $%s%s | %d taps", P.highestZone(g), miners, progress, S.formatNumber(S.getMoney()), rate, S.tapCount))
+    end
 end
 
 return F

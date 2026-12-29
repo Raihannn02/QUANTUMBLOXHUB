@@ -193,6 +193,7 @@ end
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
+S.log("v2.1 started, loading the account data")
 
 -- 3. Wait for Server Readiness (Workspace.CanLoad + RequestData.JoinHandlerReady) Before Handshake
 api.spawn(function()
@@ -289,7 +290,7 @@ local function updateWsrbTrackStats()
 
     local stText, prgLbl = F.formatZoneProgressStatus(mg)
     S.setStat("NextPRG", prgLbl)
-    S.setStatus(stText)
+    S.setStatus(F.withActivity(stText))
     S.setInfo(string.format("%s | Gems %s | Dice %d | Scrolls %d", cashDisp, S.formatNumber(gems), dice, scrolls))
 end
 
@@ -308,8 +309,13 @@ while not (S.dataReady and S.handshakeDone) and (api.now() - waitReadyStart) < 3
     api.wait(0.25)
 end
 pcall(updateWsrbTrackStats)
+if S.dataReady then
+    S.log(string.format("Joined: %s, cash $%s", (F.formatZoneProgressStatus()), S.formatNumber(S.getMoney())))
+else
+    S.log("The game has not sent the account data yet, still waiting")
+end
 
--- 6. Execution Loops (Fast Tap Loop with human-like jitter + Slow Automation Coordinator + Gentle Anti-Idle)
+-- 6. Execution Loops (Fast Tap Loop + Slow Automation Coordinator + Gentle Anti-Idle)
 api.spawn(function()
     while true do
         api.wait(540)
@@ -327,17 +333,13 @@ api.spawn(function()
     while true do
         local ok, err = pcall(F.stepSlow)
         if not ok then
-            print("[QBX-SDK] Step error: " .. tostring(err))
+            S.log("Step error: " .. tostring(err))
         end
         api.wait(2.5)
     end
 end)
 
 while true do
-    if F.isFreshBootstrapNeeded() then
-        pcall(F.stepFast)
-        api.wait(0.9)
-    else
-        api.wait(15.0)
-    end
+    pcall(F.stepFast)
+    api.wait(DATA.KAITUN.TAP_EVERY)
 end

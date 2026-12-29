@@ -17,6 +17,7 @@ P.powerBlocked = false
 P.incomeRate = nil
 
 local MAX_AHEAD = 12
+local KAITUN = DATA.KAITUN
 local ROLL_SECONDS = 0.35
 
 -- ---------------------------------------------------------------- zones
@@ -35,7 +36,7 @@ local function addZone(n)
     local prev, prev2 = "Z" .. tostring(n - 1), "Z" .. tostring(n - 2)
     DATA.ZONE_KEYS[n] = zk
     DATA.ZONE_COSTS[zk] = DATA.ZONE_COSTS[prev] * (DATA.ZONE_COSTS[prev] / DATA.ZONE_COSTS[prev2])
-    for _, key in ipairs({ "dmg", "lv", "spd", "mine", "mut", "hp" }) do
+    for _, key in ipairs({ "dmg", "lv", "spd", "mine", "mut", "hp", "tapCost", "tapDmg" }) do
         extrapolate(ECON[key], n)
     end
     for _, key in ipairs({ "grow", "knee", "late", "over", "cap", "mutDensity", "hpStep" }) do
@@ -43,7 +44,7 @@ local function addZone(n)
     end
     learned[zk] = true
     stale[prev] = true
-    print("[QBX-SDK] New zone detected: " .. zk)
+    S.log("New zone found in the game: " .. zk)
 end
 
 function P.detectZones(mg)
@@ -139,6 +140,15 @@ local function pickMult(name)
         end
     end
     return 1
+end
+
+-- Highest mutation a miner is rolled to: Bronze on M1-M9, more only when a MinePower gate needs it.
+local function mutationLimit(m, lifted)
+    if lifted then
+        return MUTATION_RANK.unreal
+    end
+    local slot = tonumber(m.key:match("%d+")) or 99
+    return slot <= KAITUN.MUTATION_SLOTS and MUTATION_RANK[KAITUN.MUTATION_TARGET] or 0
 end
 
 local function readCrew(mg)
@@ -256,6 +266,7 @@ local function zoneModel(w)
         shares[i] = shares[i] / sum
     end
     return {
+        rockHp = hp,
         hp = hp / (w.powerScale * (1 + 0.1 * eff("Force")) * (1 + 0.12 * eff("Crit")) * (1 + 0.015 * eff("Awaken"))),
         shares = shares,
         swing = 1.2 / (1 + 0.04 * eff("Tempo")),
@@ -276,8 +287,22 @@ local function minerRate(z, power, mine, spd)
     return 1 / (hits * z.swing / (1 + 0.1 * (mine - 1)) + 0.6 + 12 / (15 + spd))
 end
 
-local function crewRate(z, crew)
-    local rate = 0
+-- Rocks per second from the bot's own taps (it taps the weakest rock; about 6 of 40 seconds go to the sell trip).
+local function tapRate(z, level)
+    if level < 1 then
+        return 0
+    end
+    local n = math.min(#ECON.tapDmg, math.floor((level - 1) / 3) + 1)
+    local damage = ECON.tapDmg[n] * 2.4 ^ ((level - 1) % 3)
+    local hits = 0
+    for i, rock in ipairs(ROCKS) do
+        hits = hits + z.shares[i] * math.max(1, z.rockHp * rock.hp / damage)
+    end
+    return 0.85 / (hits * KAITUN.TAP_EVERY)
+end
+
+local function crewRate(z, crew, tapLevel)
+    local rate = tapRate(z, tapLevel)
     for _, m in ipairs(crew) do
         m.rate = minerRate(z, m.power, m.mine, m.spd)
         rate = rate + m.rate
@@ -356,7 +381,7 @@ local function researchOptions(mg, w, crew, options)
                 if not gains[node.fam] then
                     w.lv[node.fam] = lv + 1
                     local z = zoneModel(w)
-                    local rate = 0
+                    local rate = tapRate(z, w.tapLevel)
                     for _, m in ipairs(crew) do
                         rate = rate + minerRate(z, m.power, m.mine, m.spd)
                     end
@@ -408,7 +433,7 @@ local function mutationOptions(mg, w, crew, seconds, options)
         if not m.fixed and m.knownRank and not S.isCooling("mut:" .. m.key) then
             local price = P.rollCost(mg, m)
             local best = nil
-            for rank = math.max(m.rank + 1, MUTATION_RANK.diamond), MUTATION_RANK.unreal do
+            for rank = m.rank + 1, mutationLimit(m, false) do
                 local goal = DATA.MUTATIONS[rank]
                 local rolls = 1 / goal.share
                 if rolls * ROLL_SECONDS <= seconds * 0.25 then
@@ -460,7 +485,8 @@ local function pickaxeOptions(mg, w, crew, options)
             if asGood >= #crew then
                 return
             end
-            local left = stockLeft(p.name)
+            local full = (tonumber(owned[p.name]) or 0) >= KAITUN.PICKAXE_MAX
+            local left = full and 0 or stockLeft(p.name)
             local coolKey = "buy:" .. p.name
             if (left == nil or left > 0) and not S.isCooling(coolKey) then
                 -- The new pickaxe goes to the strongest miner that holds a weaker one.
@@ -488,13 +514,24 @@ local function slotOptions(mg, w, crew, options)
         local gain = incomeOf(w.zone, w.rate + weakest.rate) / w.income - 1
         table.insert(options, { kind = "slot", cost = price, gain = gain, index = indexOf(price, math.max(gain, 0.05)), coolKey = "buy_slot" })
     end
+    -- Tap power: worth it while the bot's own taps still matter, and always when it is pocket money.
+    local n = math.floor((w.tapLevel - 1) / 3) + 1
+    if n <= P.highestZone(mg) and ECON.tapCost[n] and not S.isCooling("buy_tap") then
+        local cost = ECON.tapCost[n] * 4 ^ ((w.tapLevel - 1) % 3)
+        local gain = incomeOf(w.zone, w.rate - tapRate(w.zone, w.tapLevel) + tapRate(w.zone, w.tapLevel + 1)) / w.income - 1
+        if cost <= S.getMoney() * 0.002 then
+            gain = math.max(gain, 0.01)
+        end
+        table.insert(options, { kind = "tap", cost = cost, gain = gain, index = indexOf(cost, gain), lv = w.tapLevel, coolKey = "buy_tap" })
+    end
     if mg.PlotExpanded ~= true and P.highestZone(mg) >= 11 and not S.isCooling("expand_plot") then
         table.insert(options, { kind = "plot", cost = ECON.plot, gain = 0.1, index = indexOf(ECON.plot, 0.1), coolKey = "expand_plot" })
     end
 end
 
 -- Cheapest way to the MinePower a research gate asks for: returns its cost and its first purchase.
-local function planPower(mg, w, crew, options, need, lifted)
+-- Stage 1 keeps the damage level limit and the mutation target, 2 rolls past the target, 3 passes the level limit too.
+local function planPower(mg, w, crew, options, need, stage)
     local power, spent, first = w.power, 0, nil
     if power <= 0 then
         return nil
@@ -502,7 +539,7 @@ local function planPower(mg, w, crew, options, need, lifted)
     local sim = {}
     for _, m in ipairs(crew) do
         sim[m.key] = {
-            power = m.power * w.powerScale, lv = m.lv, rank = m.rank, limit = damageLimit(m, lifted),
+            power = m.power * w.powerScale, lv = m.lv, rank = m.rank, limit = damageLimit(m, stage >= 3), top = mutationLimit(m, stage >= 2),
             canLevel = not m.fixed and not S.isCooling("upg:" .. m.key .. ":Damage"),
             roll = not m.fixed and m.knownRank and mg.TutorialDone == true and not S.isCooling("mut:" .. m.key) and P.rollCost(mg, m) or nil,
         }
@@ -534,7 +571,7 @@ local function planPower(mg, w, crew, options, need, lifted)
                 end
             end
             if s.roll then
-                for rank = math.max(s.rank + 1, MUTATION_RANK.diamond), MUTATION_RANK.unreal do
+                for rank = stage >= 2 and math.max(s.rank + 1, MUTATION_RANK.diamond) or s.rank + 1, s.top do
                     local goal = DATA.MUTATIONS[rank]
                     -- Rolling also takes time, worth the income of those seconds.
                     local cost = (s.roll + ROLL_SECONDS * (P.incomeRate or 0)) / goal.share
@@ -570,10 +607,12 @@ local function resolveGates(mg, w, crew, options)
     for i = #options, 1, -1 do
         local o = options[i]
         if o.needPower then
-            local cost, first = planPower(mg, w, crew, options, o.needPower, false)
-            if not first then
-                -- Every miner is at the user's level limit and out of mutations: only then the limit is passed.
-                cost, first = planPower(mg, w, crew, options, o.needPower, true)
+            local cost, first
+            for stage = 1, 3 do
+                cost, first = planPower(mg, w, crew, options, o.needPower, stage)
+                if first then
+                    break
+                end
             end
             if first then
                 o.first = first
@@ -591,6 +630,97 @@ local function resolveGates(mg, w, crew, options)
 end
 
 -- ---------------------------------------------------------------- buying
+
+-- Purchases are collected and written to the log as one line every few seconds.
+local journal = {}
+local journalOrder = {}
+local journalAt = 0
+
+local function note(key, from, to, text)
+    local e = journal[key]
+    if not e then
+        e = { from = from }
+        journal[key] = e
+        table.insert(journalOrder, key)
+    end
+    e.to = to
+    e.count = (e.count or 0) + 1
+    e.text = text
+end
+
+local function flushJournal()
+    if #journalOrder == 0 or api.now() - journalAt < 12 then
+        return
+    end
+    journalAt = api.now()
+    local parts = {}
+    for i, key in ipairs(journalOrder) do
+        if i > 6 then
+            table.insert(parts, "+" .. tostring(#journalOrder - 6) .. " more")
+            break
+        end
+        local e = journal[key]
+        table.insert(parts, e.text(e))
+    end
+    journal, journalOrder = {}, {}
+    S.log("Upgraded: " .. table.concat(parts, ", "))
+end
+
+local FAMILY_NAME = {}
+for name, fam in pairs(TREES.FAMILY) do
+    FAMILY_NAME[fam] = name
+end
+
+local function levelText(name)
+    return function(e)
+        return string.format("%s %d->%d", name, e.from, e.to)
+    end
+end
+
+local STAT_NAME = { Damage = "damage", Speed = "speed", MineSpeed = "mining" }
+
+local function title(name)
+    return (name:gsub("^%l", string.upper))
+end
+
+local function optionName(o)
+    if o.kind == "research" then
+        return string.format("%s research %s %d", o.zk, FAMILY_NAME[o.node.fam] or o.node.fam, o.lv + 1)
+    elseif o.kind == "level" then
+        return string.format("%s %s level %d", o.miner.key, STAT_NAME[o.stat], o.lv + 1)
+    elseif o.kind == "pickaxe" then
+        return o.pick.name
+    elseif o.kind == "mutation" then
+        return string.format("%s mutation %s", o.miner.key, title(DATA.MUTATIONS[o.goal].name))
+    elseif o.kind == "slot" then
+        return "a new miner slot"
+    elseif o.kind == "tap" then
+        return string.format("tap level %d", o.lv + 1)
+    end
+    return "the plot expansion"
+end
+
+-- Tells the log and the status column what the cash is being saved for.
+local goalAt = -math.huge
+local goalName = ""
+local function noteGoal(name, cost)
+    local now = api.now()
+    S.activity = "Saving for " .. name
+    if name == goalName and now - goalAt < 120 or now - goalAt < 20 then
+        return
+    end
+    local cash = S.getMoney()
+    if cash >= cost then
+        return
+    end
+    goalName, goalAt = name, now
+    local eta = ""
+    if P.incomeRate and P.incomeRate > 0 and cost > cash then
+        local minutes = (cost - cash) / P.incomeRate / 60
+        eta = minutes < 1 and ", under 1 min" or minutes < 600 and string.format(", about %d min", math.ceil(minutes)) or ""
+    end
+    S.log(string.format("Saving for %s: $%s / $%s%s", name, S.formatNumber(cash), S.formatNumber(cost), eta))
+end
 
 local function waitFor(check, seconds)
     local deadline = api.now() + seconds
@@ -625,7 +755,10 @@ local function buyResearch(o)
         return famLevel(zoneSkills(S.getMineGame(), o.zk), o.node.fam)
     end
     local ok = waitFor(function() return level() >= o.lv + count end, 1.2) or level() > o.lv
-    if not ok then
+    if ok then
+        local name = FAMILY_NAME[o.node.fam] or o.node.fam
+        note("res:" .. o.zk .. o.node.fam, o.lv, level(), levelText(o.zk .. " research " .. name))
+    else
         S.setCooldown(o.coolKey, 15)
     end
     return ok
@@ -653,7 +786,9 @@ local function buyLevels(o, budgetIndex)
         return type(hv) == "table" and tonumber(hv[LEVEL_FIELD[o.stat]]) or 0
     end
     local ok = waitFor(function() return level() >= o.lv + count end, 1.2) or level() > o.lv
-    if not ok then
+    if ok then
+        note(o.coolKey, o.lv, level(), levelText(o.miner.key .. " " .. STAT_NAME[o.stat]))
+    else
         S.setCooldown(o.coolKey, 45)
     end
     return ok
@@ -669,6 +804,9 @@ local function buyPickaxe(o)
     local ok = waitFor(function() return have() > before end, 1.2)
     S.setCooldown(o.coolKey, ok and 0 or 45)
     if ok then
+        note(o.coolKey, before, have(), function(e)
+            return string.format("%dx %s", e.count, o.pick.name)
+        end)
         S.cooldowns["equip_pickaxes"] = nil
     end
     return ok
@@ -679,6 +817,7 @@ local function buyOnce(o, event, changed)
     local ok = waitFor(changed, 1.2)
     S.setCooldown(o.coolKey, ok and 2 or 120)
     if ok then
+        S.log(string.format("Bought %s for $%s", optionName(o), S.formatNumber(o.cost)))
         S.cooldowns["equip_best"] = nil
     end
     return ok
@@ -705,6 +844,9 @@ local function rollMutation(o)
             S.setCooldown(o.coolKey, 30)
             return false
         end
+        note(o.coolKey, name, now, function(e)
+            return string.format("%s mutation %s->%s (%d roll%s)", m.key, title(e.from), title(e.to), e.count, e.count == 1 and "" or "s")
+        end)
         name = now
         if (MUTATION_RANK[now] or 99) >= o.goal then
             break
@@ -726,6 +868,19 @@ local function buy(o, budgetIndex)
     elseif o.kind == "slot" then
         local before = tonumber(S.getMineGame().MinerSlots) or 5
         return buyOnce(o, "MineBuyMinerSlot", function() return (tonumber(S.getMineGame().MinerSlots) or 5) > before end)
+    end
+    if o.kind == "tap" then
+        S.sendGameEvent("MineUpgradeTap")
+        local function level()
+            return tonumber(S.getMineGame().TapLevel) or 1
+        end
+        local ok = waitFor(function() return level() > o.lv end, 1.2)
+        if ok then
+            note("tap", o.lv, level(), levelText("tap power"))
+        else
+            S.setCooldown(o.coolKey, 120)
+        end
+        return ok
     end
     return buyOnce(o, "MineExpandPlot", function() return S.getMineGame().PlotExpanded == true end)
 end
@@ -765,7 +920,7 @@ function P.noteIncome(amount)
     lastIncomeAt = now
 end
 
-function P.spend()
+local function spendPass()
     local deadline = api.now() + 10
     local failures = 0
     while api.now() < deadline and failures < 4 and not S.licenseRevoked do
@@ -776,7 +931,8 @@ function P.spend()
         end
         local w = readWorld(mg, DATA.ZONE_KEYS[P.highestZone(mg)], total)
         w.zone = zoneModel(w)
-        w.rate = crewRate(w.zone, crew)
+        w.tapLevel = math.max(1, math.floor(tonumber(mg.TapLevel) or 1))
+        w.rate = crewRate(w.zone, crew, w.tapLevel)
         w.income = incomeOf(w.zone, w.rate)
         local options = {}
         researchOptions(mg, w, crew, options)
@@ -794,6 +950,9 @@ function P.spend()
             if o.required then
                 return true
             end
+            if o.kind == "level" and o.cost > S.computeSpendableMoney(cash) then
+                return false
+            end
             if remaining == math.huge then
                 return o.gain ~= nil and o.gain > 0.001 and o.cost <= cash * 0.2
             end
@@ -806,6 +965,12 @@ function P.spend()
             end
         end
         if not best then
+            local nextKey = DATA.ZONE_KEYS[P.highestZone(mg) + 1]
+            if nextKey and P.isResearchDone(mg, DATA.ZONE_KEYS[P.highestZone(mg)]) then
+                noteGoal("Zone " .. nextKey:sub(2), DATA.ZONE_COSTS[nextKey])
+            elseif not nextKey then
+                S.activity = "Newest zone, farming cash"
+            end
             return
         end
         local limit = remaining
@@ -816,6 +981,7 @@ function P.spend()
         if pick.cost > cash then
             -- Saving for the best option: only small change may be spent meanwhile.
             local goal = pick.cost
+            noteGoal(optionName(pick), goal)
             pick = nil
             for _, o in ipairs(options) do
                 if not o.first and o.cost <= cash and (o.total or o.cost) <= goal * 0.25 and allowed(o) and (not pick or o.index < pick.index) then
@@ -830,6 +996,11 @@ function P.spend()
             failures = failures + 1
         end
     end
+end
+
+function P.spend()
+    spendPass()
+    flushJournal()
 end
 
 -- ---------------------------------------------------------------- zones: unlocking and learning
@@ -860,6 +1031,7 @@ function P.unlockZones()
         if not opened then
             break
         end
+        S.log("Unlocked Zone " .. nextKey:sub(2) .. "!")
         for _, key in ipairs({ "buy_slot", "expand_plot", "equip_pickaxes", "equip_best" }) do
             S.cooldowns[key] = nil
         end

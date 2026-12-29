@@ -3,6 +3,18 @@
 
 local D = {
     -- idx = position in the game's shop list. Pickaxes without shop stock (crate/event only) are left out.
+    -- Built-in Kaitun defaults (only LicenseKey and MaxDamageLevel are settings)
+    KAITUN = {
+        SELL_EVERY = 40,
+        TAKE_EVERY = 40,
+        EQUIP_EVERY = 20,
+        TAP_EVERY = 0.6,
+        ENCHANT_TARGET = "surging",
+        MUTATION_TARGET = "bronze",
+        MUTATION_SLOTS = 9,
+        PICKAXE_MAX = 12,
+        RESERVE_PCT = 70,
+    },
     PICKAXES = {
         { idx = 2, name = "Stone Pickaxe", cost = 6267.13626713, zone = "Z1", mult = 2.5 },
         { idx = 3, name = "Iron Pickaxe", cost = 6267.13626713, zone = "Z1", mult = 6 },
@@ -92,6 +104,9 @@ local D = {
             { 1.55, 1.5, 2.16, 2.96, 2.63, 2.96, 2.63 },
             { 1.55, 1.5, 2.16, 2.96, 2.63, 2.96, 2.63 },
         },
+        -- price and damage of the first of a zone's three tap levels (x4 and x2.4 per further level)
+        tapCost = { 1250, 5600060, 90679700000, 2.67475e16, 5.80709e20, 5.48555e26, 3.77428e32, 5.41169e38, 3.24328e44, 2.37343e49, 2.40425e55, 1.43e65, 1.07e75, 8.02e84, 6.02e95, 4.52e106, 3.39e118 },
+        tapDmg = { 15, 2500, 1500000, 9e8, 5.5e11, 3.3e14, 2e17, 1.2e20, 7.2e22, 4.32e25, 2.592e28, 1.5552e31, 9.33e33, 5.6e36, 3.36e39, 2.02e42, 1.21e45 },
         slot = { [6] = 1620952.83141, [7] = 14360867949.1, [8] = 8036688546250000 },
         plot = 1.2e60,
     },
