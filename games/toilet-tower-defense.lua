@@ -48,7 +48,7 @@ function M.init(ctx)
     local Telemetry = ctx.Telemetry or STATE.telemetry
     if not Telemetry then
         local genvCfg = (type(getgenv) == "function" and getgenv().QBH_CONFIG) or _G.QBH_CONFIG
-        if type(genvCfg) == "table" and type(genvCfg.ApiKey) == "string" and genvCfg.ApiKey ~= "" then
+        if not (type(genvCfg) == "table" and genvCfg.Enabled == false) then
             local okTel, createTel = pcall(function()
                 return loadstring(game:HttpGet(BASE_URL .. "/core/telemetry.lua?t=" .. tostring(os.time())))()
             end)

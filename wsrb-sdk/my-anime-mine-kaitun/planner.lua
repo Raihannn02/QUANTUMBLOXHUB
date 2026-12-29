@@ -923,7 +923,7 @@ end
 local function spendPass()
     local deadline = api.now() + 10
     local failures = 0
-    while api.now() < deadline and failures < 4 and not S.licenseRevoked do
+    while api.now() < deadline and failures < 4 do
         local mg = S.getMineGame()
         local crew, total = readCrew(mg)
         if #crew == 0 then

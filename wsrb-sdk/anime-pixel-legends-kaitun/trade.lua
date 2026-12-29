@@ -510,7 +510,7 @@ S.registerTradeEventHandler(function(evType, payload)
 end)
 
 function T.step()
-    if S.licenseRevoked or not S.dataReady then
+    if not S.dataReady then
         return false
     end
     if not S.hasReceiversConfigured() then

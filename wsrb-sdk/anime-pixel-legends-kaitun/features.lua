@@ -1051,9 +1051,6 @@ local function stepZeroGemPowerAndBagHygiene(d)
 end
 
 function F.step()
-    if S.licenseRevoked then
-        return
-    end
     local d = S.d
 
     if not S.dataReady and not S.isCooling("resync_kick") then

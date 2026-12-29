@@ -5,12 +5,11 @@
     Alur kerja:
       1. Memuat core/lifecycle.lua & membersihkan instance sebelumnya (anti-duplikat).
       2. Memuat core/ui.lua & core/registry.lua, lalu memvalidasi kecocokan map/PlaceId (Wrong Loader check).
-      3. Memvalidasi lisensi wajib via core/license.lua (menampilkan UI Get/Input License jika belum valid).
-      4. Memuat core/telemetry.lua (adaptive 30s/60s) & modul map terisolasi (games/<map>.lua).
+      3. Memuat core/telemetry.lua (adaptive 30s/60s) & modul map terisolasi (games/<map>.lua).
 ]]
 
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local HUB_VERSION = "v1.6.8"
+local HUB_VERSION = "v1.7.0"
 
 local function safeLoad(src, chunkName)
     if type(src) ~= "string" then
@@ -193,7 +192,6 @@ local WindUI = nil
 UI.attachNotify(STATE, nil)
 
 local Registry = fetchModule("core/registry.lua")
-local License = fetchModule("core/license.lua")
 
 -- 3. Deteksi Map Aktif & Validasi Wrong Loader (PlaceId / GameId mismatch)
 local placeId = game.PlaceId
@@ -207,7 +205,7 @@ if type(expectedGameId) == "string" and expectedGameId ~= "" then
         local expPid = expectedPlaceId and tostring(expectedPlaceId) or "N/A"
         local wrongMsg = "Wrong loader used for this game/map. Please check and use the correct loader for your current map."
 
-        License.showWrongLoaderUI(STATE, UI, {
+        fetchModule("core/wrong_loader.lua").show(STATE, UI, {
             expectedGameId = expectedGameId,
             expectedName = expName,
             expectedPlaceId = expPid,
@@ -264,8 +262,8 @@ if not entry then
     return
 end
 
--- 4. Fungsi Launch Modul Setelah Lisensi Terverifikasi
-local function launchVerifiedGame()
+-- 4. Jalankan Modul Map
+local function launchGame()
     if not STATE.alive() then
         return
     end
@@ -326,7 +324,4 @@ local function launchVerifiedGame()
     end
 end
 
--- 5. Validasi Lisensi Wajib (Menampilkan UI Get License / Input License jika belum valid)
-License.requireLicense(STATE, UI, WindUI, entry, function()
-    launchVerifiedGame()
-end)
+launchGame()

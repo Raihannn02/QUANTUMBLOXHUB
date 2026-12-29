@@ -57,7 +57,6 @@ M.d = {
 M.dataReady = false
 M.hasGemsSync = false
 M.invDirty = true
-M.licenseRevoked = false
 M.cooldowns = {}
 M.crestRarityById = {}
 M.stageLossCooldowns = {}

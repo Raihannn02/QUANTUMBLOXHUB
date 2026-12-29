@@ -3,7 +3,7 @@
 
 local D = {
     -- idx = position in the game's shop list. Pickaxes without shop stock (crate/event only) are left out.
-    -- Built-in Kaitun defaults (only LicenseKey and MaxDamageLevel are settings)
+    -- Built-in Kaitun defaults (only MaxDamageLevel is a setting)
     KAITUN = {
         SELL_EVERY = 40,
         TAKE_EVERY = 40,

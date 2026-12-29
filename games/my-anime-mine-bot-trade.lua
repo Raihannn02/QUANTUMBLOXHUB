@@ -21,7 +21,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.0.2"
+local MODULE_VERSION = "v1.0.3"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -107,20 +107,13 @@ function M.init(ctx)
     if not UI then
         UI = safeLoad(httpGetWithRetry(BASE_URL .. "/core/ui.lua", 5, 0.8))
     end
-    local License = ctx.License
-    if not License then
-        local okLic, licMod = pcall(function()
-            return safeLoad(httpGetWithRetry(BASE_URL .. "/core/license.lua", 5, 0.8))
-        end)
-        if okLic and type(licMod) == "table" then
-            License = licMod
-        end
-    end
-
     -- PlaceId / GameId Guard
     if game.PlaceId ~= TARGET_PLACE_ID and game.GameId ~= TARGET_GAME_ID then
-        if License and type(License.showWrongLoaderUI) == "function" then
-            License.showWrongLoaderUI(STATE, UI, {
+        local okWrong, WrongLoader = pcall(function()
+            return safeLoad(httpGetWithRetry(BASE_URL .. "/core/wrong_loader.lua", 5, 0.8))
+        end)
+        if okWrong and type(WrongLoader) == "table" then
+            WrongLoader.show(STATE, UI, {
                 expectedGameId = "my-anime-mine",
                 expectedName = "My Anime Mine — Bot Trade (PS)",
                 expectedPlaceId = tostring(TARGET_PLACE_ID),
@@ -2541,20 +2534,7 @@ function M.init(ctx)
     if cfg.running then startRun() end
     end -- end launchBotTrade
 
-    -- Mandatory License Gate
-    if ctx.licenseVerified then
-        launchBotTrade()
-    elseif License and type(License.requireLicense) == "function" then
-        License.requireLicense(STATE, UI, ctx.WindUI, {
-            id = "my-anime-mine",
-            name = "My Anime Mine — Bot Trade (PS)",
-            version = MODULE_VERSION,
-        }, function()
-            task.spawn(launchBotTrade)
-        end)
-    else
-        warn("[QUANTUMBLOXHUB] License module could not be loaded. Please run the loader again.")
-    end
+    launchBotTrade()
 end
 
 -- Standalone Execution Guard

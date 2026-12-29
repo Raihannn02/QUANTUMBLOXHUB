@@ -7,8 +7,8 @@
   "start": "player",
   "sections": [
     {
-      "title": "License & Server",
-      "help": "Redeem your QUANTUMBLOXHUB key first. Set Target Roblox Username, optional Private Server Link, and in Folder Setup pick 'Finished accounts go to' (e.g. Acc AM Selesai Panen) + 'Run at most = 1' for 0-tab native queuing."
+      "title": "Target & Server",
+      "help": "Set Target Roblox Username, optional Private Server Link, and in Folder Setup pick 'Finished accounts go to' (e.g. Acc AM Selesai Panen) + 'Run at most = 1' for 0-tab native queuing."
     },
     {
       "title": "Auto Trade Index",
@@ -21,19 +21,12 @@
   ],
   "settings": [
     {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "License & Server",
-      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
-    {
       "key": "TargetUsername",
       "label": "Target Roblox Username",
       "kind": "text",
       "format": "username",
       "default": "",
-      "section": "License & Server",
+      "section": "Target & Server",
       "help": "Main account @username (not the display name). Bot only trades with this account."
     },
     {
@@ -42,7 +35,7 @@
       "kind": "text",
       "format": "https_url",
       "default": "",
-      "section": "License & Server",
+      "section": "Target & Server",
       "help": "Optional Roblox Private Server HTTPS link (?privateServerLinkCode=... or /share?code=...). Bot auto-joins this server if not already inside."
     },
     {
@@ -50,7 +43,7 @@
       "label": "PS Queue Mode (1 Bot at a Time)",
       "kind": "toggle",
       "default": true,
-      "section": "License & Server",
+      "section": "Target & Server",
       "help": "Queues multiple running bots 1-by-1 before joining the Private Server so they never flood the PS at once. Pair with Folder setup -> Run at most = 1 for 0-tab queuing."
     },
     {
@@ -58,7 +51,7 @@
       "label": "Auto Leave & OFF When Done",
       "kind": "toggle",
       "default": true,
-      "section": "License & Server",
+      "section": "Target & Server",
       "help": "Calls api.finish() once all trades finish. Requires 'Folder setup -> Finished accounts go to' pool (e.g. Acc AM Selesai Panen) so W Service leaves & stops the account safely."
     },
     {
@@ -196,10 +189,6 @@
     }
   ],
   "stats": [
-    {
-      "name": "License",
-      "numeric": false
-    },
     {
       "name": "Phase",
       "numeric": false
@@ -439,13 +428,6 @@
                 "label": "Index Rewards Claimed",
                 "value": "sum(IndexClaimed)",
                 "sub": "Bonus Gems unlocked pre-transfer",
-                "format": "int"
-              },
-              {
-                "type": "stat",
-                "label": "License Health",
-                "value": "count(License = \"Active\")",
-                "sub": "{count(License != \"Active\")|int} needs attention",
                 "format": "int"
               }
             ]

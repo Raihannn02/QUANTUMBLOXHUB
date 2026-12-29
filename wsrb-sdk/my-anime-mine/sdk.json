@@ -7,10 +7,6 @@
   "start": "player",
   "sections": [
     {
-      "title": "License & Sync",
-      "help": "Redeem your key at https://quantumbloxhub.my.id before running. Control all automation directly from W Service Settings and monitor live telemetry on Track Stats."
-    },
-    {
       "title": "Mining Farm",
       "help": "Rock tapping (lowest/highest HP or special), plot chests, and automatic tutorial completion."
     },
@@ -40,13 +36,6 @@
     }
   ],
   "settings": [
-    {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "License & Sync",
-      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
     {
       "key": "AutoTapRocks",
       "label": "Auto Tap Rocks",
@@ -473,10 +462,6 @@
     }
   ],
   "stats": [
-    {
-      "name": "License",
-      "numeric": false
-    },
     {
       "name": "CashDisplay",
       "numeric": false
@@ -919,7 +904,7 @@
                 "label": "Needs Attention",
                 "value": "count(HealthStatus != \"Healthy\")",
                 "format": "int",
-                "sub": "Missing license or paused",
+                "sub": "Paused or blocked",
                 "cases": [
                   {
                     "if": "count(HealthStatus != \"Healthy\") = 0",

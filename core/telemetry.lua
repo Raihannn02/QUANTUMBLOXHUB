@@ -8,7 +8,7 @@
       - Event & Trade Debouncing: flushes critical events/trades within ~2.5s without spamming per-tick requests.
       - Exponential Backoff: quietly backs off on 429 / 5xx / network errors (30s -> 60s -> 120s -> 240s).
       - Anti-Duplicate Guard: single active sender per client, cleanly released on STATE.onCleanup.
-      - Zero Hardcoded Secrets: reads ApiKey strictly from getgenv().QBH_CONFIG; stays idle (0 requests) if unset.
+      - No key needed. getgenv().QBH_CONFIG is optional: Enabled = false, Endpoint, GameId, HeartbeatInterval, IdleInterval.
 ]]
 
 local HttpService = game:GetService("HttpService")
@@ -18,8 +18,8 @@ local Stats = game:GetService("Stats")
 
 local DEFAULT_ENDPOINT = "https://quantumbloxhub.my.id/api/telemetry/push"
 local DEFAULT_FALLBACK_ENDPOINTS = {}
-local DEFAULT_ACTIVE_INTERVAL = 35
-local DEFAULT_IDLE_INTERVAL = 75
+local DEFAULT_ACTIVE_INTERVAL = 45
+local DEFAULT_IDLE_INTERVAL = 90
 local HEADLESS_ACTIVE_INTERVAL = 60
 local HEADLESS_IDLE_INTERVAL = 120
 local MIN_INTERVAL = 25
@@ -77,15 +77,8 @@ local function createTelemetry(STATE, defaultGameId)
     local function readConfig()
         local cfg = (type(genv.QBH_CONFIG) == "table" and genv.QBH_CONFIG)
             or (type(_G.QBH_CONFIG) == "table" and _G.QBH_CONFIG)
-            or nil
-        if not cfg then
-            return nil
-        end
+            or {}
         if cfg.Enabled == false then
-            return nil
-        end
-        local apiKey = type(cfg.ApiKey) == "string" and cfg.ApiKey:gsub("^%s+", ""):gsub("%s+$", "") or ""
-        if apiKey == "" then
             return nil
         end
         local endpoint = (type(cfg.Endpoint) == "string" and cfg.Endpoint ~= "") and cfg.Endpoint or DEFAULT_ENDPOINT
@@ -95,8 +88,6 @@ local function createTelemetry(STATE, defaultGameId)
         local activeInterval = math.max(MIN_INTERVAL, tonumber(cfg.HeartbeatInterval) or defaultActive)
         local idleInterval = math.max(activeInterval, tonumber(cfg.IdleInterval) or defaultIdle)
         return {
-            apiKey = apiKey,
-            offlineProof = type(cfg.OfflineProof) == "string" and cfg.OfflineProof or nil,
             endpoint = endpoint,
             gameId = (type(cfg.GameId) == "string" and cfg.GameId ~= "") and cfg.GameId or telemetry.gameId,
             activeInterval = activeInterval,
@@ -301,12 +292,8 @@ local function createTelemetry(STATE, defaultGameId)
         local headers = {
             ["Content-Type"] = "application/json",
             ["Connection"] = "close",
-            ["x-api-key"] = cfg.apiKey,
             ["x-qbh-client"] = "executor",
         }
-        if cfg.offlineProof and cfg.offlineProof ~= "" then
-            headers["x-qbh-proof"] = cfg.offlineProof
-        end
 
         local endpoints = { cfg.endpoint }
         local seenEp = { [cfg.endpoint] = true }
@@ -539,7 +526,7 @@ local function createTelemetry(STATE, defaultGameId)
                     end
                     task.wait(hasPendingEvent and 2 or 4)
                 else
-                    -- Standby mode when QBH_CONFIG.ApiKey is not set (0 HTTP requests)
+                    -- Standby when telemetry is turned off or the executor has no HTTP function
                     task.wait(6)
                 end
             end

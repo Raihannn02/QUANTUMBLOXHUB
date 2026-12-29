@@ -23,7 +23,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.4.1"
+local MODULE_VERSION = "v1.4.2"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -110,20 +110,13 @@ function M.init(ctx)
     if not UI then
         UI = safeLoad(httpGetWithRetry(BASE_URL .. "/core/ui.lua", 5, 0.8))
     end
-    local License = ctx.License
-    if not License then
-        local okLic, licMod = pcall(function()
-            return safeLoad(httpGetWithRetry(BASE_URL .. "/core/license.lua", 5, 0.8))
-        end)
-        if okLic and type(licMod) == "table" then
-            License = licMod
-        end
-    end
-
     -- PlaceId / GameId Guard
     if game.PlaceId ~= TARGET_PLACE_ID and game.GameId ~= TARGET_GAME_ID then
-        if License and type(License.showWrongLoaderUI) == "function" then
-            License.showWrongLoaderUI(STATE, UI, {
+        local okWrong, WrongLoader = pcall(function()
+            return safeLoad(httpGetWithRetry(BASE_URL .. "/core/wrong_loader.lua", 5, 0.8))
+        end)
+        if okWrong and type(WrongLoader) == "table" then
+            WrongLoader.show(STATE, UI, {
                 expectedGameId = "my-anime-mine",
                 expectedName = "My Anime Mine — Main Trade (PS)",
                 expectedPlaceId = tostring(TARGET_PLACE_ID),
@@ -2789,19 +2782,7 @@ function M.init(ctx)
     end)
     end -- end launchMainTrade
 
-    -- Mandatory License Gate (exact 5-arg signature: STATE, UI, WindUI, gameEntry, onSuccess)
-    if not ctx.licenseVerified and License and type(License.requireLicense) == "function" then
-        local gameEntry = {
-            id = "my-anime-mine",
-            name = "My Anime Mine — Main Trade (PS)",
-            version = MODULE_VERSION,
-        }
-        License.requireLicense(STATE, UI, WindUI, gameEntry, function()
-            task.spawn(launchMainTrade)
-        end)
-    else
-        launchMainTrade()
-    end
+    launchMainTrade()
 end
 
 -- Standalone Execution Guard

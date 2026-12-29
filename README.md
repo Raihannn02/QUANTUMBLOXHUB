@@ -11,25 +11,22 @@ QUANTUMBLOXHUB intentionally keeps **Windows / Android Executors** and **Cloud H
 | Track | Target Platform | Codebase | Control & Monitoring |
 | :--- | :--- | :--- | :--- |
 | **Track A — Executor** | Windows (`Real`, `Wave`, `AWP`, etc.) & Android (`Arceus X`, `Delta`, `Codex`, etc.) | `main.lua`, `core/*`, `games/<slug>.lua` | **In-Game HUD Settings** (saved per account) + **Live Batch Monitor** (counted exclusively in `Global Executor Bots`) |
-| **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `1.0 tab` / `~57 kbps`) | `wsrb-sdk/<bundle>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes, `TradeStatus` Unlocked/Locked; 1x license verify + 20m throttled ping, zero double telemetry, counted exclusively in `Global SDK Users`) |
+| **Track B — Cloud Native SDK** | `wsrb.org`, `farm.zeropoint.to`, & compatible headless SDK runners (`1 script running`, `1.0 tab` / `~57 kbps`) | `wsrb-sdk/<bundle>/{sdk.json, main.lua, state.lua, data.lua, features.lua}` | **Native Platform Settings** + **Platform Track Stats** (`$...Qitg` game suffixes, `TradeStatus` Unlocked/Locked; 20m throttled check-in, zero double telemetry, counted exclusively in `Global SDK Users`) |
 
 ---
 
 ## Track A — Windows & Android Executor Loader
 
-1. Obtain a license key (`QBH-XXXX-XXXX-XXXX`) from the **QUANTUMBLOXHUB Owner / Developer**.
-2. Sign in at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys** → **Redeem License** to bind the key to your account.
-3. Paste and run the official 2-line loader in your Windows or Android executor (automatically validates `PlaceId` and safely stops if executed in the wrong map):
+Paste and run this one-line loader in your Windows or Android executor. No key is needed. It checks the `PlaceId` and stops safely in the wrong map:
 
 ```lua
-_G.qbh_key = "QBH-YOUR-LICENSE-KEY"
 loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine"))()
 ```
 
 ### Dedicated Per-Map Executor Endpoints
 - **My Anime Mine — Farm (`v2.9.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine`
-- **My Anime Mine — Main Acc Trade (PS) (`v1.4.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Auto Detect Player PS, Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
-- **My Anime Mine — Bot Trade (PS) (`v1.0.2`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
+- **My Anime Mine — Main Acc Trade (PS) (`v1.4.2`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Auto Detect Player PS, Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
+- **My Anime Mine — Bot Trade (PS) (`v1.0.3`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
 - **Anime Pixel Legends (`v1.4.0`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
 
 ---
@@ -38,17 +35,16 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 
 Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** run Roblox `LocalScript`s and do **not** expose `loadstring`, `getgenv`, or `game`. You **must** use the dedicated native `api.*` multi-file SDK bundles:
 
-1. Redeem your license key at [quantumbloxhub.my.id](https://quantumbloxhub.my.id) → **License Keys**.
-2. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
-   - **My Anime Mine — `FARM SDK` (`v15`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Customizable 43-setting Farm SDK with anti-stuck `MinePower`-gate escalation (`Lv 200` Damage + Cash-only `M1–M13` Mutation up to `Unreal`), Equip-Before-Sell protection, aligned `Lv 50` Speed/Mining server caps, Income-First Research (`16` pips/pass on Z11–Z16), Top-Tier Pickaxe filter, Auto Expand Plot, 100% zero-leftover reward claiming, `TradeStatus` (`Unlocked`/`Locked`) column, `1.0 tab` bandwidth pacing, and 24h+ memory hygiene (0 Trade).
-   - **My Anime Mine — `KAITUN SDK` (`v2.1.1`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 7 files, upload to a **separate** SDK folder): Plays from a fresh Z1 to the newest zone (Z17 today). Paste `LicenseKey` and start; the only other setting is `Max Damage Level` (default 70, 0 = no limit). `planner.lua` ranks research, pickaxes, levels, miner slots and mutations by how soon they open the next zone. Zones released later are detected from the game config and played on estimated prices until their exact data is added. Ores are sold and the chest is taken about every 40 seconds, Enchanted Dice are rolled until Surging, and Gems are never spent. The log shows what the bot is doing.
-   - **My Anime Mine — `TRADE SDK` (`v11`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`Simultaneous 2-Way 8-Slot Index Ping-Pong → Smart Exact-Completion Index Rewards Claim → 8-Slot Trade Items → Auto Leave & OFF`), Crew/Hotbar Lock Guard, 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), `20m` throttled license presence ping, **`1.0 tab`** efficiency, and safe `api.finish()` handoff to a configured Finished Pool.
-   - **My Anime Mine — `INDEX SDK` (`v1.0.1`)** (`wsrb-sdk/my-anime-mine-index/*` — 7 files, upload to a **separate** SDK folder that holds the main account and all bots): The main account lends its units to one bot at a time, the bot returns them, claims every Index reward and sends Enchanted Dice, Summon Scrolls, Gems and other chosen items to the main account, then the next bot starts. Works on public servers. Queue and loan records are files in the shared folder storage, so a restart or an offline bot never loses track of lent units. Needs the newest zone unlocked on every account.
-   - **Anime Pixel Legends — `FARM SDK` (`v11`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards with 1x cached license verification.
+1. Open **Loader Scripts → Cloud SDK (WSRB.ORG / ZeroPoint)** on the dashboard and choose the isolated bundle you need:
+   - **My Anime Mine — `FARM SDK` (`v15.1`)** (`wsrb-sdk/my-anime-mine/*` — 6 files): Customizable 43-setting Farm SDK with anti-stuck `MinePower`-gate escalation (`Lv 200` Damage + Cash-only `M1–M13` Mutation up to `Unreal`), Equip-Before-Sell protection, aligned `Lv 50` Speed/Mining server caps, Income-First Research (`16` pips/pass on Z11–Z16), Top-Tier Pickaxe filter, Auto Expand Plot, 100% zero-leftover reward claiming, `TradeStatus` (`Unlocked`/`Locked`) column, `1.0 tab` bandwidth pacing, and 24h+ memory hygiene (0 Trade).
+   - **My Anime Mine — `KAITUN SDK` (`v2.1.2`)** (`wsrb-sdk/my-anime-mine-kaitun/*` — 7 files, upload to a **separate** SDK folder): Plays from a fresh Z1 to the newest zone (Z17 today). Upload it and start; the only setting is `Max Damage Level` (default 70, 0 = no limit). `planner.lua` ranks research, pickaxes, levels, miner slots and mutations by how soon they open the next zone. Zones released later are detected from the game config and played on estimated prices until their exact data is added. Ores are sold and the chest is taken about every 40 seconds, Enchanted Dice are rolled until Surging, and Gems are never spent. The log shows what the bot is doing.
+   - **My Anime Mine — `TRADE SDK` (`v11.1`)** (`wsrb-sdk/my-anime-mine-trade/*` — 5 files, upload to a **separate** SDK folder): Strict 4-phase priority (`Simultaneous 2-Way 8-Slot Index Ping-Pong → Smart Exact-Completion Index Rewards Claim → 8-Slot Trade Items → Auto Leave & OFF`), Crew/Hotbar Lock Guard, 1-by-1 Private Server Queue (`PS Queue`), Private Server auto-join (`api.join_private_server`), `20m` throttled check-in, **`1.0 tab`** efficiency, and safe `api.finish()` handoff to a configured Finished Pool.
+   - **My Anime Mine — `INDEX SDK` (`v1.0.2`)** (`wsrb-sdk/my-anime-mine-index/*` — 7 files, upload to a **separate** SDK folder that holds the main account and all bots): The main account lends its units to one bot at a time, the bot returns them, claims every Index reward and sends Enchanted Dice, Summon Scrolls, Gems and other chosen items to the main account, then the next bot starts. Works on public servers. Queue and loan records are files in the shared folder storage, so a restart or an offline bot never loses track of lent units. Needs the newest zone unlocked on every account.
+   - **Anime Pixel Legends — `FARM SDK` (`v11.1`)** (`wsrb-sdk/anime-pixel-legends/*` — 5 files): Automation Progress (`Basic Rotation`, `Gem Farm`, `Summon Focus Secret/Divine`), Story/Battle, Auction & Rewards.
    - **Anime Pixel Legends — `KAITUN SDK` (`v1`)** (`wsrb-sdk/anime-pixel-legends-kaitun/*` — 6 files, upload to a **separate** SDK folder): Zero-config **Secret Hunter** (best 100-Gem 10x Limited summon method for Secret & Divine heroes, Story 45+ / Trade Lv 25+ / Auction Lv 50+ milestone push) + coordinated **Trade to Main** (sealed Private Server links, reserved Secret/Divine copies, Mythic+ Gear, confirmed Pet swap/unequip, Beast Eggs, 1–20 senders per receiver, priority queue, and structured Track Stats UI at **`1.0 tab`**).
-3. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
-4. Enter your redeemed `QBH-XXXX-XXXX-XXXX` key inside **Settings → `LicenseKey`**, configure your settings, attach a proxy, and start the folder.
-5. Monitor live economy & progress directly in your platform's **Track stats**.
+2. Upload all files of your chosen bundle into its dedicated SDK folder with exact filenames.
+3. Configure your settings in **Settings**, attach a proxy, and start the folder.
+4. Monitor live economy & progress directly in your platform's **Track stats**.
 
 ---
 
@@ -87,27 +83,27 @@ Headless cloud SDK platforms (`wsrb.org`, `farm.zeropoint.to`, etc.) do **not** 
 
 ```text
 QUANTUMBLOXHUB/
-├── main.lua                        # [Track A] Central router, PlaceId check, License Gate, BOM-safe safeLoad
+├── main.lua                        # [Track A] Central router, PlaceId check, BOM-safe safeLoad
 ├── core/                           # [Track A] Executor runtime core (Windows & Android ONLY)
 │   ├── lifecycle.lua               # Reload-safe STATE, connection & cleanup manager
 │   ├── ui.lua                      # Shared WindUI loader, QuantumBlue theme & logo loader
 │   ├── hud.lua                     # Responsive Workspace HUD (v4.3.0) + Mobile Multi-Tab Pill
 │   ├── settings.lua                # In-game settings pages, saved per account
 │   ├── registry.lua                # Game registry (placeIds, gameIds, version, module path)
-│   ├── license.lua                 # Mandatory License Gate & _G.qbh_key verifier (clientType: "executor")
-│   └── telemetry.lua               # Adaptive heartbeat (35s/75s, failover) + serverPlayers
+│   ├── wrong_loader.lua            # Window shown when a loader runs in the wrong game
+│   └── telemetry.lua               # Adaptive heartbeat (45s/90s, failover, no key) + serverPlayers
 ├── games/                          # [Track A] Isolated Executor game modules
 │   ├── own-a-world.lua             # Own A World (disabled)
 │   ├── toilet-tower-defense.lua    # Toilet Tower Defense (disabled)
 │   ├── my-anime-mine.lua           # My Anime Mine (v2.9.0 — Farm)
-│   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.4.0 — Main Acc Trade PS, Cross-Zone 8-Slot + 2-Way Swap)
-│   ├── my-anime-mine-bot-trade.lua # My Anime Mine (v1.0.2 — Bot Trade PS, 4-Phase Harvest)
+│   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.4.2 — Main Acc Trade PS, Cross-Zone 8-Slot + 2-Way Swap)
+│   ├── my-anime-mine-bot-trade.lua # My Anime Mine (v1.0.3 — Bot Trade PS, 4-Phase Harvest)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.4.0)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
 │   ├── my-anime-mine/              # Farm SDK v15 (1.0 tab, power-gate anti-stuck Z1-Z16, equip-before-sell, Lv 50/200 caps, M1-M13 mutation, 100% rewards, TradeStatus)
-│   ├── my-anime-mine-kaitun/       # Kaitun SDK v2.1.1 (auto Z1 to newest zone, new-zone detection, purchase planner, activity log, sells every 40s)
+│   ├── my-anime-mine-kaitun/       # Kaitun SDK v2.1.2 (auto Z1 to newest zone, new-zone detection, purchase planner, activity log, sells every 40s)
 │   ├── my-anime-mine-trade/        # Dedicated Trade SDK v11 (2-Way 8-Slot Swap, Crew Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave)
-│   ├── my-anime-mine-index/        # Index SDK v1.0.1 (main lends units to one bot at a time, returns, Index claims, items back)
+│   ├── my-anime-mine-index/        # Index SDK v1.0.2 (main lends units to one bot at a time, returns, Index claims, items back)
 │   ├── anime-pixel-legends/        # APL Farm SDK v11 (sdk.json, main.lua, state.lua, data.lua, features.lua)
 │   └── anime-pixel-legends-kaitun/ # APL Kaitun SDK v1 (Secret Hunter + Trade to Main Coordinator, 1.0 tab)
 ├── assets/

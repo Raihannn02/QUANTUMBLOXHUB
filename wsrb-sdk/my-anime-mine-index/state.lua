@@ -19,7 +19,6 @@ M.d2 = { MineGame = { UnlockedZones = {}, Characters = {}, Potions = {}, Found =
 M.dataReady = false
 M.serverLoaded = false
 M.handshakeDone = false
-M.licenseRevoked = false
 M.finished = false
 
 -- The open trade window and how the last ones closed

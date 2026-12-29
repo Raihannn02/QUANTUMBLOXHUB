@@ -7,7 +7,7 @@
   "start": "player",
   "sections": [
     {
-      "title": "License & Accounts",
+      "title": "Accounts",
       "help": "Run the main account and all bots in this one folder. The account named Main Username lends its units, every other account is a bot. Trading needs the newest zone unlocked on every account."
     },
     {
@@ -21,19 +21,12 @@
   ],
   "settings": [
     {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "License & Accounts",
-      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
-    {
       "key": "MainUsername",
       "label": "Main Username",
       "kind": "text",
       "format": "username",
       "default": "",
-      "section": "License & Accounts",
+      "section": "Accounts",
       "help": "@username of the main account (not the display name). It must run in this folder."
     },
     {
@@ -45,7 +38,7 @@
         "Received joins Sender"
       ],
       "default": "Sender joins Received",
-      "section": "License & Accounts",
+      "section": "Accounts",
       "help": "Sender = bot, Received = main account. Only the bot whose turn it is joins, or is joined."
     },
     {
@@ -172,7 +165,7 @@
       "max": 120,
       "step": 1,
       "default": 10,
-      "section": "License & Accounts",
+      "section": "Accounts",
       "help": "How long the main account waits for a bot that went offline while holding units. After that it serves the next bot and collects the units when the bot returns."
     },
     {
@@ -180,7 +173,7 @@
       "label": "Finish When Done",
       "kind": "toggle",
       "default": false,
-      "section": "License & Accounts",
+      "section": "Accounts",
       "help": "A finished bot ends its session. Needs Folder setup -> Finished accounts go to."
     },
     {
@@ -191,15 +184,11 @@
       "max": 9999,
       "step": 1,
       "default": 1,
-      "section": "License & Accounts",
+      "section": "Accounts",
       "help": "Change it to serve all bots again."
     }
   ],
   "stats": [
-    {
-      "name": "License",
-      "numeric": false
-    },
     {
       "name": "Role",
       "numeric": false

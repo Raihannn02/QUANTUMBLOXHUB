@@ -7,22 +7,11 @@
   "start": "player",
   "sections": [
     {
-      "title": "License & Sync",
-      "help": "Redeem your key at https://quantumbloxhub.my.id, paste it below and start. Everything else runs by itself."
-    },
-    {
       "title": "Kaitun Auto Mode",
       "help": "Fully automatic from a fresh Z1 to the newest zone, including zones added later. Cash always goes to whatever opens the next zone soonest: research, pickaxes, levels, slots or mutations."
     }
   ],
   "settings": [
-    {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "License & Sync",
-      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
     {
       "key": "MaxDamageLevel",
       "label": "Max Damage Level (0 = No Limit)",
@@ -36,10 +25,6 @@
     }
   ],
   "stats": [
-    {
-      "name": "License",
-      "numeric": false
-    },
     {
       "name": "CashDisplay",
       "numeric": false

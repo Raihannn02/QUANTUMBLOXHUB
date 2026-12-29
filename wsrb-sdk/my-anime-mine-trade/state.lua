@@ -31,7 +31,6 @@ M.d2 = {
 M.dataReady = false
 M.serverLoaded = false
 M.handshakeDone = false
-M.licenseRevoked = false
 
 M.currentTradeSession = nil
 M.currentTradeUpdatedAt = nil

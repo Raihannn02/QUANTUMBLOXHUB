@@ -941,7 +941,7 @@ local function runRewardsPass()
 end
 
 function F.stepFast()
-    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
+    if not (S.handshakeDone and S.dataReady) then
         return
     end
     local mgFast = S.getMineGame()
@@ -972,7 +972,7 @@ function F.stepFast()
 end
 
 function F.stepSlow()
-    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
+    if not (S.handshakeDone and S.dataReady) then
         return
     end
     local mg = S.getMineGame()

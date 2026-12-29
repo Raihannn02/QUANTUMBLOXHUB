@@ -5,8 +5,8 @@
   "start": "loaded",
   "sections": [
     {
-      "title": "Start & License",
-      "help": "Redeem your key at https://quantumbloxhub.my.id before running (1x async license check + 7-day cached proof). Pick your Farming Goal — all optimal gameplay routines adjust automatically."
+      "title": "Start",
+      "help": "Pick your Farming Goal — all optimal gameplay routines adjust automatically."
     },
     {
       "title": "Summons",
@@ -19,13 +19,6 @@
   ],
   "settings": [
     {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "Start & License",
-      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
-    },
-    {
       "key": "FarmingGoal",
       "label": "Farming goal",
       "kind": "choice",
@@ -36,7 +29,7 @@
         "Basic Rotation"
       ],
       "default": "Secret Hunter",
-      "section": "Start & License",
+      "section": "Start",
       "help": "Secret Hunter maximizes x50/x10/x1 summons for Secret & Divine heroes (all gems above reserve go to summons). Progression grows account power, Story (Normal/Hard/Nightmare), Raids, Boss Rush & Tavern. Gem Farm saves gems. Basic Rotation keeps materials."
     },
     {
@@ -259,7 +252,6 @@
     }
   ],
   "stats": [
-    { "name": "License", "numeric": false },
     { "name": "HealthStatus", "numeric": false },
     { "name": "Level", "numeric": true },
     { "name": "StoryStage", "numeric": true },

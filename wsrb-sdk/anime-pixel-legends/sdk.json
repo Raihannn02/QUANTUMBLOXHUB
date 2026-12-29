@@ -6,7 +6,7 @@
   "sections": [
     {
       "title": "Starter & Codes",
-      "help": "Redeem your key at https://quantumbloxhub.my.id before running (1x license check only). Configure all automation settings directly in W Service."
+      "help": "Automation progress, tutorial and codes. Configure all automation settings directly in W Service."
     },
     {
       "title": "Farm & Battle",
@@ -38,13 +38,6 @@
     }
   ],
   "settings": [
-    {
-      "key": "LicenseKey",
-      "label": "License Key",
-      "kind": "secret",
-      "section": "Starter & Codes",
-      "help": "Your redeemed QUANTUMBLOXHUB key (QBH-XXXX-XXXX-XXXX)."
-    },
     {
       "key": "AutomationProgress",
       "label": "Automation Progress",
@@ -414,7 +407,6 @@
     }
   ],
   "stats": [
-    { "name": "License", "numeric": false },
     { "name": "PowerDisplay", "numeric": false },
     { "name": "Mode", "numeric": false },
     { "name": "Wave", "numeric": true },
@@ -438,7 +430,7 @@
     { "title": "Power Growth / Hour", "kind": "line", "stats": ["Power"], "agg": "gain" }
   ],
   "track": {
-    "columns": ["License", "Mode", "PowerDisplay", "Gems", "Wave", "Net kbps"],
+    "columns": ["Mode", "PowerDisplay", "Gems", "Wave", "Net kbps"],
     "theme": {
       "colors": {
         "bg": "#070b14",

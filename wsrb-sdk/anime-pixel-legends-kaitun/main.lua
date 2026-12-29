@@ -9,171 +9,27 @@ local DATA = S.DATA
 -- 1. Bind Game Remotes Immediately Before Any Yield
 S.bindRemotes()
 
-local VERIFY_URL = "https://quantumbloxhub.my.id/api/licenses/verify"
-
-local function httpJson(url, payload, extraHeaders, maxAttempts)
-    local headers = {
-        ["Content-Type"] = "application/json",
-        ["Accept"] = "application/json",
-    }
-    if type(extraHeaders) == "table" then
-        for k, v in pairs(extraHeaders) do
-            headers[k] = v
-        end
-    end
-    local body = api.json_encode(payload)
-    local attempts = math.max(1, tonumber(maxAttempts) or 2)
-    local lastStatus = 0
-    for attempt = 1, attempts do
-        local ok, reply = pcall(api.http, {
-            url = url,
-            method = "POST",
-            headers = headers,
-            body = body,
-        })
-        if ok and type(reply) == "table" then
-            local status = tonumber(reply.status) or 0
-            lastStatus = status
-            if status >= 200 and status < 300 then
-                local rawBody = type(reply.body) == "string" and reply.body or "{}"
-                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
-                return true, status, (okDec and type(data) == "table") and data or {}
-            end
-            if status == 0 or status == 429 or status >= 500 then
-                if attempt < attempts then
-                    api.wait(math.min(8, attempt * 2))
-                end
-            else
-                local rawBody = type(reply.body) == "string" and reply.body or "{}"
-                local okDec, data = pcall(api.json_decode, rawBody ~= "" and rawBody or "{}")
-                return false, status, (okDec and type(data) == "table") and data or {}
-            end
-        else
-            lastStatus = 0
-            if attempt < attempts then
-                api.wait(attempt * 2)
-            end
-        end
-    end
-    return false, lastStatus, {}
-end
-
--- 2. 1x Asynchronous License Verification + 7-Day Cached Proof + 20m Throttled Presence Ping
-local licenseKey = S.trim(config.LicenseKey):upper()
-if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
-    S.setStatus("Missing LicenseKey")
-    S.setStat("License", "Missing")
-    S.setStat("HealthStatus", "Missing License")
-    warn("[QBX-APL-KAITUN] Set LicenseKey (QBH-XXXX-XXXX-XXXX) in W Service Script Settings.")
-    return
-end
-
-local username = S.lp and S.lp:name() or "Player"
-local okUidSeed, rawUidSeed = pcall(function() return S.lp and S.lp:get("UserId") end)
-local accountSeed = (okUidSeed and tonumber(rawUidSeed)) or 0
-if accountSeed == 0 then
+-- 2. Presence ping for the dashboard bot counter (max 1x per 20m across rejoins, the script never waits for it)
+api.spawn(function()
+    local username = S.lp and S.lp:name() or "Player"
+    local seed = 0
     for i = 1, #username do
-        accountSeed = accountSeed + (string.byte(username, i) or 0)
+        seed = seed + string.byte(username, i) * i
     end
-end
-accountSeed = math.abs(math.floor(accountSeed))
-
-local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
-local savedProofTs = tonumber(api.recall("qbx_proof_ts_" .. licenseKey)) or 0
-local verifyHeaders = {
-    ["x-license-key"] = licenseKey,
-    ["x-qbh-client"] = "wsrb-sdk",
-}
-if savedProof ~= "" then
-    verifyHeaders["x-qbh-proof"] = savedProof
-end
-
-local function isDefinitiveReject(statusNum, vData)
-    local rc = tostring((type(vData) == "table" and vData.reason) or "")
-    return (statusNum == 400 or statusNum == 401 or statusNum == 403)
-        or rc == "INVALID_KEY" or rc == "REVOKED" or rc == "UNREDEEMED" or rc == "MISSING_KEY"
-end
-
-local function applyLicenseRevoked(statusNum, vData)
-    local rc = tostring((type(vData) == "table" and vData.reason) or "")
-    if rc == "INVALID_KEY" or rc == "REVOKED" or rc == "UNREDEEMED" then
-        api.remember("qbx_proof_" .. licenseKey, "")
-        api.remember("qbx_proof_ts_" .. licenseKey, "0")
+    api.wait(5 + (seed % 120))
+    local now = math.floor(api.time())
+    if now - (tonumber(api.recall("qbx_ping_ts")) or 0) < 1200 then
+        return
     end
-    local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
-    S.licenseRevoked = true
-    S.setStatus("License failed: " .. reason)
-    S.setStat("License", "Invalid")
-    S.setStat("HealthStatus", "License Invalid")
-    T.releaseQueueSlot()
-end
+    api.remember("qbx_ping_ts", tostring(now))
+    pcall(api.http, {
+        url = "https://quantumbloxhub.my.id/api/sdk/ping",
+        method = "POST",
+        headers = { ["Content-Type"] = "application/json", ["x-qbh-client"] = "wsrb-sdk" },
+        body = api.json_encode({ username = username, gameId = "anime-pixel-legends-kaitun" }),
+    })
+end)
 
-local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 604800)
-
-if not proofFresh then
-    api.spawn(function()
-        api.wait(1 + (accountSeed % 25))
-        if S.licenseRevoked then return end
-        for _, waitSec in ipairs({ 0, 20, 45 }) do
-            if waitSec > 0 then api.wait(waitSec + (accountSeed % 11)) end
-            if S.licenseRevoked then return end
-            local okV, stV, dV = httpJson(VERIFY_URL, {
-                key = licenseKey,
-                username = username,
-                proof = savedProof ~= "" and savedProof or nil,
-                clientType = "wsrb-sdk",
-                gameId = "anime-pixel-legends-kaitun",
-            }, verifyHeaders, 2)
-            if okV and type(dV) == "table" and dV.valid == true then
-                if type(dV.offlineProof) == "string" and dV.offlineProof ~= "" then
-                    savedProof = dV.offlineProof
-                    verifyHeaders["x-qbh-proof"] = savedProof
-                    api.remember("qbx_proof_" .. licenseKey, savedProof)
-                end
-                local nowS = tostring(math.floor(api.time()))
-                api.remember("qbx_proof_ts_" .. licenseKey, nowS)
-                api.remember("qbx_last_ping_ts_" .. licenseKey, nowS)
-                return
-            elseif isDefinitiveReject(stV, dV) then
-                applyLicenseRevoked(stV, dV)
-                return
-            end
-        end
-    end)
-else
-    -- Throttled 20m presence ping across rejoins (zero HTTP burst)
-    local nowPing = api.time()
-    local lastPing = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
-    local lastTry = tonumber(api.recall("qbx_last_ping_try_" .. licenseKey)) or 0
-    if (nowPing - lastPing) >= 1200 and (nowPing - lastTry) >= 300 then
-        api.spawn(function()
-            api.wait(30 + (accountSeed % 151))
-            if S.licenseRevoked then return end
-            local nowSend = api.time()
-            if (nowSend - (tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0)) < 1200 then return end
-            api.remember("qbx_last_ping_try_" .. licenseKey, tostring(math.floor(nowSend)))
-            local okP, stP, dP = httpJson(VERIFY_URL, {
-                key = licenseKey,
-                username = username,
-                proof = savedProof,
-                clientType = "wsrb-sdk",
-                gameId = "anime-pixel-legends-kaitun",
-            }, verifyHeaders, 1)
-            if okP and type(dP) == "table" and dP.valid == true then
-                if type(dP.offlineProof) == "string" and dP.offlineProof ~= "" then
-                    api.remember("qbx_proof_" .. licenseKey, dP.offlineProof)
-                end
-                local ts = tostring(math.floor(api.time()))
-                api.remember("qbx_proof_ts_" .. licenseKey, ts)
-                api.remember("qbx_last_ping_ts_" .. licenseKey, ts)
-            elseif isDefinitiveReject(stP, dP) then
-                applyLicenseRevoked(stP, dP)
-            end
-        end)
-    end
-end
-
-S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 
 -- 3. Track Stats Telemetry Updater (15 Stats <= 16 W Service Limit)
@@ -280,18 +136,15 @@ end
 -- 4. Wait briefly for initial Data replication
 S.setStatus("Syncing APL Data...")
 for _ = 1, 20 do
-    if S.dataReady or S.licenseRevoked then
+    if S.dataReady then
         break
     end
     api.wait(0.5)
 end
-if S.licenseRevoked then
-    return
-end
 
 -- 5. Main Autonomous Loop (Secret Hunter + Trade to Main)
 local lastStatsAt = 0
-while not S.licenseRevoked do
+while true do
     local tradingNow = false
     local okT, resT = pcall(T.step)
     if okT and resT == true then

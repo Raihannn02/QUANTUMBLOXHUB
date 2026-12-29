@@ -8,7 +8,6 @@ local F = require("./features")
 local remotes = S.bindRemotes()
 
 local DASHBOARD_URL = "https://quantumbloxhub.my.id"
-local VERIFY_URL = DASHBOARD_URL .. "/api/licenses/verify"
 local PS_QUEUE_URL = DASHBOARD_URL .. "/api/sdk/ps-queue"
 local PLACE_ID = 79389059854988
 
@@ -63,154 +62,28 @@ local function httpJson(url, payload, extraHeaders, maxAttempts)
     return false, lastStatus, { _netErr = lastErr }
 end
 
--- 2. Resilient License Gate (Warm-Start 12h Proof Cache + Anti-HTTP-0 Retry)
-local licenseKey = S.trim(config.LicenseKey):upper()
-if licenseKey == "" or licenseKey == "QBH-YOUR-LICENSE-KEY" then
-    S.setStatus("Missing LicenseKey")
-    S.setStat("License", "Missing")
-    S.setStat("Phase", "Missing License")
-    warn("[QBX-TRADE] Set LicenseKey (QBH-XXXX-XXXX-XXXX) in W Service Script Settings.")
-    return
-end
+-- 2. Presence ping for the dashboard bot counter (max 1x per 20m across rejoins, the script never waits for it)
+api.spawn(function()
+    local username = S.lp and S.lp:name() or "Player"
+    local seed = 0
+    for i = 1, #username do
+        seed = seed + string.byte(username, i) * i
+    end
+    api.wait(5 + (seed % 120))
+    local now = math.floor(api.time())
+    if now - (tonumber(api.recall("qbx_ping_ts")) or 0) < 1200 then
+        return
+    end
+    api.remember("qbx_ping_ts", tostring(now))
+    pcall(api.http, {
+        url = "https://quantumbloxhub.my.id/api/sdk/ping",
+        method = "POST",
+        headers = { ["Content-Type"] = "application/json", ["x-qbh-client"] = "wsrb-sdk" },
+        body = api.json_encode({ username = username, gameId = "my-anime-mine-trade" }),
+    })
+end)
 
 local username = S.lp and S.lp:name() or "Player"
-local okUidSeed, rawUidSeed = pcall(function()
-    return S.lp and S.lp:get("UserId")
-end)
-local accountSeed = (okUidSeed and tonumber(rawUidSeed)) or 0
-if accountSeed == 0 then
-    for i = 1, #username do
-        accountSeed = accountSeed + (string.byte(username, i) or 0)
-    end
-end
-accountSeed = math.abs(math.floor(accountSeed))
-
-local savedProof = tostring(api.recall("qbx_proof_" .. licenseKey) or "")
-local savedProofTs = tonumber(api.recall("qbx_proof_ts_" .. licenseKey)) or 0
-local verifyHeaders = {
-    ["x-license-key"] = licenseKey,
-    ["x-qbh-client"] = "wsrb-sdk",
-}
-if savedProof ~= "" then
-    verifyHeaders["x-qbh-proof"] = savedProof
-end
-
-local function isDefinitiveReject(vStatus, vData)
-    local statusNum = tonumber(vStatus) or 0
-    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
-    return (statusNum == 400 or statusNum == 401 or statusNum == 403)
-        or reasonCode == "INVALID_KEY"
-        or reasonCode == "REVOKED"
-        or reasonCode == "UNREDEEMED"
-        or reasonCode == "MISSING_KEY"
-end
-
-local function applyRevoked(vStatus, vData)
-    local statusNum = tonumber(vStatus) or 0
-    local reasonCode = tostring((type(vData) == "table" and vData.reason) or "")
-    if reasonCode == "INVALID_KEY" or reasonCode == "REVOKED" or reasonCode == "UNREDEEMED" then
-        api.remember("qbx_proof_" .. licenseKey, "")
-        api.remember("qbx_proof_ts_" .. licenseKey, "0")
-    end
-    local reason = tostring((type(vData) == "table" and (vData.message or vData.reason)) or ("HTTP " .. tostring(statusNum)))
-    S.licenseRevoked = true
-    pcall(S.releasePsQueue)
-    S.setStatus("License failed: " .. reason)
-    S.setStat("License", "Invalid")
-    S.setStat("Phase", "License Invalid")
-    warn("[QBX-TRADE] License verification failed: " .. reason)
-end
-
-local proofFresh = (savedProof ~= "") and (savedProofTs > 0) and ((api.time() - savedProofTs) <= 604800)
-if not proofFresh then
-    S.setStatus("Verifying license...")
-    api.wait(0.5 + ((accountSeed % 11) * 0.4))
-    local vOk, vStatus, vData = httpJson(VERIFY_URL, {
-        key = licenseKey,
-        username = username,
-        proof = savedProof ~= "" and savedProof or nil,
-        clientType = "wsrb-sdk",
-        gameId = "my-anime-mine-trade",
-    }, verifyHeaders, 3)
-
-    if vOk and type(vData) == "table" and vData.valid == true then
-        if type(vData.offlineProof) == "string" and vData.offlineProof ~= "" then
-            savedProof = vData.offlineProof
-            verifyHeaders["x-qbh-proof"] = savedProof
-            api.remember("qbx_proof_" .. licenseKey, savedProof)
-        end
-        local nowDone = tostring(math.floor(api.time()))
-        api.remember("qbx_proof_ts_" .. licenseKey, nowDone)
-        api.remember("qbx_last_ping_ts_" .. licenseKey, nowDone)
-    elseif isDefinitiveReject(vStatus, vData) then
-        applyRevoked(vStatus, vData)
-        return
-    else
-        api.spawn(function()
-            for _, waitSec in ipairs({ 12, 30, 60 }) do
-                api.wait(waitSec + (accountSeed % 7))
-                if S.licenseRevoked or S.tradeComplete then return end
-                local rOk, rStatus, rData = httpJson(VERIFY_URL, {
-                    key = licenseKey,
-                    username = username,
-                    proof = savedProof ~= "" and savedProof or nil,
-                    clientType = "wsrb-sdk",
-                    gameId = "my-anime-mine-trade",
-                }, verifyHeaders, 2)
-                if rOk and type(rData) == "table" and rData.valid == true then
-                    if type(rData.offlineProof) == "string" and rData.offlineProof ~= "" then
-                        savedProof = rData.offlineProof
-                        verifyHeaders["x-qbh-proof"] = savedProof
-                        api.remember("qbx_proof_" .. licenseKey, savedProof)
-                    end
-                    local doneTs = tostring(math.floor(api.time()))
-                    api.remember("qbx_proof_ts_" .. licenseKey, doneTs)
-                    api.remember("qbx_last_ping_ts_" .. licenseKey, doneTs)
-                    return
-                elseif isDefinitiveReject(rStatus, rData) then
-                    applyRevoked(rStatus, rData)
-                    return
-                end
-            end
-        end)
-    end
-else
-    -- Already verified 1x: instant warm-start + throttled silent presence ping (max 1x per 20m across rejoins)
-    local nowPingCheck = api.time()
-    local lastPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
-    local lastPingTryTs = tonumber(api.recall("qbx_last_ping_try_" .. licenseKey)) or 0
-    if (nowPingCheck - lastPingTs) >= 1200 and (nowPingCheck - lastPingTryTs) >= 300 then
-        api.spawn(function()
-            api.wait(25 + (accountSeed % 91))
-            if S.licenseRevoked or S.tradeComplete then return end
-            local nowSend = api.time()
-            local latestPingTs = tonumber(api.recall("qbx_last_ping_ts_" .. licenseKey)) or 0
-            if (nowSend - latestPingTs) < 1200 then return end
-            api.remember("qbx_last_ping_try_" .. licenseKey, tostring(math.floor(nowSend)))
-            local pOk, pStatus, pData = httpJson(VERIFY_URL, {
-                key = licenseKey,
-                username = username,
-                proof = savedProof ~= "" and savedProof or nil,
-                clientType = "wsrb-sdk",
-                gameId = "my-anime-mine-trade",
-            }, verifyHeaders, 2)
-            if pOk and type(pData) == "table" and pData.valid == true then
-                if type(pData.offlineProof) == "string" and pData.offlineProof ~= "" then
-                    savedProof = pData.offlineProof
-                    verifyHeaders["x-qbh-proof"] = savedProof
-                    api.remember("qbx_proof_" .. licenseKey, savedProof)
-                end
-                local doneTs = tostring(math.floor(api.time()))
-                api.remember("qbx_proof_ts_" .. licenseKey, doneTs)
-                api.remember("qbx_last_ping_ts_" .. licenseKey, doneTs)
-            elseif isDefinitiveReject(pStatus, pData) then
-                applyRevoked(pStatus, pData)
-            end
-        end)
-    end
-end
-
-S.setStat("License", "Active")
 S.setStat("TradeComplete", 0)
 S.initTargetMemory()
 
@@ -325,7 +198,7 @@ if psCode ~= "" then
             }, psQueueHeaders, 1)
         else
             local failCount = 0
-            while not S.licenseRevoked and not S.tradeComplete do
+            while not S.tradeComplete do
                 if isTargetInServer() then
                     alreadyWithTarget = true
                     S.psQueueGranted = true
@@ -364,9 +237,9 @@ if psCode ~= "" then
         -- Renew active PS slot lock every 30s while trading (auto-expires after 75s if bot disconnects)
         if S.psQueueGranted then
             api.spawn(function()
-                while S.psQueueGranted and not S.licenseRevoked and not S.tradeComplete do
+                while S.psQueueGranted and not S.tradeComplete do
                     api.wait(30)
-                    if not S.psQueueGranted or S.licenseRevoked or S.tradeComplete then
+                    if not S.psQueueGranted or S.tradeComplete then
                         break
                     end
                     pcall(httpJson, PS_QUEUE_URL, {
@@ -380,7 +253,7 @@ if psCode ~= "" then
         end
     end
 
-    if not alreadyWithTarget and not isTargetInServer() and not S.licenseRevoked and not S.tradeComplete then
+    if not alreadyWithTarget and not isTargetInServer() and not S.tradeComplete then
         local lastTryTs = tonumber(api.recall("qbx_ps_join_ts_" .. psCode)) or 0
         local nowTs = math.floor(api.time())
         -- Always join if we have not joined this PS code in the last 60s (works even when folder has own_private_server=true!)
@@ -435,7 +308,7 @@ api.spawn(function()
         warn("[QBX-TRADE] Join handshake error: " .. tostring(err))
     end
     S.handshakeDone = true
-    while not S.dataReady and not S.licenseRevoked do
+    while not S.dataReady do
         api.wait(15)
         local reqData = remotes:child("RequestData")
         if not S.dataReady and reqData then
@@ -489,7 +362,7 @@ if api.recall("qbx_trade_finished_sess") == thisSess then
 end
 
 local lastStepError = nil
-while not S.licenseRevoked and not S.tradeComplete do
+while not S.tradeComplete do
     local stepOk, stepErr = pcall(F.step)
     local nowTs = api.now()
     if not stepOk and tostring(stepErr) ~= lastStepError then
@@ -509,19 +382,17 @@ end
 pcall(updateTrackStats)
 
 -- Safe post-finish standby: never accept/send trades again; notify clearly if Folder Setup lacks 'Finished accounts go to'
-if S.tradeComplete and not S.licenseRevoked then
+if S.tradeComplete then
     S.setStat("Phase", "Completed")
     S.setStat("TradeComplete", 1)
     if config.AutoLeaveWhenDone == true then
         S.setStatus("Done — Moving to Finished Pool")
         api.wait(15)
-        if not S.licenseRevoked then
-            S.setStatus("Done — Set 'Finished accounts go to' in Folder Setup")
-        end
+        S.setStatus("Done — Set 'Finished accounts go to' in Folder Setup")
     else
         S.setStatus("All Trades Complete (Standby)")
     end
-    while not S.licenseRevoked do
+    while true do
         api.wait(30)
     end
 end

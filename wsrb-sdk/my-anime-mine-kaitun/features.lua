@@ -1066,7 +1066,7 @@ local nextFocusCheck = 0
 
 -- Taps the rock with the lowest health; only possible on the own plot.
 function F.stepFast()
-    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) or S.sellTravelActive then
+    if not (S.handshakeDone and S.dataReady) or S.sellTravelActive then
         return
     end
     if (S.travelSettledAt or 0) > api.now() or not isOnPlot() then
@@ -1087,7 +1087,7 @@ function F.stepFast()
 end
 
 function F.stepSlow()
-    if S.licenseRevoked or not (S.handshakeDone and S.dataReady) then
+    if not (S.handshakeDone and S.dataReady) then
         return
     end
     local mg = S.getMineGame()

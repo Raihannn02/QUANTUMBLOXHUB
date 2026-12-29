@@ -530,7 +530,7 @@ function F.formatLiveStatus(mg)
 end
 
 function F.step()
-    if S.licenseRevoked or S.tradeComplete then
+    if S.tradeComplete then
         return
     end
     if not (S.handshakeDone and S.dataReady) then
