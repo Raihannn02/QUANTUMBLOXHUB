@@ -2,7 +2,8 @@
     QUANTUMBLOXHUB - Chop a Tree and Grow an Egg Module
     Terisolasi penuh untuk map ini (PlaceId: 86473586185495 / GameId: 10774649708).
     Fitur: Auto Trade (Points, Choco, Fruits), Auto Accept, Auto Sell Market, Auto Delete Fruits,
-    notifikasi Discord, simpan/muat/reset konfigurasi, Anti AFK.
+    berjalan ke player/market, notifikasi Discord, simpan/muat/reset konfigurasi, Anti AFK.
+    Tampilan (HUD) dibuat di dalam modul ini, jadi WindUI tidak dipakai.
     Mendukung pemanggilan via router main.lua (M.init(ctx)) maupun standalone loadstring.
 
     Catatan protokol (dibaca dari kode client game):
@@ -36,7 +37,7 @@ local MARKET_FEE_RATE = 0.02
 local MARKET_READ_GAP = 2.1
 local MARKET_READ_BURST = 4
 local MARKET_WRITE_GAP = 0.5
-local MARKET_BOOK_SIZE = 200
+local PRICE_STEP = 0.07
 local MARKET_SPOT = Vector3.new(-158, 0.35, 0)
 
 local SEND_KINDS = { "points", "choco", "fruits" }
@@ -133,16 +134,7 @@ function Logic.splitMutations(raw)
 end
 
 -- types/mutations berupa set {[nama]=true}. Set kosong selalu berarti tidak ada yang cocok.
--- filter.keep membalik artinya: nama di dalam set disimpan, sisanya cocok.
 function Logic.matches(fruit, mutations, filter)
-    if filter.keep then
-        for _, name in ipairs(mutations) do
-            if filter.mutations[name] then
-                return false
-            end
-        end
-        return not filter.types[fruit] and not (#mutations == 0 and filter.mutations[NO_MUTATION])
-    end
     if not filter.types[fruit] then
         return false
     end
@@ -196,17 +188,6 @@ function Logic.listingFee(price)
     return math.max(1, math.ceil(price * MARKET_FEE_RATE - 1e-6))
 end
 
--- Ringkasan market hanya memuat 200 grup termurah. Hasil: harga pesaing untuk grup ini (nil jika tidak ada),
--- dan apakah ringkasan itu lengkap. Grup yang tidak ada di ringkasan penuh bisa saja jauh lebih mahal.
-function Logic.bookPrice(groups, key)
-    for _, group in ipairs(groups) do
-        if group.Key == key and (tonumber(group.Mine) or 0) == 0 then
-            return tonumber(group.Lowest), true
-        end
-    end
-    return nil, #groups < MARKET_BOOK_SIZE
-end
-
 function Logic.median(list)
     if #list == 0 then
         return nil
@@ -216,9 +197,61 @@ function Logic.median(list)
     return sorted[math.ceil(#sorted / 2)]
 end
 
--- Penurunan harga makin besar jika tetap tidak laku, paling banyak 35% sekali turun
-function Logic.dropRate(times, first)
-    return math.min(0.35, (first or 0.1) * 1.5 ^ (times or 0))
+-- Harga pasar dari daftar penawaran (terurut naik). Satu listing yang jauh lebih murah dari
+-- berikutnya dianggap salah harga dan dilewati, selama harga berikutnya juga masuk akal.
+function Logic.marketPrice(offers)
+    local low, second, third = offers[1], offers[2], offers[3]
+    if second and low < second * 0.6 then
+        if third and second >= third * 0.5 or not third and second <= low * 5 then
+            return second
+        end
+    end
+    return low
+end
+
+-- Harga wajar dari catatan harga beberapa jam terakhir. Memakai nilai tengah, jadi satu penjual
+-- yang membanting harga tidak langsung menurunkannya. Hasil: harga, sudah cukup data atau belum.
+function Logic.fairPrice(samples)
+    local prices, firm = {}, 0
+    for _, sample in ipairs(samples or {}) do
+        table.insert(prices, sample.p)
+        if not sample.g then
+            firm = firm + 1
+        end
+        if sample.s then
+            table.insert(prices, sample.p)
+            firm = firm + 3
+        end
+    end
+    if #prices == 0 then
+        return nil, false
+    end
+    table.sort(prices)
+    return prices[math.floor(#prices / 2) + 1], firm >= 3
+end
+
+-- Batas bawah otomatis. Fruit yang lama tertahan di batas ini boleh turun sedikit lagi (patience).
+function Logic.floorPrice(fair, firm, patience)
+    if not fair then
+        return MARKET_MIN_PRICE
+    end
+    local share = math.max(firm and 0.4 or 0.2, (firm and 0.6 or 0.35) * 0.9 ^ (patience or 0))
+    return math.max(MARKET_MIN_PRICE, math.ceil(fair * share))
+end
+
+-- Pesaing termurah yang masih bisa dikalahkan tanpa menembus batas bawah, dan jumlah yang lebih murah dari itu
+function Logic.rivalPrice(offers, floor)
+    for index, price in ipairs(offers) do
+        if price > floor then
+            return price, index - 1
+        end
+    end
+    return nil, #offers
+end
+
+-- Menit tanpa pembeli sebelum harga turun satu langkah: 15, 21, 29, 41, lalu 60
+function Logic.dropWait(drops)
+    return math.min(60, 15 * 1.4 ^ (drops or 0))
 end
 
 -- Nilai sebuah slot: jenis yang baru saja laku didahulukan, yang berkali-kali turun harga tapi tidak laku dibelakangkan.
@@ -244,18 +277,19 @@ function Logic.pickVictim(listings, score)
     return best
 end
 
--- Harga listing baru. competitor/own = listing termurah yang persis sama.
+-- Harga listing baru: tepat di bawah penjual termurah yang persis sama
 function Logic.salePrice(info)
     local price
     if info.own and (not info.competitor or info.own <= info.competitor) then
         price = info.own
     elseif info.competitor then
-        price = info.competitor - math.max(1, math.floor(info.competitor * (info.undercut or 0)))
+        price = info.competitor - 1
         -- Satu listing asal mahal bukan harga pasar: jangan ikut jauh di atas harga yang sudah dikenal
-        local known = info.sold or (info.memo and info.memo.price)
-        if known and price > known * 3 then
-            price = known * 1.5
+        if info.fair and price > info.fair * 3 then
+            price = info.fair * 1.5
         end
+    elseif info.cheaper then
+        return nil, "Some fruits wait because other sellers are far below the usual price"
     else
         price = (info.memo and info.memo.price) or info.reference
     end
@@ -265,25 +299,22 @@ function Logic.salePrice(info)
     if info.memo and info.memo.stale then
         price = math.min(price, info.memo.price)
     end
-    price = math.min(MARKET_MAX_PRICE, math.max(info.floor, math.floor(price)))
-    if info.competitor and price > info.competitor then
-        return nil, "Some fruits wait because the market is below your Lowest Price"
-    end
-    return price
+    return math.min(MARKET_MAX_PRICE, math.max(info.floor, math.floor(price)))
 end
 
 -- Harga baru untuk listing yang kalah murah atau terlalu lama tidak laku; nil berarti biarkan.
+-- Selalu satu langkah kecil dan tidak pernah di bawah batas bawah.
 function Logic.lowerPrice(info)
     local target, stale
     if info.competitor and info.competitor <= info.price then
-        target = info.competitor - math.max(1, math.floor(info.competitor * (info.undercut or 0.01)))
+        target = info.competitor - math.max(1, math.floor(info.competitor * (info.undercut or 0)))
     elseif info.expired then
-        target, stale = math.min(info.price - 1, math.floor(info.price * (1 - Logic.dropRate(info.drops, info.firstDrop)))), true
+        target, stale = math.min(info.price - 1, math.floor(info.price * (1 - PRICE_STEP))), true
     else
         return nil
     end
     target = math.max(info.floor, target)
-    if target >= info.price or (info.competitor and target > info.competitor) then
+    if target >= info.price then
         return nil
     end
     return target, stale == true
@@ -404,11 +435,12 @@ local function setupConfig(A)
         targetSelected = "",
         targetManual = "",
         targetUserId = 0,
+        walkToTarget = true,
         send = {},
         points = { mode = "Amount", amount = "", keep = "" },
         choco = { mode = "Amount", amount = "", keep = "" },
         trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "" },
-        sell = { keepTypes = {}, keepMutations = {}, lowest = MARKET_MIN_PRICE, dropAfter = 30, walk = false, fast = false },
+        sell = { types = {}, mutations = {}, walk = false },
         delete = { types = {}, mutations = {}, match = "Exact", protect = true },
         webhook = { enabled = true, url = "" },
         autoReady = true,
@@ -479,6 +511,7 @@ local function setupConfig(A)
     end)
 
     A.cfg = cfg
+    A.readJson, A.writeJson = readJson, writeJson
 
     -- ---------- Save / Load / Reset ----------
     -- Pengaturan aktif selalu tersimpan otomatis. "Save Config" menyimpan satu salinan terpisah
@@ -498,7 +531,7 @@ local function setupConfig(A)
             data[key] = Logic.copy(cfg[key])
         end
         Logic.replace(cfg, data)
-        cfg.sell.version = 2
+        A.migrateSell()
         for _, refresh in ipairs(A.binds) do
             local ok, err = pcall(refresh)
             if not ok then
@@ -567,13 +600,14 @@ local function setupData(A)
     A.fruits = table.clone(FALLBACK_FRUITS)
     A.codes = table.clone(FALLBACK_CODES)
     A.marketFruits = {}
+    A.mutationColors = {}
 
     -- Baca Config game supaya fruit dan mutasi baru dari update langsung dikenali
     local configModule = EggGame and EggGame:FindFirstChild("Config")
     if configModule then
         local ok, found = A.isolated(5, function()
             local config = require(configModule)
-            local names, codes = {}, {}
+            local names, codes, colors = {}, {}, {}
             for key, info in pairs(config.Fruits or {}) do
                 local name = type(info) == "table" and info.Name or key
                 if type(name) == "string" and name ~= "Meteor Fruit" then
@@ -581,6 +615,9 @@ local function setupData(A)
                 end
             end
             for key, info in pairs(config.Mutations or {}) do
+                if type(info) == "table" and typeof(info.Color) == "Color3" then
+                    colors[type(info.Name) == "string" and info.Name or key] = info.Color
+                end
                 if type(info) == "table" and type(info.MarketCode) == "string" then
                     local name = type(info.Name) == "string" and info.Name or key
                     if type(name) == "string" and name ~= "Normal" then
@@ -588,7 +625,7 @@ local function setupData(A)
                     end
                 end
             end
-            return { names = names, codes = codes }
+            return { names = names, codes = codes, colors = colors }
         end)
         if ok and type(found) == "table" then
             local known = {}
@@ -604,6 +641,7 @@ local function setupData(A)
             for name, code in pairs(found.codes) do
                 A.codes[name] = code
             end
+            A.mutationColors = found.colors
         end
     end
     for _, name in ipairs(A.fruits) do
@@ -834,6 +872,27 @@ local function setupData(A)
         return root and root:IsA("BasePart") and root or nil
     end
 
+    function A.inTreeZone(position)
+        if zones and type(zones.isPvP) == "function" then
+            local ok, inside = A.isolated(1, zones.isPvP, position)
+            return ok and inside == true
+        end
+        return false
+    end
+
+    -- Karakter yang jauh tidak dimuat di client (StreamingEnabled); plot pemiliknya jadi tujuan sementara.
+    -- Hasil: posisi, apakah itu posisi karakternya
+    function A.locate(player)
+        local root = A.rootOf(player)
+        if root then
+            return root.Position, true
+        end
+        local plots = workspace:FindFirstChild("Plots")
+        local plot = plots and plots:FindFirstChild("Plot" .. tostring(player:GetAttribute("PlotId")))
+        local frame = plot and plot:GetAttribute("Frame")
+        return typeof(frame) == "CFrame" and frame.Position or nil, false
+    end
+
     function A.canTrade(player)
         local who = player == LocalPlayer and "You are" or "Target is"
         local root = A.rootOf(player)
@@ -847,11 +906,8 @@ local function setupData(A)
         if player:GetAttribute("CarriedFruit") ~= nil then
             return false, who .. " carrying a fruit"
         end
-        if zones and type(zones.isPvP) == "function" then
-            local ok, inside = A.isolated(1, zones.isPvP, root.Position)
-            if ok and inside then
-                return false, who .. " inside the tree zone"
-            end
+        if A.inTreeZone(root.Position) then
+            return false, who .. " inside the tree zone"
         end
         return true
     end
@@ -1321,10 +1377,15 @@ local function setupSender(A)
             ok, why = A.canTrade(target)
         end
         if not ok then
+            if A.walking == "player" then
+                why = "Walking to " .. target.Name
+            end
             return nil, why
         end
         local distance = A.distanceTo(target)
-        if distance > TRADE_DISTANCE then
+        if distance > TRADE_DISTANCE and A.walking == "player" then
+            return nil, string.format("Walking to %s (%d studs left)", target.Name, math.floor(distance + 0.5))
+        elseif distance > TRADE_DISTANCE then
             return nil, string.format("Move closer to target (%d studs, need %d)", math.floor(distance + 0.5), TRADE_DISTANCE)
         end
         return target
@@ -1710,51 +1771,97 @@ local function setupSeller(A)
         return MESSAGES[code] or ("Market error: " .. tostring(code))
     end
 
-    -- Filter lama (pilih yang dijual) diubah sekali menjadi daftar yang disimpan
-    if sell.version ~= 2 then
-        local function rest(all, picked)
-            local chosen, keep = {}, {}
-            for _, name in ipairs(picked) do
-                chosen[name] = true
-            end
-            for _, name in ipairs(all) do
-                if not chosen[name] then
-                    table.insert(keep, name)
+    -- Versi lama menyimpan daftar "jangan dijual"; dibalik sekali menjadi daftar yang dijual
+    function A.migrateSell()
+        if sell.version == 3 then
+            return
+        end
+        if sell.version == 2 then
+            local function rest(all, kept)
+                local skip, list = {}, {}
+                for _, name in ipairs(type(kept) == "table" and kept or {}) do
+                    skip[name] = true
                 end
+                for _, name in ipairs(all) do
+                    if not skip[name] then
+                        table.insert(list, name)
+                    end
+                end
+                return list
             end
-            return keep
+            sell.types = rest(A.fruits, sell.keepTypes)
+            sell.mutations = rest(A.mutationNames, sell.keepMutations)
         end
-        if type(sell.types) == "table" and type(sell.mutations) == "table" and #sell.types > 0 and #sell.mutations > 0 then
-            sell.keepTypes = rest(A.fruits, sell.types)
-            sell.keepMutations = rest(A.mutationNames, sell.mutations)
+        for key in pairs(table.clone(sell)) do
+            if key ~= "types" and key ~= "mutations" and key ~= "walk" then
+                sell[key] = nil
+            end
         end
-        if type(sell.minimum) == "number" then
-            sell.lowest = math.max(MARKET_MIN_PRICE, sell.minimum)
-        end
-        for _, key in ipairs({ "types", "mutations", "match", "priceMode", "undercut", "customMinimum", "useFallback", "fallback", "minimum", "repriceCooldown" }) do
-            sell[key] = nil
-        end
-        sell.version = 2
+        sell.version = 3
         A.save()
     end
+    A.migrateSell()
 
     local function filter()
-        local types, mutations = {}, {}
-        for _, name in ipairs(sell.keepTypes) do
-            types[name] = true
-        end
-        for _, name in ipairs(sell.keepMutations) do
-            mutations[name] = true
-        end
-        return { keep = true, types = types, mutations = mutations }
+        return A.filterOf(sell)
     end
     A.sellFilter = filter
-    -- Fast Sell: laku secepatnya lebih penting daripada harga, jadi Lowest Price tidak dipakai
-    local function floorPrice()
-        if sell.fast then
-            return MARKET_MIN_PRICE
+
+    -- ---------- Harga wajar: catatan harga tiap jenis, tersimpan agar tetap diingat setelah script dibuka lagi ----------
+    local pricePath = "QUANTUMBLOXHUB/" .. GAME_KEY .. "-prices.json"
+    local samples, patience, pricesDirty = {}, {}, false
+    local SAMPLE_KEEP, SAMPLE_GAP, SAMPLE_MAX = 36 * 3600, 600, 24
+    for label, list in pairs(A.readJson(pricePath) or {}) do
+        if type(label) == "string" and type(list) == "table" then
+            local kept = {}
+            for _, sample in ipairs(list) do
+                if type(sample) == "table" and tonumber(sample.t) and tonumber(sample.p) and os.time() - sample.t < SAMPLE_KEEP then
+                    table.insert(kept, { t = sample.t, p = sample.p, s = sample.s == true or nil, g = sample.g == true or nil })
+                end
+            end
+            samples[label] = #kept > 0 and kept or nil
         end
-        return math.max(MARKET_MIN_PRICE, tonumber(sell.lowest) or MARKET_MIN_PRICE)
+    end
+    -- kind: "sale" = harga laku sendiri, "guess" = perkiraan, nil = harga penjual lain
+    local function addSample(label, price, kind, at)
+        local list = samples[label] or {}
+        samples[label] = list
+        local now, gap = os.time(), SAMPLE_GAP
+        -- Pasar yang tiba-tiba jatuh hanya menggeser patokan sedikit demi sedikit (berjam-jam, bukan menit)
+        local fair, firm = Logic.fairPrice(list)
+        if fair and firm and not kind then
+            if price < fair * 0.6 then
+                gap = SAMPLE_GAP * 3
+            end
+            price = math.floor(math.clamp(price, fair * 0.85, fair * 1.3))
+        end
+        for index = #list, 1, -1 do
+            local sample = list[index]
+            if now - sample.t > SAMPLE_KEEP or (sample.g and kind ~= "guess") then
+                table.remove(list, index)
+            elseif not kind and not sample.s and now - sample.t < gap then
+                return
+            end
+        end
+        table.insert(list, { t = at or now, p = price, s = kind == "sale" or nil, g = kind == "guess" or nil })
+        if #list > SAMPLE_MAX then
+            table.remove(list, 1)
+        end
+        pricesDirty = true
+    end
+    local function savePrices()
+        if pricesDirty then
+            pricesDirty = false
+            A.writeJson(pricePath, samples)
+        end
+    end
+    STATE.onCleanup(savePrices)
+    function A.fairPrice(label)
+        return (Logic.fairPrice(samples[label]))
+    end
+    local function floorOf(label)
+        local fair, firm = Logic.fairPrice(samples[label])
+        return Logic.floorPrice(fair, firm, patience[label])
     end
 
     -- ---------- Akses market: semua panggilan antre dan mengulang saat server sibuk ----------
@@ -1831,13 +1938,9 @@ local function setupSeller(A)
 
     -- memo: harga terakhir per jenis. stale = harga sengaja diturunkan karena tidak laku.
     local memo, relists, coolUntil, awaiting = {}, {}, {}, {}
-    local soldAt, drops, values, hotUntil = {}, {}, {}, {}
+    local drops, values, hotUntil = {}, {}, {}
     local function isHot(label)
         return os.clock() < (hotUntil[label] or 0)
-    end
-    -- Jenis yang ramai cukup 1 Point lebih murah; yang sepi butuh selisih yang terasa
-    local function undercut(label)
-        return sell.fast and not isHot(label) and 0.03 or nil
     end
     local seenSales, startedAt = {}, nil
 
@@ -1845,9 +1948,10 @@ local function setupSeller(A)
         local label, amount = labelOf(entry), tonumber(entry.Amount) or 0
         A.sellStats.sold = A.sellStats.sold + 1
         A.sellStats.earned = A.sellStats.earned + amount
-        memo[label] = { price = sell.fast and amount or math.ceil(amount * 1.1) }
-        soldAt[label], hotUntil[label] = amount, os.clock() + 1800
-        relists[label], coolUntil[label], drops[label], values[label] = nil, nil, nil, nil
+        addSample(label, amount, "sale")
+        memo[label] = { price = math.ceil(amount * 1.05) }
+        hotUntil[label] = os.clock() + 1800
+        relists[label], coolUntil[label], drops[label], values[label], patience[label] = nil, nil, nil, nil, nil
         if A.onSale then
             A.onSale(label, amount)
         end
@@ -1864,13 +1968,19 @@ local function setupSeller(A)
         A.marketClock = (tonumber(result.now) or os.time()) - os.clock()
         if not startedAt then
             startedAt = tonumber(result.now) or os.time()
-            -- Penjualan sebelum script jalan (terbaru lebih dulu) dipakai sebagai patokan harga
+            -- Penjualan sebelum script jalan dipakai sebagai patokan harga: yang terbaik per jenis dalam 24 jam
             for _, entry in ipairs(result.history or {}) do
                 local label, amount = labelOf(entry), tonumber(entry.Amount)
-                if entry.What == "Sold" and entry.Currency == "Points" and amount and not soldAt[label] then
-                    soldAt[label] = amount
-                    memo[label] = { price = sell.fast and amount or math.ceil(amount * 1.1) }
-                    hotUntil[label] = os.clock() + 1800 - (startedAt - (tonumber(entry.At) or 0))
+                local age = startedAt - (tonumber(entry.At) or 0)
+                if entry.What == "Sold" and entry.Currency == "Points" and amount and age < 86400 then
+                    local best = memo[label]
+                    memo[label] = { price = math.max(best and best.price or 0, amount) }
+                    hotUntil[label] = math.max(hotUntil[label] or 0, os.clock() + 1800 - age)
+                end
+            end
+            for label, best in pairs(memo) do
+                if not samples[label] then
+                    addSample(label, best.price)
                 end
             end
         end
@@ -1899,31 +2009,20 @@ local function setupSeller(A)
             return nil, explain(result.code), result.code
         end
         local now = workspace:GetServerTimeNow()
-        local found = {}
+        local found = { offers = {} }
         for _, entry in ipairs(result.entries or {}) do
             local price, ends = tonumber(entry.Price), tonumber(entry.EndsAt)
             if price and price >= MARKET_MIN_PRICE and (not ends or ends > now) then
-                local slot = entry.Mine and "own" or "competitor"
-                found[slot] = math.min(found[slot] or math.huge, price)
+                if entry.Mine then
+                    found.own = math.min(found.own or math.huge, price)
+                else
+                    table.insert(found.offers, price)
+                end
             end
         end
+        table.sort(found.offers)
+        found.competitor = found.offers[1]
         return found
-    end
-
-    -- Ringkasan harga satu fruit (semua mutasi dan ukuran) dalam satu panggilan
-    local books = {}
-    local function bookOf(fruit, ready)
-        local book = books[fruit]
-        if book and os.clock() - book.at < 240 then
-            return book.groups
-        end
-        local result = market(ready, "groups", "Fruit", "Points", fruit, true)
-        if not result.ok then
-            return nil, explain(result.code)
-        end
-        local groups = type(result.groups) == "table" and result.groups or {}
-        books[fruit] = { at = os.clock(), groups = groups }
-        return groups
     end
 
     -- Perkiraan untuk fruit yang belum dijual siapa pun, dari harga nyata fruit yang nilainya di bawahnya.
@@ -1943,7 +2042,7 @@ local function setupSeller(A)
                 failure = why
                 return nil
             end
-            local price = found and (found.competitor or found.own) or nil
+            local price = found and (Logic.marketPrice(found.offers) or found.own) or nil
             probed[key] = { at = os.clock(), price = price }
             return price
         end
@@ -1991,66 +2090,46 @@ local function setupSeller(A)
         return anchor > 0 and math.floor(anchor * 1.25) or nil, nil, false
     end
 
-    -- Harga jual terbaik satu jenis fruit. exact = wajib baca market sekarang (dipakai tepat sebelum listing).
-    -- Hasil: { price, reason, at }, atau nil + alasan jika market tidak menjawab.
-    local dumps = {}
-    local function appraise(item, ready, exact)
-        local floor = floorPrice()
-        local known = values[item.label]
-        if not exact then
-            local key = Logic.marketKey(item.mutations, item.giant, A.codes)
-            local book, why = bookOf(item.fruit, ready)
-            if not book then
-                return nil, why
-            end
-            -- Sudah pasti di bawah batas user: tidak perlu membaca harga persisnya
-            local cheap = key and Logic.bookPrice(book, key)
-            if cheap and cheap < floor then
-                local value = { at = os.clock(), floor = floor, reason = "Some fruits wait because the market is below your Lowest Price" }
-                values[item.label] = value
-                return value
-            end
-        end
+    -- Harga jual satu jenis fruit sekarang. Hasil: { price, reason, at }, atau nil + alasan jika market tidak menjawab.
+    local function appraise(item, ready)
+        local label = item.label
+        local known = values[label]
         local found, why, code = A.lookup(item.fruit, item.mutations, item.giant, ready)
         if not found and code then
             return nil, why
         end
-        found = found or {}
+        found = found or { offers = {} }
         -- Listing sendiri bisa terlambat muncul di market, jadi harganya diambil juga dari daftar sendiri
         for _, listing in ipairs(A.listings) do
             local price = tonumber(listing.Price)
-            if price and listing.Currency == "Points" and type(listing.Item) == "table" and labelOf(listing.Item) == item.label then
+            if price and listing.Currency == "Points" and type(listing.Item) == "table" and labelOf(listing.Item) == label then
                 found.own = math.min(found.own or math.huge, price)
             end
         end
-        local value = { at = os.clock(), floor = floor }
-        values[item.label] = value
-        local sold = soldAt[item.label]
-        if found.competitor and sold and found.competitor < sold * 0.4 then
-            dumps[item.label] = dumps[item.label] or os.clock()
-            if os.clock() - dumps[item.label] < (sell.fast and 120 or 600) then
-                value.reason = "Waiting for an unusually cheap listing to sell first"
-                return value
-            end
-        else
-            dumps[item.label] = nil
-        end
+        local value = { at = os.clock() }
         local reference = nil
-        if not found.competitor and not found.own and not memo[item.label] then
-            reference = known and known.reference
+        if #found.offers > 0 then
+            addSample(label, Logic.marketPrice(found.offers))
+        elseif not found.own and not memo[label] then
+            reference = known and known.reference or A.fairPrice(label)
             if not reference then
                 local guess, reason, failed = estimate(item, ready)
                 if failed then
-                    values[item.label] = known
                     return nil, reason
                 end
                 reference = guess
+                if guess then
+                    addSample(label, guess, "guess")
+                end
             end
             value.reference = reference
         end
+        values[label] = value
+        local floor = floorOf(label)
+        local competitor, cheaper = Logic.rivalPrice(found.offers, floor)
         value.price, value.reason = Logic.salePrice({
-            competitor = found.competitor, own = found.own, memo = memo[item.label],
-            reference = reference, sold = sold, floor = floor, undercut = undercut(item.label),
+            competitor = competitor, cheaper = cheaper > 0, own = found.own, memo = memo[label],
+            reference = reference, fair = A.fairPrice(label), floor = floor,
         })
         return value
     end
@@ -2067,7 +2146,7 @@ local function setupSeller(A)
             local live = A.describe(item.tool)
             return alive() and not tradeOpen() and live ~= nil and live.uid == item.uid
                 and item.tool.Parent == LocalPlayer:FindFirstChildOfClass("Backpack")
-                and A.usable(live, filter(), "sell") and price >= floorPrice()
+                and A.usable(live, filter(), "sell")
         end
         local fee = Logic.listingFee(price)
         if A.balance("points") < fee then
@@ -2136,7 +2215,7 @@ local function setupSeller(A)
         end
         relistAt[label] = os.clock()
         relists[label] = (relists[label] or 0) + 1
-        coolUntil[label] = os.clock() + (sell.fast and 45 or math.min(600, 60 * 2 ^ relists[label]))
+        coolUntil[label] = os.clock() + math.min(900, 60 * 2 ^ relists[label])
         values[label] = nil
         if listOne(item, target, alive) == "listed" then
             A.sellStats.relists = A.sellStats.relists + 1
@@ -2171,9 +2250,10 @@ local function setupSeller(A)
             places[row.label] = (places[row.label] or 0) + 1
             row.front = places[row.label] == 1
             row.score = Logic.slotScore(row.price, isHot(row.label), drops[row.label], places[row.label])
+            -- Kalah harga, dan menyainginya berarti menembus batas bawah: slotnya boleh dipakai fruit lain
             local rival = A.rivals[row.label]
-            local cheapest = rival and os.clock() - rival.at < 300 and rival.price
-            row.dead = cheapest and cheapest <= row.price and cheapest - 1 < floorPrice() and row.age >= 60 or false
+            row.dead = rival ~= nil and os.clock() - rival.at < 300 and rival.low ~= nil and rival.low <= row.price
+                and rival.low <= floorOf(row.label) and row.age >= 1200
         end
         return rows
     end
@@ -2182,7 +2262,6 @@ local function setupSeller(A)
     -- Hanya listing terdepan per jenis yang diturunkan; salinannya menunggu giliran, jadi biayanya sia-sia.
     -- Tiap putaran hanya beberapa jenis yang dibaca, supaya slot yang baru kosong cepat terisi lagi.
     local RIVAL_READS = 3
-    local suspects = {}
     local function maintain(alive)
         local rows, reads = openListings(), 0
         local function urgency(row)
@@ -2200,9 +2279,9 @@ local function setupSeller(A)
                 return nil
             end
             local listing, label, price, age = row.listing, row.label, row.price, row.age
-            if row.front and age >= (sell.fast and 20 or 60) and os.clock() >= (coolUntil[label] or 0) then
+            if row.front and age >= (isHot(label) and 180 or 90) and os.clock() >= (coolUntil[label] or 0) then
                 local rival = A.rivals[label]
-                if not rival or os.clock() - rival.at >= (sell.fast and 15 or 45) then
+                if not rival or os.clock() - rival.at >= 45 then
                     if reads >= RIVAL_READS then
                         return nil
                     end
@@ -2212,23 +2291,22 @@ local function setupSeller(A)
                     if not found and code then
                         return why
                     end
-                    rival = { at = os.clock(), price = found and found.competitor }
+                    local offers = found and found.offers or {}
+                    if #offers > 0 then
+                        addSample(label, Logic.marketPrice(offers))
+                    end
+                    rival = { at = os.clock(), offers = offers, low = offers[1] }
                     A.rivals[label] = rival
                 end
-                local competitor = rival.price
+                local floor = floorOf(label)
                 local target, stale = Logic.lowerPrice({
-                    price = price, competitor = competitor, floor = floorPrice(),
-                    expired = age >= (sell.fast and 180 or sell.dropAfter * 60), drops = drops[label],
-                    firstDrop = sell.fast and 0.15 or 0.1, undercut = undercut(label),
+                    price = price, competitor = Logic.rivalPrice(rival.offers, floor), floor = floor,
+                    expired = age >= Logic.dropWait(drops[label]) * 60,
+                    undercut = (relists[label] or 0) >= 3 and 0.03 or 0,
                 })
-                -- Harga yang tiba-tiba sangat rendah harus bertahan beberapa menit dulu, supaya tidak terpancing
-                if target and competitor and competitor < price * 0.4 then
-                    suspects[label] = suspects[label] or os.clock()
-                    if os.clock() - suspects[label] < (sell.fast and 90 or 180) then
-                        target = nil
-                    end
-                else
-                    suspects[label] = nil
+                -- Sudah di batas bawah dan tetap tidak laku berjam-jam: longgarkan batasnya sedikit
+                if not target and price <= floor and age >= 3 * 3600 then
+                    patience[label] = (patience[label] or 0) + 1
                 end
                 if target and A.balance("points") >= Logic.listingFee(target) then
                     local ok, why = relist(listing, label, target, stale, alive)
@@ -2270,12 +2348,12 @@ local function setupSeller(A)
         for index, group in ipairs(groups) do
             local value = values[group.label]
             local age = value and os.clock() - value.at or math.huge
-            if not value or value.floor ~= floorPrice() or age >= VALUE_MAX or (age >= VALUE_KEEP and refresh > 0) then
+            if not value or age >= VALUE_MAX or (age >= VALUE_KEEP and refresh > 0) then
                 refresh = refresh - 1
                 A.sellStatus = "Checking market prices"
                 A.sellDetail = string.format("%d of %d fruit types", index, #groups)
                 local why
-                value, why = appraise(group.items[1], alive, false)
+                value, why = appraise(group.items[1], alive)
                 if not alive() then
                     return 0, nil, #groups
                 elseif not value then
@@ -2316,7 +2394,7 @@ local function setupSeller(A)
             if not value or os.clock() - value.at > 20 then
                 A.sellStatus, A.sellDetail = "Checking market prices", best.label
                 local reason
-                value, reason = appraise(best.items[1], alive, true)
+                value, reason = appraise(best.items[1], alive)
                 if not value then
                     return listed, reason, #groups
                 end
@@ -2405,17 +2483,18 @@ local function setupSeller(A)
         if A.sellStats.relists ~= relisted then
             A.refreshListings()
         end
+        savePrices()
         issue = issue or problem
         local count = #A.listings
         if count > 0 then
             A.sellStatus = string.format("Selling %d %s", count, count == 1 and "fruit" or "fruits")
             A.sellDetail = issue or "Watching prices and waiting for buyers"
         elseif waiting == 0 then
-            A.sellStatus, A.sellDetail = "No fruits to sell", "Starts again when you get unlocked fruits"
+            A.sellStatus, A.sellDetail = "No fruits to sell", "Starts again when you get fruits that match your selection"
         else
             A.sellStatus, A.sellDetail = "Waiting", issue or "Trying again shortly"
         end
-        return sell.fast and 2 or 6
+        return 4
     end
 
     function A.setAutoSell(on)
@@ -2428,7 +2507,7 @@ local function setupSeller(A)
             return
         end
         A.sellStatus, A.sellDetail = "Starting", "Reading your listings"
-        strikes, values, books = {}, {}, {}
+        strikes, values = {}, {}
         local function alive()
             return STATE.alive() and A.sellOn and A.sellToken == token
         end
@@ -2478,15 +2557,20 @@ local function setupSeller(A)
 end
 
 -- ============================================================
--- Walk to Market: berjalan biasa lewat jalur, tanpa teleport
+-- Berjalan ke market atau ke player target lewat jalur biasa, tanpa teleport
 -- ============================================================
 local function setupWalker(A)
-    local STATE, sell = A.STATE, A.cfg.sell
+    local STATE, cfg = A.STATE, A.cfg
+    local sell = cfg.sell
     local PathfindingService = game:GetService("PathfindingService")
     local UserInputService = game:GetService("UserInputService")
-    local token, wanted = 0, false
-    A.walking = false
+    local FOLLOW_NEAR, FOLLOW_FAR = 6, 10
+    local token, wantMarket = 0, false
+    -- once = datangi sekali setelah target dipilih; paused = pemain mengambil alih
+    local follow = { once = false, paused = false }
+    A.walking = nil
     A.walkStatus = "Selling works from anywhere, so this is optional"
+    A.followStatus = nil
 
     local MOVE_KEYS = {
         Enum.KeyCode.W, Enum.KeyCode.A, Enum.KeyCode.S, Enum.KeyCode.D,
@@ -2516,16 +2600,20 @@ local function setupWalker(A)
             and humanoid.MoveDirection:Dot(toward.Unit) < -0.3
     end
 
-    -- Hasil: "arrived", "manual", "stopped", "stuck"
-    local function walk(alive)
-        for _ = 1, 5 do
+    -- goalOf dibaca terus, jadi player yang bergerak tetap diikuti.
+    -- Hasil: "arrived", "manual", "stopped", "stuck", "lost"
+    local function walk(alive, goalOf, near)
+        local tries, expires = 0, os.clock() + 180
+        while tries < 6 and os.clock() < expires do
             local root = A.rootOf(LocalPlayer)
             local humanoid = root and root.Parent:FindFirstChildOfClass("Humanoid")
-            if not root or not humanoid or humanoid.Health <= 0 then
+            if not alive() or not root or not humanoid or humanoid.Health <= 0 then
                 return "stopped"
             end
-            local goal = marketPosition()
-            if flat(root.Position, goal) <= 4 then
+            local goal = goalOf()
+            if not goal then
+                return "lost"
+            elseif flat(root.Position, goal) <= near then
                 return "arrived"
             end
             local path = PathfindingService:CreatePath({ AgentRadius = 3, AgentHeight = 6, AgentCanJump = true })
@@ -2541,26 +2629,34 @@ local function setupWalker(A)
             if #points == 0 then
                 table.insert(points, { Position = goal, Action = Enum.PathWaypointAction.Walk })
             end
-            local blocked = false
+            local outcome = nil
             for index, point in ipairs(points) do
                 local reach = index == #points and 3 or 5
-                local best, bestAt, against = math.huge, os.clock(), 0
+                local best, bestAt, against, sentAt = math.huge, os.clock(), 0, os.clock()
                 if point.Action == Enum.PathWaypointAction.Jump then
                     humanoid.Jump = true
                 end
                 humanoid:MoveTo(point.Position)
-                while true do
+                while not outcome do
                     if not alive() or not root.Parent or humanoid.Health <= 0 then
                         if root.Parent then
                             humanoid:MoveTo(root.Position)
                         end
                         return "stopped"
                     end
+                    local current = goalOf()
+                    if not current then
+                        humanoid:MoveTo(root.Position)
+                        return "lost"
+                    elseif flat(root.Position, current) <= near then
+                        humanoid:MoveTo(root.Position)
+                        return "arrived"
+                    elseif flat(current, goal) > 8 then
+                        outcome = "moved"
+                        break
+                    end
                     local distance = flat(root.Position, point.Position)
                     if distance <= reach then
-                        if index == #points then
-                            humanoid:MoveTo(root.Position)
-                        end
                         break
                     end
                     against = steering(humanoid, root, point.Position) and against + 1 or 0
@@ -2570,18 +2666,23 @@ local function setupWalker(A)
                     if distance < best - 0.5 then
                         best, bestAt = distance, os.clock()
                     elseif os.clock() - bestAt > 1.5 then
-                        blocked = true
+                        outcome = "blocked"
+                        humanoid.Jump = true
                         break
+                    end
+                    -- MoveTo berhenti sendiri setelah 8 detik
+                    if os.clock() - sentAt > 4 then
+                        sentAt = os.clock()
+                        humanoid:MoveTo(point.Position)
                     end
                     task.wait(0.05)
                 end
-                if blocked then
-                    humanoid.Jump = true
+                if outcome then
                     break
                 end
             end
-            if not blocked and flat(root.Position, goal) <= 5 then
-                return "arrived"
+            if outcome ~= "moved" then
+                tries = tries + 1
             end
         end
         return "stuck"
@@ -2589,34 +2690,41 @@ local function setupWalker(A)
 
     function A.stopWalk()
         token = token + 1
-        wanted = false
-        if A.walking then
-            A.walking = false
+        wantMarket = false
+        if A.walking == "market" then
             A.walkStatus = "Stopped"
         end
+        A.walking = nil
+    end
+
+    local function start(kind, goalOf, near, finish)
+        token = token + 1
+        local mine = token
+        A.walking = kind
+        STATE.spawn(function()
+            local ok, outcome = pcall(walk, function()
+                return STATE.alive() and token == mine and A.session == nil
+            end, goalOf, near)
+            if token ~= mine then
+                return
+            end
+            A.walking = nil
+            if not ok then
+                A.fail("Walk: " .. tostring(outcome))
+            end
+            finish(outcome)
+        end)
     end
 
     function A.walkToMarket()
-        token = token + 1
-        local mine = token
-        wanted = false
+        wantMarket = false
         if A.tradeOpen() then
             A.walkStatus = "Finish the trade first"
             return false
         end
-        A.walking = true
+        follow.once = false
         A.walkStatus = "Walking to the market"
-        STATE.spawn(function()
-            local ok, outcome = pcall(walk, function()
-                return STATE.alive() and token == mine and not A.tradeOpen()
-            end)
-            if token ~= mine then
-                return
-            end
-            A.walking = false
-            if not ok then
-                A.fail("Walk to Market: " .. tostring(outcome))
-            end
+        start("market", marketPosition, 4, function(outcome)
             A.walkStatus = ({
                 arrived = "You are at the market",
                 manual = "Stopped because you moved",
@@ -2626,10 +2734,83 @@ local function setupWalker(A)
         return true
     end
 
+    -- ---------- Mendatangi player target ----------
+    -- Dipanggil saat target dipilih, saat Auto Trade/Auto Accept dinyalakan, dan dari tombol di HUD
+    function A.goToTarget(force)
+        if not cfg.walkToTarget and not force then
+            return
+        end
+        follow.once, follow.paused = true, false
+    end
+    function A.stopFollow()
+        follow.once, follow.paused = false, true
+        if A.walking == "player" then
+            A.stopWalk()
+        end
+        A.followStatus = "Stopped"
+    end
+    local function needed()
+        if follow.paused then
+            return false
+        end
+        return follow.once or (cfg.walkToTarget and (next(A.jobs) ~= nil or A.accept.request))
+    end
+
+    local function followTick()
+        local target = A.resolveTarget()
+        if not needed() or not target or A.session or not A.rootOf(LocalPlayer) then
+            if A.walking == "player" and not needed() then
+                A.stopWalk()
+            end
+            if not A.walking and not follow.paused then
+                A.followStatus = nil
+            end
+            return
+        end
+        if A.walking == "player" then
+            return
+        end
+        local goal, seen = A.locate(target)
+        if not goal then
+            A.followStatus = "Waiting for " .. target.Name .. " to spawn"
+            return
+        elseif seen and A.inTreeZone(goal) then
+            A.followStatus = target.Name .. " is in the tree zone, waiting"
+            return
+        end
+        local distance = flat(A.rootOf(LocalPlayer).Position, goal)
+        if distance <= FOLLOW_FAR then
+            follow.once = follow.once and not seen
+            A.followStatus = seen and "Next to " .. target.Name or "Waiting at the base of " .. target.Name
+            return
+        end
+        A.followStatus = "Walking to " .. target.Name
+        local id = target.UserId
+        start("player", function()
+            local current = A.resolveTarget()
+            if not current or current.UserId ~= id or not needed() then
+                return nil
+            end
+            local position, visible = A.locate(current)
+            if position and visible and A.inTreeZone(position) then
+                return nil
+            end
+            return position
+        end, FOLLOW_NEAR, function(outcome)
+            if outcome == "manual" then
+                follow.once, follow.paused = false, true
+                A.followStatus = "Stopped because you moved"
+            elseif outcome == "stuck" then
+                follow.once, follow.paused = false, true
+                A.followStatus = "Could not reach " .. target.Name
+            end
+        end)
+    end
+
     -- Dipanggil saat Auto Sell atau opsinya menyala, dan setelah respawn
     function A.queueWalk()
-        wanted = sell.walk == true and A.sellOn
-        if not wanted then
+        wantMarket = sell.walk == true and A.sellOn
+        if not wantMarket and A.walking == "market" then
             A.stopWalk()
         end
     end
@@ -2637,12 +2818,16 @@ local function setupWalker(A)
         A.stopWalk()
         task.wait(2)
         if STATE.alive() and sell.walk == true and A.sellOn then
-            wanted = true
+            wantMarket = true
         end
     end)
     STATE.spawn(function()
         while STATE.alive() do
-            if wanted and not A.walking and not A.tradeOpen() and A.rootOf(LocalPlayer) then
+            local ok, err = pcall(followTick)
+            if not ok then
+                A.fail("Walk to Player: " .. tostring(err))
+            end
+            if wantMarket and not A.walking and not needed() and not A.tradeOpen() and A.rootOf(LocalPlayer) then
                 A.walkToMarket()
             end
             task.wait(0.5)
@@ -3062,370 +3247,6 @@ local function setupWebhook(A)
     end
 end
 
--- ============================================================
--- UI
--- ============================================================
-local function normalizeList(value)
-    local list = {}
-    for _, entry in ipairs(type(value) == "table" and value or {}) do
-        local name = type(entry) == "table" and entry.Title or entry
-        if type(name) == "string" then
-            table.insert(list, name)
-        end
-    end
-    return list
-end
-
-local function single(value)
-    if type(value) == "table" then
-        value = value.Title or value[1]
-    end
-    return type(value) == "string" and value or nil
-end
-
--- Panel berbingkai yang bisa dilipat, supaya tiap tab ringkas
-local function panel(page, title, icon, opened)
-    return page:Section({
-        Title = title,
-        Icon = icon,
-        TextSize = 16,
-        Box = true,
-        BoxBorder = true,
-        Opened = opened == true,
-    })
-end
-
--- Kotak pilihan bawaan WindUI terlalu sempit untuk teks seperti "Select Player".
--- Hanya untuk dropdown dengan penjelasan pendek, karena kotak lebar menimpa teks di kirinya.
-local function widen(dropdown, width)
-    pcall(function() dropdown.UIElements.Dropdown.Size = UDim2.fromOffset(width or 176, 36) end)
-end
-
--- Komponen tampilan sendiri (kartu angka, status, daftar) dengan gaya yang sama di semua tab.
--- Ditaruh langsung di halaman WindUI, jadi ikut terhapus bersama window.
-local function setupKit(A)
-    -- Font dan warna kartu disamakan dengan elemen bawaan WindUI
-    local FONT = "rbxassetid://12187365364"
-    local COLORS = {
-        text = "#F8FAFC", muted = "#94A3B8",
-        good = "#4ADE80", warn = "#FBBF24", bad = "#FB7185", info = "#38BDF8", idle = "#64748B",
-    }
-    local Kit = { colors = COLORS }
-    A.Kit = Kit
-
-    local function make(class, props, parent)
-        local item = Instance.new(class)
-        for key, value in pairs(props) do
-            item[key] = value
-        end
-        item.Parent = parent
-        return item
-    end
-    Kit.make = make
-
-    local function text(parent, size, color, weight, props)
-        local label = make("TextLabel", {
-            BackgroundTransparency = 1,
-            Text = "",
-            TextSize = size,
-            TextColor3 = Color3.fromHex(COLORS[color]),
-            TextXAlignment = Enum.TextXAlignment.Left,
-            FontFace = Font.new(FONT, (Enum.FontWeight :: any)[weight]),
-        })
-        for key, value in pairs(props or {}) do
-            label[key] = value
-        end
-        label.Parent = parent
-        return label
-    end
-
-    local function card(parent, height)
-        local frame = make("Frame", {
-            Size = UDim2.new(1, 0, 0, height or 0),
-            AutomaticSize = height and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
-            BackgroundColor3 = Color3.fromHex(COLORS.text),
-            BackgroundTransparency = 0.94,
-            BorderSizePixel = 0,
-        }, parent)
-        make("UICorner", { CornerRadius = UDim.new(0, 12) }, frame)
-        return frame
-    end
-
-    -- Bingkai luar memberi jarak antar blok, karena jarak bawaan halaman kecil
-    local function block(page)
-        local holder = make("Frame", {
-            Size = UDim2.new(1, 0, 0, 0),
-            AutomaticSize = Enum.AutomaticSize.Y,
-            BackgroundTransparency = 1,
-        }, page.UIElements.ContainerFrame)
-        make("UIPadding", {
-            PaddingLeft = UDim.new(0, 1), PaddingRight = UDim.new(0, 1),
-            PaddingTop = UDim.new(0, 1), PaddingBottom = UDim.new(0, 5),
-        }, holder)
-        return holder
-    end
-
-    local function assign(label, value)
-        if label.Text ~= value then
-            label.Text = value
-        end
-    end
-
-    -- Baris kartu angka: label kecil di atas, nilai besar di bawah
-    function Kit.tiles(page, tiles)
-        local holder = block(page)
-        local row = make("Frame", { Size = UDim2.new(1, 0, 0, 62), BackgroundTransparency = 1 }, holder)
-        make("UIListLayout", {
-            FillDirection = Enum.FillDirection.Horizontal,
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            Padding = UDim.new(0, 8),
-        }, row)
-        local gap = 8 * (#tiles - 1) / #tiles
-        for index, tile in ipairs(tiles) do
-            local frame = card(row, 62)
-            frame.LayoutOrder = index
-            frame.Size = UDim2.new(1 / #tiles, -gap, 1, 0)
-            local name = text(frame, 13, "muted", "Medium", {
-                Position = UDim2.fromOffset(14, 11), Size = UDim2.new(1, -20, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd,
-            })
-            name.Text = tile[2]
-            local value = text(frame, 20, tile[3] or "text", "Bold", {
-                Position = UDim2.fromOffset(14, 29), Size = UDim2.new(1, -20, 0, 22), TextTruncate = Enum.TextTruncate.AtEnd,
-            })
-            value.Text = "0"
-            A.cards[tile[1]] = { set = function(raw) assign(value, raw) end }
-        end
-    end
-
-    -- Kartu status: titik warna, judul, dan penjelasan singkat
-    function Kit.status(page, name)
-        local frame = card(block(page))
-        make("UIPadding", {
-            PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14),
-            PaddingTop = UDim.new(0, 12), PaddingBottom = UDim.new(0, 12),
-        }, frame)
-        local dot = make("Frame", {
-            Position = UDim2.fromOffset(0, 5), Size = UDim2.fromOffset(8, 8), BorderSizePixel = 0,
-            BackgroundColor3 = Color3.fromHex(COLORS.idle),
-        }, frame)
-        make("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
-        local title = text(frame, 17, "text", "SemiBold", {
-            Position = UDim2.fromOffset(18, 0), Size = UDim2.new(1, -18, 0, 18), TextTruncate = Enum.TextTruncate.AtEnd,
-        })
-        local detail = text(frame, 15, "muted", "Medium", {
-            Position = UDim2.fromOffset(18, 22), Size = UDim2.new(1, -18, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
-            TextWrapped = true, LineHeight = 1.15,
-        })
-        A.cards[name] = {
-            set = function(heading, body, tone)
-                assign(title, heading)
-                assign(detail, body)
-                dot.BackgroundColor3 = Color3.fromHex(COLORS[tone] or COLORS.idle)
-            end,
-        }
-    end
-
-    -- Daftar rapi: nama + keterangan di kiri, nilai + tanda di kanan
-    function Kit.list(page, name, heading, empty)
-        local frame = card(block(page))
-        make("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder }, frame)
-        local head = make("Frame", { LayoutOrder = 0, Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1 }, frame)
-        text(head, 16, "text", "SemiBold", { Position = UDim2.fromOffset(14, 0), Size = UDim2.new(0.6, 0, 1, 0) }).Text = heading
-        local count = text(head, 14, "muted", "Medium", {
-            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 0), Size = UDim2.new(0.4, 0, 1, 0),
-            TextXAlignment = Enum.TextXAlignment.Right,
-        })
-        local blank = text(frame, 14, "muted", "Medium", {
-            LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 40), Position = UDim2.fromOffset(14, 0),
-        })
-        make("UIPadding", { PaddingLeft = UDim.new(0, 14), PaddingBottom = UDim.new(0, 8) }, blank)
-        blank.Text = empty
-        local rows = {}
-        local function rowAt(index)
-            if rows[index] then
-                return rows[index]
-            end
-            local row = make("Frame", { LayoutOrder = index + 1, Size = UDim2.new(1, 0, 0, 46), BackgroundTransparency = 1 }, frame)
-            make("Frame", {
-                Position = UDim2.fromOffset(14, 0), Size = UDim2.new(1, -28, 0, 1), BorderSizePixel = 0,
-                BackgroundColor3 = Color3.fromHex(COLORS.text), BackgroundTransparency = 0.93,
-            }, row)
-            local cell = {
-                frame = row,
-                title = text(row, 15, "text", "Medium", {
-                    Position = UDim2.fromOffset(14, 7), Size = UDim2.new(0.62, -14, 0, 17), TextTruncate = Enum.TextTruncate.AtEnd,
-                }),
-                note = text(row, 13, "muted", "Medium", {
-                    Position = UDim2.fromOffset(14, 25), Size = UDim2.new(0.62, -14, 0, 14), TextTruncate = Enum.TextTruncate.AtEnd,
-                }),
-                value = text(row, 15, "text", "SemiBold", {
-                    AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 7), Size = UDim2.new(0.38, 0, 0, 17),
-                    TextXAlignment = Enum.TextXAlignment.Right,
-                }),
-                tag = text(row, 13, "muted", "Medium", {
-                    AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -14, 0, 25), Size = UDim2.new(0.38, 0, 0, 14),
-                    TextXAlignment = Enum.TextXAlignment.Right,
-                }),
-            }
-            rows[index] = cell
-            return cell
-        end
-        A.cards[name] = {
-            set = function(summary, items)
-                assign(count, summary)
-                blank.Visible = #items == 0
-                for index, item in ipairs(items) do
-                    local cell = rowAt(index)
-                    cell.frame.Visible = true
-                    assign(cell.title, item.title)
-                    assign(cell.note, item.note)
-                    assign(cell.value, item.value)
-                    assign(cell.tag, item.tag)
-                    cell.tag.TextColor3 = Color3.fromHex(COLORS[item.tone] or COLORS.muted)
-                end
-                for index = #items + 1, #rows do
-                    rows[index].frame.Visible = false
-                end
-            end,
-        }
-    end
-
-    function Kit.set(name, ...)
-        local target = A.cards[name]
-        if target then
-            target.set(...)
-        end
-    end
-end
-
--- Elemen WindUI yang disembunyikan tidak memakan tempat, jadi hanya pilihan yang relevan yang terlihat
-local function show(element, visible)
-    pcall(function() element.ElementFrame.Visible = visible == true end)
-end
-
--- Dropdown satu pilihan yang ikut diperbarui saat config dimuat atau direset
-local function addChoice(A, tab, section, field, values, title, desc, changed)
-    local dropdown = tab:Dropdown({
-        Title = title,
-        Desc = desc,
-        Values = values,
-        Value = section[field],
-        Callback = function(value)
-            local picked = single(value)
-            if picked and table.find(values, picked) and picked ~= section[field] then
-                section[field] = picked
-                A.save()
-                if changed then
-                    changed()
-                end
-            end
-        end,
-    })
-    A.bind(function()
-        dropdown:Select(section[field])
-        if changed then
-            changed()
-        end
-    end)
-    return dropdown
-end
-
-local function addText(A, tab, section, field, title, desc, placeholder)
-    local input = tab:Input({
-        Title = title,
-        Desc = desc,
-        Value = section[field],
-        Placeholder = placeholder,
-        Callback = function(value)
-            section[field] = Logic.trim(value)
-            A.save()
-        end,
-    })
-    A.bind(function() input:Set(section[field]) end)
-    return input
-end
-
-local function addSwitch(A, tab, section, field, title, desc, changed)
-    local toggle = tab:Toggle({
-        Title = title,
-        Desc = desc,
-        Value = section[field] == true,
-        Callback = function(on)
-            section[field] = on == true
-            A.save()
-            if changed then
-                changed()
-            end
-        end,
-    })
-    A.bind(function() toggle:Set(section[field] == true, false) end)
-    return toggle
-end
-
--- Dropdown multi-select dengan search. Tombol Select All/Clear hanya untuk filter wajib (tanpa desc). Pilihan kosong tetap kosong.
-local function addFilterPicker(A, tab, section, field, title, values, desc, changed)
-    local known = {}
-    for _, name in ipairs(values) do
-        known[name] = true
-    end
-    local function clean()
-        local list = {}
-        for _, name in ipairs(section[field]) do
-            if known[name] then
-                table.insert(list, name)
-            end
-        end
-        section[field] = table.clone(list)
-        return list
-    end
-    local function store(list)
-        section[field] = list
-        A.save()
-        if changed then
-            changed()
-        end
-    end
-    local dropdown = tab:Dropdown({
-        Title = title,
-        Desc = desc or "Choose at least one",
-        Values = values,
-        Value = clean(),
-        Multi = true,
-        AllowNone = true,
-        SearchBarEnabled = true,
-        Callback = function(selected)
-            store(normalizeList(selected))
-        end,
-    })
-    A.bind(function() dropdown:Select(clean()) end)
-    if desc then
-        return dropdown
-    end
-    local row = tab:Group({})
-    row:Button({
-        Title = "Select All",
-        Icon = "check-check",
-        Callback = function()
-            store(table.clone(values))
-            dropdown:Select(table.clone(values))
-        end,
-    })
-    row:Button({
-        Title = "Clear",
-        Icon = "x",
-        Callback = function()
-            store({})
-            dropdown:Select({})
-        end,
-    })
-    return dropdown
-end
-
-local function addMatchMode(A, tab, section, changed)
-    addChoice(A, tab, section, "match", { "Exact", "Contains Any" }, "Multi-Mutation Match",
-        "Exact needs every mutation selected. Contains Any needs one", changed)
-end
-
 -- Anti AFK: input virtual hanya saat Roblox menandai pemain idle (tanpa hook).
 -- VirtualUser mereset timer idle Roblox. AfkHopClient milik game menghitung idle dari
 -- UserInputService.InputBegan, yang hanya terpicu oleh ketukan tombol (F15 tidak dipakai game).
@@ -3452,427 +3273,1385 @@ local function setupAntiAfk(A)
     end)
 end
 
--- Bar ringkas di tengah atas layar selama window diminimalkan
-local function setupMiniBar(A)
-    local STATE, Window = A.STATE, A.Window
-    local TweenService = game:GetService("TweenService")
-    local UserInputService = game:GetService("UserInputService")
-    local FONT = "rbxasset://fonts/families/GothamSSm.json"
+-- ============================================================
+-- HUD: komponen tampilan milik modul ini sendiri (tanpa library luar)
+-- ============================================================
+local HUD_COLORS = {
+    back = "#121015", rail = "#17141C", panel = "#1D1923", raised = "#282330", line = "#38313F",
+    text = "#F6F2F8", muted = "#A89FB3", faint = "#7B7287",
+    accent = "#FF9A56", ink = "#24120A", good = "#5BD6A2", warn = "#FFCE5A", bad = "#FF6F85", idle = "#6B6277",
+}
+local HUD_ICONS = {
+    trade = 131324733048447, store = 90338129673705, trash = 109843431391323, settings = 80758916183665,
+    user = 81589895647169, coins = 116510979641930, candy = 107812129154678, apple = 104349242902442,
+    walk = 139192589041315, bell = 97392696311902, shield = 87354736164608, check = 93898873302694,
+    close = 110786993356448, minus = 118026365011536, send = 127751956873796, inbox = 134814648082393,
+    save = 126116963775616, folder = 76018996254888, reset = 110116685948665, undo = 113885292059932,
+    down = 134243273101015, tag = 129104970103940, clock = 121808839832144, sliders = 85538382643347,
+    sparkles = 138635884129147, leaf = 119951075637174, power = 96479131758775,
+}
 
-    local function make(class, props, parent)
+-- Dasar: pembuat instance, teks, ikon, animasi, dan penanganan klik
+local function setupHudBase(A)
+    local TweenService = game:GetService("TweenService")
+    local FONT = "rbxasset://fonts/families/BuilderSans.json"
+    local Hud = { order = 0 }
+    A.Hud = Hud
+
+    function Hud.color(name)
+        return Color3.fromHex(HUD_COLORS[name] or name)
+    end
+    function Hud.make(class, props, parent)
         local item = Instance.new(class)
+        if item:IsA("GuiObject") then
+            item.BorderSizePixel = 0
+            Hud.order = Hud.order + 1
+            item.LayoutOrder = Hud.order
+        end
         for key, value in pairs(props) do
             item[key] = value
         end
         item.Parent = parent
         return item
     end
+    local make = Hud.make
+    function Hud.corner(parent, radius)
+        return make("UICorner", { CornerRadius = UDim.new(0, radius) }, parent)
+    end
+    function Hud.stroke(parent, color, transparency)
+        return make("UIStroke", {
+            Color = Hud.color(color), Transparency = transparency or 0, Thickness = 1,
+            ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        }, parent)
+    end
+    function Hud.pad(parent, left, top, right, bottom)
+        return make("UIPadding", {
+            PaddingLeft = UDim.new(0, left), PaddingTop = UDim.new(0, top or left),
+            PaddingRight = UDim.new(0, right or left), PaddingBottom = UDim.new(0, bottom or top or left),
+        }, parent)
+    end
+    function Hud.stack(parent, gap, horizontal, wraps)
+        local layout = make("UIListLayout", {
+            SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, gap),
+            FillDirection = horizontal and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical,
+        }, parent)
+        if horizontal then
+            layout.VerticalAlignment = Enum.VerticalAlignment.Center
+        end
+        if wraps then
+            layout.Wraps = true
+            layout.VerticalAlignment = Enum.VerticalAlignment.Top
+        end
+        return layout
+    end
+    -- Wadah tanpa warna yang tingginya mengikuti isi
+    function Hud.group(parent, gap)
+        local frame = make("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        }, parent)
+        Hud.stack(frame, gap or 8)
+        return frame
+    end
+    function Hud.label(parent, text, size, color, weight, props)
+        local label = make("TextLabel", {
+            BackgroundTransparency = 1, Text = text, TextSize = size, TextColor3 = Hud.color(color or "text"),
+            TextXAlignment = Enum.TextXAlignment.Left, Size = UDim2.new(1, 0, 0, size + 4),
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            FontFace = Font.new(FONT, weight or Enum.FontWeight.Medium),
+        })
+        for key, value in pairs(props or {}) do
+            label[key] = value
+        end
+        label.Parent = parent
+        return label
+    end
+    -- Teks yang boleh lebih dari satu baris
+    function Hud.paragraph(parent, text, size, color, props)
+        local label = Hud.label(parent, text, size, color, nil, {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true,
+            TextTruncate = Enum.TextTruncate.None,
+        })
+        for key, value in pairs(props or {}) do
+            label[key] = value
+        end
+        return label
+    end
+    function Hud.icon(parent, name, size, color, props)
+        local image = make("ImageLabel", {
+            BackgroundTransparency = 1, Size = UDim2.fromOffset(size, size),
+            Image = "rbxassetid://" .. tostring(HUD_ICONS[name] or 0), ImageColor3 = Hud.color(color or "text"),
+            ScaleType = Enum.ScaleType.Fit,
+        })
+        for key, value in pairs(props or {}) do
+            image[key] = value
+        end
+        image.Parent = parent
+        return image
+    end
+    function Hud.tween(item, seconds, props, style)
+        local tween = TweenService:Create(item, TweenInfo.new(seconds, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
+        tween:Play()
+        return tween
+    end
+    function Hud.set(item, key, value)
+        if item[key] ~= value then
+            item[key] = value
+        end
+    end
+    function Hud.click(button, fn)
+        A.STATE.connect(button.Activated, function()
+            if A.STATE.alive() then
+                fn()
+            end
+        end)
+    end
+    function Hud.hover(button, item, normal, over)
+        A.STATE.connect(button.MouseEnter, function() Hud.tween(item, 0.15, { BackgroundColor3 = Hud.color(over) }) end)
+        A.STATE.connect(button.MouseLeave, function() Hud.tween(item, 0.15, { BackgroundColor3 = Hud.color(normal) }) end)
+    end
+    function Hud.button(parent, title, icon, fn, kind)
+        local fill = kind == "primary" and "accent" or "raised"
+        local ink = kind == "primary" and "ink" or kind == "danger" and "bad" or "text"
+        local button = make("TextButton", {
+            Text = "", AutoButtonColor = false, BackgroundColor3 = Hud.color(fill), Size = UDim2.new(1, 0, 0, 34),
+        }, parent)
+        Hud.corner(button, 9)
+        local inner = make("Frame", {
+            BackgroundTransparency = 1, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+            Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X,
+        }, button)
+        Hud.stack(inner, 7, true)
+        local image = icon and Hud.icon(inner, icon, 15, ink) or nil
+        local label = Hud.label(inner, title, 14, ink, Enum.FontWeight.SemiBold, {
+            Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None,
+        })
+        if kind ~= "primary" then
+            Hud.hover(button, button, fill, "line")
+        end
+        Hud.click(button, fn)
+        return { frame = button, icon = image, text = function(value) Hud.set(label, "Text", value) end }
+    end
+    -- Baris kolom sama lebar
+    function Hud.columns(parent, count, height, gap)
+        gap = gap or 8
+        local row = make("Frame", {
+            BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, height or 0),
+            AutomaticSize = height and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
+        }, parent)
+        Hud.stack(row, gap, true).VerticalAlignment = Enum.VerticalAlignment.Top
+        local cells = {}
+        for index = 1, count do
+            cells[index] = make("Frame", {
+                BackgroundTransparency = 1, Size = UDim2.new(1 / count, -gap * (count - 1) / count, 0, height or 0),
+                AutomaticSize = height and Enum.AutomaticSize.None or Enum.AutomaticSize.Y,
+            }, row)
+        end
+        return cells, row
+    end
+    function Hud.buttons(parent, list)
+        local cells, row = Hud.columns(parent, #list, 34)
+        local made = {}
+        for index, info in ipairs(list) do
+            made[index] = Hud.button(cells[index], info[1], info[2], info[3], info[4])
+        end
+        return made, row
+    end
+    -- Warna mutasi yang gelap (Void, Astral) dicerahkan supaya terbaca sebagai teks
+    function Hud.readable(color)
+        if not color then
+            return Hud.color("muted")
+        end
+        local light = color.R * 0.3 + color.G * 0.59 + color.B * 0.11
+        return light < 0.6 and color:Lerp(Color3.new(1, 1, 1), (0.6 - light) / (1 - light)) or color
+    end
+    -- Gambar fruit memakai aset milik game
+    local food = ReplicatedStorage:FindFirstChild("Assets")
+    food = food and food:FindFirstChild("Vectors")
+    food = food and food:FindFirstChild("Food")
+    function Hud.fruitImage(name)
+        local image = food and food:FindFirstChild(tostring(name))
+        return image and image:IsA("ImageLabel") and image.Image or ""
+    end
+end
+
+-- Window, navigasi, dialog, pemberitahuan, dan bar ringkas
+local function setupHudShell(A, version)
+    local STATE, Hud, cfg = A.STATE, A.Hud, A.cfg
+    local make = Hud.make
+    local UserInputService = game:GetService("UserInputService")
+    local WIDTH, HEIGHT, RAIL = 740, 480, 176
 
     local gui = make("ScreenGui", {
-        Name = "QBX_ChopMiniBar",
-        ResetOnSpawn = false,
-        IgnoreGuiInset = true,
-        DisplayOrder = 9999,
-        Enabled = false,
+        Name = "QBX_ChopHud", ResetOnSpawn = false, IgnoreGuiInset = true, DisplayOrder = 9999,
+        ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
     })
     STATE.onCleanup(function() gui:Destroy() end)
-    local okParent = pcall(function()
-        gui.Parent = type(gethui) == "function" and gethui() or game:GetService("CoreGui")
-    end)
-    if not okParent then
+    if not pcall(function() gui.Parent = type(gethui) == "function" and gethui() or game:GetService("CoreGui") end) then
         gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
     end
+    STATE.window = { Destroy = function() gui:Destroy() end }
+    Hud.gui = gui
 
-    -- Posisi terakhir disimpan; selalu dijepit agar tetap terlihat di layar
-    local bar
+    -- ---------- Window ----------
+    local window = make("Frame", {
+        Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(WIDTH, HEIGHT), BackgroundColor3 = Hud.color("back"), Active = true, ClipsDescendants = true,
+    }, gui)
+    Hud.corner(window, 16)
+    Hud.stroke(window, "line")
+    local scale = make("UIScale", {}, window)
+    -- Layar kecil (HP): window dipendekkan dulu supaya teks tetap terbaca, baru dikecilkan
+    function Hud.fit(view)
+        view = view or gui.AbsoluteSize
+        WIDTH, HEIGHT = math.clamp(view.X - 24, 620, 740), math.clamp(view.Y - 24, 366, 480)
+        window.Size = UDim2.fromOffset(WIDTH, HEIGHT)
+        return math.clamp(math.min((view.X - 24) / WIDTH, (view.Y - 24) / HEIGHT), 0.5, 1)
+    end
+    scale.Scale = Hud.fit()
+
+    local rail = make("Frame", { Size = UDim2.new(0, RAIL, 1, 0), BackgroundColor3 = Hud.color("rail"), Active = true }, window)
+    Hud.corner(rail, 16)
+    -- Menutup sudut kanan rail supaya hanya sisi kiri yang membulat
+    make("Frame", { Position = UDim2.new(1, -16, 0, 0), Size = UDim2.new(0, 16, 1, 0), BackgroundColor3 = Hud.color("rail") }, rail)
+    make("Frame", { Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0), BackgroundColor3 = Hud.color("line") }, rail)
+
+    local logo, isCustom = nil, false
+    pcall(function() logo, isCustom = A.UI.loadHubLogo() end)
+    local function brandMark(parent, size, props)
+        local image
+        if isCustom then
+            image = make("ImageLabel", {
+                Image = logo, Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+            }, parent)
+        else
+            image = Hud.icon(parent, "leaf", size, "accent")
+        end
+        for key, value in pairs(props or {}) do
+            image[key] = value
+        end
+        return image
+    end
+    brandMark(rail, 34, { Position = UDim2.fromOffset(16, 16) })
+    Hud.label(rail, "QuantumBlox", 16, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(59, 16), Size = UDim2.new(1, -66, 0, 18) })
+    Hud.label(rail, version, 13, "muted", nil, { Position = UDim2.fromOffset(59, 34), Size = UDim2.new(1, -66, 0, 15) })
+
+    local nav = make("Frame", { Position = UDim2.fromOffset(10, 70), Size = UDim2.new(1, -20, 1, -150), BackgroundTransparency = 1 }, rail)
+    Hud.stack(nav, 4)
+
+    local wallet = make("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 10, 1, -10), Size = UDim2.new(1, -20, 0, 62),
+        BackgroundColor3 = Hud.color("panel"),
+    }, rail)
+    Hud.corner(wallet, 11)
+    local function purse(y, icon, color)
+        Hud.icon(wallet, icon, 15, color, { Position = UDim2.fromOffset(12, y + 2) })
+        return Hud.label(wallet, "0", 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(35, y), Size = UDim2.new(1, -45, 0, 19) })
+    end
+    local points, choco = purse(9, "coins", "accent"), purse(34, "candy", "muted")
+    function Hud.wallet(first, second)
+        Hud.set(points, "Text", first)
+        Hud.set(choco, "Text", second)
+    end
+
+    -- ---------- Kepala halaman ----------
+    local head = make("Frame", { Position = UDim2.fromOffset(RAIL, 0), Size = UDim2.new(1, -RAIL, 0, 54), BackgroundTransparency = 1, Active = true }, window)
+    local heading = Hud.label(head, "", 20, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(18, 16), Size = UDim2.new(1, -110, 0, 24) })
+    local function headButton(offset, icon, fn)
+        local button = make("TextButton", {
+            Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, offset, 0, 12),
+            Size = UDim2.fromOffset(32, 32), BackgroundColor3 = Hud.color("back"),
+        }, head)
+        Hud.corner(button, 9)
+        Hud.icon(button, icon, 16, "muted", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+        Hud.hover(button, button, "back", "raised")
+        Hud.click(button, fn)
+    end
+
+    -- ---------- Halaman ----------
+    local pages, current = {}, nil
+    function Hud.select(id)
+        local chosen = pages[id]
+        if not chosen or current == id then
+            return
+        end
+        current = id
+        for name, page in pairs(pages) do
+            local on = name == id
+            page.view.Visible = on
+            Hud.tween(page.button, 0.2, { BackgroundTransparency = on and 0 or 1 })
+            page.icon.ImageColor3 = Hud.color(on and "accent" or "muted")
+            page.title.TextColor3 = Hud.color(on and "text" or "muted")
+            page.mark.Visible = on
+        end
+        heading.Text = chosen.name
+        chosen.view.Position = UDim2.fromOffset(RAIL, 62)
+        Hud.tween(chosen.view, 0.25, { Position = UDim2.fromOffset(RAIL, 54) })
+    end
+    function Hud.current()
+        return current
+    end
+    function Hud.page(id, name, icon)
+        local button = make("TextButton", {
+            Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 48), BackgroundColor3 = Hud.color("raised"), BackgroundTransparency = 1,
+        }, nav)
+        Hud.corner(button, 11)
+        local mark = make("Frame", {
+            Position = UDim2.new(0, 0, 0.5, -9), Size = UDim2.fromOffset(3, 18), BackgroundColor3 = Hud.color("accent"), Visible = false,
+        }, button)
+        Hud.corner(mark, 2)
+        local image = Hud.icon(button, icon, 18, "muted", { Position = UDim2.fromOffset(13, 15) })
+        local title = Hud.label(button, name, 15, "muted", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(42, 7), Size = UDim2.new(1, -46, 0, 18) })
+        local state = Hud.label(button, "Off", 13, "faint", nil, { Position = UDim2.fromOffset(42, 25), Size = UDim2.new(1, -46, 0, 15) })
+        local view = make("ScrollingFrame", {
+            Position = UDim2.fromOffset(RAIL, 54), Size = UDim2.new(1, -RAIL, 1, -54), BackgroundTransparency = 1, Visible = false,
+            CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4,
+            ScrollBarImageColor3 = Hud.color("line"), ScrollingDirection = Enum.ScrollingDirection.Y,
+        }, window)
+        Hud.pad(view, 18, 4, 18, 18)
+        Hud.stack(view, 12)
+        pages[id] = { name = name, button = button, icon = image, title = title, mark = mark, view = view, state = state }
+        Hud.click(button, function() Hud.select(id) end)
+        return view
+    end
+    -- Keadaan singkat di navigasi, jadi semua fitur terlihat dari halaman mana pun
+    function Hud.navState(id, text, on)
+        local page = pages[id]
+        if page then
+            Hud.set(page.state, "Text", text)
+            Hud.set(page.state, "TextColor3", Hud.color(on and "good" or "faint"))
+        end
+    end
+
+    -- ---------- Pemberitahuan ----------
+    local toasts = make("Frame", {
+        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -16, 1, -16), Size = UDim2.new(0, 290, 1, -32),
+        BackgroundTransparency = 1, ZIndex = 50,
+    }, gui)
+    local toastStack = Hud.stack(toasts, 8)
+    toastStack.VerticalAlignment = Enum.VerticalAlignment.Bottom
+    local live = {}
+    STATE.notify = function(title, content, duration)
+        if not STATE.alive() or not gui.Parent then
+            return
+        end
+        if #live >= 3 then
+            local oldest = table.remove(live, 1)
+            oldest:Destroy()
+        end
+        local slot = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, toasts)
+        local box = make("Frame", {
+            Position = UDim2.fromOffset(320, 0), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundColor3 = Hud.color("panel"),
+        }, slot)
+        Hud.corner(box, 12)
+        Hud.stroke(box, "line")
+        Hud.pad(box, 14, 11)
+        Hud.stack(box, 2)
+        Hud.label(box, tostring(title), 15, "accent", Enum.FontWeight.SemiBold)
+        Hud.paragraph(box, tostring(content), 14, "text")
+        table.insert(live, slot)
+        Hud.tween(box, 0.35, { Position = UDim2.new() })
+        task.delay(tonumber(duration) or 3, function()
+            local index = table.find(live, slot)
+            if not index then
+                return
+            end
+            table.remove(live, index)
+            Hud.tween(box, 0.25, { Position = UDim2.fromOffset(320, 0) })
+            task.wait(0.25)
+            slot:Destroy()
+        end)
+    end
+
+    -- ---------- Dialog ----------
+    local shade = make("TextButton", {
+        Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Hud.color("back"),
+        BackgroundTransparency = 0.25, Visible = false, ZIndex = 20,
+    }, window)
+    Hud.corner(shade, 16)
+    local box, dismiss = nil, nil
+    local function closeDialog(run)
+        if box then
+            box:Destroy()
+            box = nil
+        end
+        shade.Visible = false
+        dismiss = nil
+        if run then
+            run()
+        end
+    end
+    function Hud.confirm(title, content, action, accept, cancel)
+        if box then
+            closeDialog(dismiss)
+        end
+        shade.Visible = true
+        dismiss = cancel
+        local frame = make("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0.5, 0, 0.5, 10), Size = UDim2.fromOffset(360, 0),
+            AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Hud.color("panel"), Active = true, ZIndex = 21,
+        }, shade)
+        box = frame
+        Hud.corner(frame, 14)
+        Hud.stroke(frame, "line")
+        Hud.pad(frame, 18)
+        Hud.stack(frame, 10)
+        Hud.label(frame, title, 18, "text", Enum.FontWeight.Bold, { Size = UDim2.new(1, 0, 0, 22) })
+        Hud.paragraph(frame, content, 15, "muted")
+        make("Frame", { Size = UDim2.new(1, 0, 0, 2), BackgroundTransparency = 1 }, frame)
+        Hud.buttons(frame, {
+            { "Cancel", nil, function() closeDialog(cancel) end },
+            { action, nil, function() closeDialog(accept) end, "primary" },
+        })
+        Hud.tween(frame, 0.25, { Position = UDim2.fromScale(0.5, 0.5) })
+    end
+    Hud.click(shade, function() closeDialog(dismiss) end)
+
+    -- ---------- Menggeser ----------
+    local function pressed(input)
+        return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+    end
+    -- move(delta) dipanggil selama digeser; done(moved) saat dilepas
+    function Hud.drag(handle, begin, move, done)
+        local held = nil
+        STATE.connect(handle.InputBegan, function(input)
+            if pressed(input) and not held then
+                held = { input = input, from = input.Position, moved = false }
+                begin(input.Position)
+            end
+        end)
+        STATE.connect(UserInputService.InputChanged, function(input)
+            if held and (input == held.input or input.UserInputType == Enum.UserInputType.MouseMovement) then
+                local delta = input.Position - held.from
+                if held.moved or delta.Magnitude > 6 then
+                    held.moved = true
+                    move(delta, input.Position)
+                end
+            end
+        end)
+        STATE.connect(UserInputService.InputEnded, function(input)
+            if held and (input == held.input or input.UserInputType == Enum.UserInputType.MouseButton1) then
+                local moved = held.moved
+                held = nil
+                if done then
+                    done(moved)
+                end
+            end
+        end)
+    end
+    -- Sebagian window boleh keluar layar, tetapi kepala halaman selalu bisa dijangkau
+    local function keep(x, y)
+        local view = gui.AbsoluteSize
+        local w, h = WIDTH * scale.Scale / 2, HEIGHT * scale.Scale / 2
+        return UDim2.new(0.5, math.clamp(x, -view.X / 2 - w + 160, view.X / 2 + w - 160), 0.5,
+            math.clamp(y, math.min(0, h - view.Y / 2), view.Y / 2 + h - 60))
+    end
+    local home, origin = window.Position, window.Position
+    for _, handle in ipairs({ head, rail }) do
+        Hud.drag(handle, function() origin = window.Position end, function(delta)
+            window.Position = keep(origin.X.Offset + delta.X, origin.Y.Offset + delta.Y)
+            home = window.Position
+        end)
+    end
+
+    -- ---------- Bar ringkas di tengah atas saat diminimalkan ----------
+    local pill = make("TextButton", {
+        Name = "Bar", Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(0, 44),
+        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = Hud.color("rail"), Visible = false,
+    }, gui)
+    Hud.corner(pill, 22)
+    Hud.stroke(pill, "line")
+    Hud.pad(pill, 9, 0, 16, 0)
+    Hud.stack(pill, 10, true)
+    brandMark(pill, 28)
+    local pulse = make("Frame", { Size = UDim2.fromOffset(8, 8), BackgroundColor3 = Hud.color("idle") }, pill)
+    Hud.corner(pulse, 4)
+    local function pillText(size, color, weight)
+        return Hud.label(pill, "", size, color, weight, {
+            Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None,
+        })
+    end
+    local pillStatus = pillText(15, "text", Enum.FontWeight.SemiBold)
+    make("Frame", { Size = UDim2.fromOffset(1, 18), BackgroundColor3 = Hud.color("line") }, pill)
+    Hud.icon(pill, "coins", 15, "accent")
+    local pillPoints = pillText(15, "text", Enum.FontWeight.SemiBold)
+    function Hud.bar(text, active, balance)
+        Hud.set(pillStatus, "Text", #text > 40 and text:sub(1, 37) .. "..." or text)
+        Hud.set(pulse, "BackgroundColor3", Hud.color(active and "good" or "idle"))
+        Hud.set(pillPoints, "Text", balance)
+    end
     local function place(x, y)
-        local view, size = gui.AbsoluteSize, bar.AbsoluteSize
+        local view, size = gui.AbsoluteSize, pill.AbsoluteSize
         local reach = math.max(0, (view.X - size.X) / 2)
         return UDim2.new(0.5, math.clamp(x, -reach, reach), 0, math.clamp(y, 0, math.max(0, view.Y - size.Y)))
     end
-    bar = make("TextButton", {
-        Name = "Bar",
-        Text = "",
-        AutoButtonColor = false,
-        AnchorPoint = Vector2.new(0.5, 0),
-        Position = UDim2.new(0.5, 0, 0, 8),
-        Size = UDim2.fromOffset(0, 46),
-        AutomaticSize = Enum.AutomaticSize.X,
-        BackgroundColor3 = Color3.fromHex("#0F172A"),
-        BackgroundTransparency = 0.04,
-        BorderSizePixel = 0,
-    }, gui)
-    make("UICorner", { CornerRadius = UDim.new(1, 0) }, bar)
-    local stroke = make("UIStroke", {
-        Color = Color3.fromHex("#38BDF8"),
-        Transparency = 0.65,
-        Thickness = 1,
-        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-    }, bar)
-    make("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 14) }, bar)
-    make("UIListLayout", {
-        FillDirection = Enum.FillDirection.Horizontal,
-        VerticalAlignment = Enum.VerticalAlignment.Center,
-        SortOrder = Enum.SortOrder.LayoutOrder,
-        Padding = UDim.new(0, 10),
-    }, bar)
 
-    local logo, isCustom = A.UI.loadHubLogo()
-    if isCustom then
-        make("ImageLabel", {
-            Image = logo,
-            LayoutOrder = 1,
-            Size = UDim2.fromOffset(30, 30),
-            BackgroundTransparency = 1,
-            ScaleType = Enum.ScaleType.Fit,
-        }, bar)
-    end
-
-    local function label(parent, order, size, color, weight, text)
-        return make("TextLabel", {
-            Text = text,
-            LayoutOrder = order,
-            Size = UDim2.fromOffset(0, size + 4),
-            AutomaticSize = Enum.AutomaticSize.X,
-            BackgroundTransparency = 1,
-            TextSize = size,
-            TextColor3 = Color3.fromHex(color),
-            TextXAlignment = Enum.TextXAlignment.Left,
-            FontFace = Font.new(FONT, weight),
-        }, parent)
-    end
-    local function column(order)
-        local frame = make("Frame", {
-            LayoutOrder = order,
-            Size = UDim2.fromOffset(0, 34),
-            AutomaticSize = Enum.AutomaticSize.X,
-            BackgroundTransparency = 1,
-        }, bar)
-        make("UIListLayout", {
-            SortOrder = Enum.SortOrder.LayoutOrder,
-            VerticalAlignment = Enum.VerticalAlignment.Center,
-            Padding = UDim.new(0, 1),
-        }, frame)
-        return frame
-    end
-    local function divider(order)
-        make("Frame", {
-            LayoutOrder = order,
-            Size = UDim2.fromOffset(1, 22),
-            BackgroundColor3 = Color3.fromHex("#334155"),
-            BorderSizePixel = 0,
-        }, bar)
-    end
-
-    local left = column(2)
-    label(left, 1, 13, "#F8FAFC", Enum.FontWeight.Bold, "QUANTUMBLOXHUB")
-    local status = label(left, 2, 11, "#94A3B8", Enum.FontWeight.Medium, "Idle")
-    divider(3)
-    local right = column(4)
-    local points = label(right, 1, 13, "#F8FAFC", Enum.FontWeight.Bold, "0")
-    label(right, 2, 11, "#94A3B8", Enum.FontWeight.Medium, "Points")
-    divider(5)
-    label(bar, 6, 12, "#7DD3FC", Enum.FontWeight.Bold, "Open")
-
-    function A.updateMiniBar(text, active)
-        if not gui.Enabled then
+    Hud.open = true
+    -- Window mengecil ke posisi bar, dan muncul lagi dari sana
+    function Hud.minimize()
+        if not Hud.open then
             return
         end
-        status.Text = #text > 34 and text:sub(1, 31) .. "..." or text
-        status.TextColor3 = Color3.fromHex(active and "#4ADE80" or "#94A3B8")
-        points.Text = Logic.format(A.balance("points"))
-    end
-
-    STATE.connect(bar.MouseEnter, function() stroke.Transparency = 0.2 end)
-    STATE.connect(bar.MouseLeave, function() stroke.Transparency = 0.65 end)
-
-    -- Bisa digeser; sentuhan tanpa geser membuka kembali window
-    local drag, moved
-    STATE.connect(bar.InputBegan, function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            drag, moved = { input = input, from = input.Position, at = bar.Position }, false
-        end
-    end)
-    STATE.connect(UserInputService.InputChanged, function(input)
-        if not drag or (input ~= drag.input and input.UserInputType ~= Enum.UserInputType.MouseMovement) then
-            return
-        end
-        local delta = input.Position - drag.from
-        if moved or delta.Magnitude > 8 then
-            moved, drag.moved = true, true
-            bar.Position = place(drag.at.X.Offset + delta.X, drag.at.Y.Offset + delta.Y)
-        end
-    end)
-    STATE.connect(UserInputService.InputEnded, function(input)
-        if drag and (input == drag.input or input.UserInputType == Enum.UserInputType.MouseButton1) then
-            local dragged = drag.moved
-            drag = nil
-            if dragged then
-                A.cfg.barX, A.cfg.barY = bar.Position.X.Offset, bar.Position.Y.Offset
-                A.save()
-            end
-        end
-    end)
-    STATE.connect(bar.Activated, function()
-        if not moved then
-            Window:Open()
-        end
-    end)
-
-    Window:OnClose(function()
-        if not STATE.alive() then
-            return
-        end
-        drag, moved = nil, false
-        gui.Enabled = true
+        Hud.open = false
+        closeDialog(dismiss)
+        pill.Visible = true
         A.refreshStatus()
-        local home = place(A.cfg.barX, A.cfg.barY)
-        bar.Position = home - UDim2.fromOffset(0, 60)
-        TweenService:Create(bar, TweenInfo.new(0.3, Enum.EasingStyle.Quint), { Position = home }):Play()
+        local target = place(cfg.barX, cfg.barY)
+        pill.Position = target - UDim2.fromOffset(0, 60)
+        Hud.tween(pill, 0.35, { Position = target })
+        Hud.tween(scale, 0.2, { Scale = 0.2 })
+        Hud.tween(window, 0.2, { Position = UDim2.new(0.5, target.X.Offset, 0, 30) })
+        task.delay(0.2, function()
+            if not Hud.open then
+                window.Visible = false
+            end
+        end)
+    end
+    function Hud.restore()
+        if Hud.open then
+            return
+        end
+        Hud.open = true
+        pill.Visible = false
+        window.Visible = true
+        Hud.tween(scale, 0.3, { Scale = Hud.fit() })
+        Hud.tween(window, 0.3, { Position = home })
+        A.refreshStatus()
+    end
+    local at, slid = pill.Position, false
+    Hud.drag(pill, function() at, slid = pill.Position, false end, function(delta)
+        slid = true
+        pill.Position = place(at.X.Offset + delta.X, at.Y.Offset + delta.Y)
+    end, function(moved)
+        if moved then
+            cfg.barX, cfg.barY = pill.Position.X.Offset, pill.Position.Y.Offset
+            A.save()
+        end
     end)
-    Window:OnOpen(function() gui.Enabled = false end)
-    -- Menutup permanen lewat tombol X memanggil Close dulu, lalu Destroy
-    Window:OnDestroy(function() gui.Enabled = false end)
-    A.miniBar = gui
-end
-
-local function buildTradeTab(A)
-    local cfg, STATE = A.cfg, A.STATE
-    local page = A.Window:Tab({ Title = "Trade", Icon = "arrow-left-right" })
-    A.tabs.trade = page
-
-    A.Kit.tiles(page, { { "points", "Points" }, { "choco", "Choco" }, { "matching", "Matching Fruits" } })
-    A.Kit.status(page, "trade")
-    A.toggles.trade = page:Toggle({
-        Title = "Auto Trade",
-        Desc = "Sends everything chosen below to the target, then turns off by itself",
-        Value = false,
-        Callback = function(on)
-            if on == true then
-                A.startTrade()
+    Hud.click(pill, function()
+        if not slid then
+            Hud.restore()
+        end
+    end)
+    STATE.connect(gui:GetPropertyChangedSignal("AbsoluteSize"), function()
+        if Hud.open then
+            scale.Scale = Hud.fit()
+            home = keep(home.X.Offset, home.Y.Offset)
+            window.Position = home
+        else
+            pill.Position = place(cfg.barX, cfg.barY)
+        end
+    end)
+    STATE.connect(UserInputService.InputBegan, function(input, handled)
+        if not handled and input.KeyCode == Enum.KeyCode.RightShift then
+            if Hud.open then
+                Hud.minimize()
             else
-                A.stopTrade()
-            end
-        end,
-    })
-
-    -- ---------- Target ----------
-    local tab = panel(page, "Target Player", "user", true)
-    local picker, manual
-    local function arrange()
-        show(picker, cfg.targetMode ~= "Manual Input")
-        show(manual, cfg.targetMode == "Manual Input")
-    end
-    local mode = tab:Dropdown({
-        Title = "Choose By",
-        Values = { "Select Player", "Manual Input" },
-        Value = cfg.targetMode,
-        Callback = function(value)
-            A.setTarget(single(value) == "Manual Input" and "Manual Input" or "Select Player")
-            arrange()
-        end,
-    })
-    widen(mode)
-
-    local function names()
-        local list = {}
-        for _, player in ipairs(Players:GetPlayers()) do
-            if player ~= LocalPlayer then
-                table.insert(list, player.Name)
+                Hud.restore()
             end
         end
-        table.sort(list, function(a, b) return a:lower() < b:lower() end)
-        return list
-    end
-    local refreshing = false
-    picker = tab:Dropdown({
-        Title = "Player",
-        Desc = "In this server",
-        Values = names(),
-        Value = cfg.targetSelected ~= "" and cfg.targetSelected or nil,
-        SearchBarEnabled = true,
-        Callback = function(value)
-            local name = single(value)
-            if refreshing or not name or name == cfg.targetSelected then
-                return
-            end
-            cfg.targetSelected = name
-            if cfg.targetMode == "Select Player" then
-                cfg.targetUserId = 0
-            end
-            A.save()
-        end,
-    })
-    widen(picker)
-    local function refresh()
-        task.defer(function()
-            if STATE.alive() then
-                refreshing = true
-                pcall(function() picker:Refresh(names()) end)
-                task.wait(0.1)
-                refreshing = false
-            end
-        end)
-    end
-    STATE.connect(Players.PlayerAdded, refresh)
-    STATE.connect(Players.PlayerRemoving, function() task.delay(0.3, refresh) end)
+    end)
 
-    manual = tab:Input({
-        Title = "Username",
-        Desc = "Exact username, not the display name",
-        Value = cfg.targetManual,
-        Placeholder = "Username",
-        Callback = function(value)
-            local name = Logic.trim(value)
-            if name:lower() ~= cfg.targetManual:lower() and cfg.targetMode == "Manual Input" then
-                cfg.targetUserId = 0
+    headButton(-14, "close", function()
+        Hud.confirm("Close QuantumBlox?", "All features stop. Fruits already on sale stay on the market. Use the minus button to hide the window instead.", "Close", function()
+            STATE.cleanup()
+        end)
+    end)
+    headButton(-50, "minus", Hud.minimize)
+end
+
+-- Elemen isian: switch, pilihan, teks, angka, dan pemilih fruit/mutasi
+local function setupHudInputs(A)
+    local STATE, Hud = A.STATE, A.Hud
+    local make = Hud.make
+
+    -- Kartu halaman. Dengan judul, isinya bisa dilipat.
+    function Hud.card(parent, title, icon, options)
+        options = options or {}
+        local frame = make("Frame", {
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Hud.color("panel"),
+        }, parent)
+        Hud.corner(frame, 13)
+        Hud.pad(frame, 14, 12)
+        Hud.stack(frame, 10)
+        local card = { frame = frame }
+        if title then
+            local bar = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1 }, frame)
+            Hud.icon(bar, icon, 17, "accent", { Position = UDim2.fromOffset(0, 3) })
+            Hud.label(bar, title, 16, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(26, 0), Size = UDim2.new(0.6, -26, 1, 0) })
+            card.note = Hud.label(bar, "", 14, "muted", nil, {
+                AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, options.fold and -24 or 0, 0, 0), Size = UDim2.new(0.5, 0, 1, 0),
+                TextXAlignment = Enum.TextXAlignment.Right,
+            })
+            card.body = Hud.group(frame, 10)
+            card.bar = bar
+            if options.fold then
+                local arrow = Hud.icon(bar, "down", 16, "muted", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 3) })
+                local function fold(open)
+                    card.body.Visible = open
+                    Hud.tween(arrow, 0.2, { Rotation = open and 180 or 0 })
+                end
+                fold(options.open == true)
+                Hud.click(bar, function() fold(not card.body.Visible) end)
             end
-            cfg.targetManual = name
+        else
+            card.body = frame
+        end
+        return card
+    end
+
+    local function knob(parent, props)
+        local track = make("Frame", { Size = UDim2.fromOffset(42, 24), BackgroundColor3 = Hud.color("line") }, parent)
+        for key, value in pairs(props) do
+            track[key] = value
+        end
+        Hud.corner(track, 12)
+        local dot = make("Frame", { Position = UDim2.fromOffset(3, 3), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = Hud.color("muted") }, track)
+        Hud.corner(dot, 9)
+        return function(on)
+            Hud.tween(track, 0.2, { BackgroundColor3 = Hud.color(on and "accent" or "line") })
+            Hud.tween(dot, 0.2, { Position = UDim2.fromOffset(on and 21 or 3, 3), BackgroundColor3 = Hud.color(on and "ink" or "muted") })
+        end
+    end
+    -- Set(nilai) menjalankan callback; Set(nilai, false) hanya mengubah tampilan
+    local function switchObject(paint, value, fn)
+        local object = { Value = value == true }
+        function object:Set(on, fire)
+            self.Value = on == true
+            paint(self.Value)
+            if fire ~= false then
+                fn(self.Value)
+            end
+        end
+        paint(object.Value)
+        return object
+    end
+
+    function Hud.toggle(parent, title, desc, value, fn)
+        local row = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, parent)
+        local texts = make("Frame", { Size = UDim2.new(1, -56, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, row)
+        Hud.stack(texts, 1)
+        Hud.label(texts, title, 15, "text")
+        if desc then
+            Hud.paragraph(texts, desc, 14, "muted")
+        end
+        local object = switchObject(knob(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2) }), value, fn)
+        Hud.click(row, function() object:Set(not object.Value) end)
+        object.frame = row
+        return object
+    end
+
+    -- Tombol utama sebuah fitur: judul, status langsung, dan switch dalam satu kartu
+    function Hud.feature(parent, title, icon, fn)
+        local frame = make("TextButton", {
+            Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Hud.color("panel"),
+        }, parent)
+        Hud.corner(frame, 13)
+        local edge = Hud.stroke(frame, "accent", 1)
+        Hud.pad(frame, 14, 13, 14, 11)
+        local badge = make("Frame", { Size = UDim2.fromOffset(34, 34), BackgroundColor3 = Hud.color("raised") }, frame)
+        Hud.corner(badge, 10)
+        local image = Hud.icon(badge, icon, 18, "muted", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+        Hud.label(frame, title, 17, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(44, 7), Size = UDim2.new(1, -96, 0, 20) })
+        local texts = make("Frame", { Position = UDim2.fromOffset(0, 43), Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, frame)
+        Hud.stack(texts, 1)
+        local status = Hud.label(texts, "Off", 15, "muted", Enum.FontWeight.SemiBold)
+        local detail = Hud.paragraph(texts, "", 14, "muted")
+        local slide = knob(frame, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 5) })
+        local object = switchObject(function(on)
+            slide(on)
+            Hud.tween(edge, 0.25, { Transparency = on and 0.35 or 1 })
+            Hud.tween(badge, 0.25, { BackgroundColor3 = Hud.color(on and "accent" or "raised") })
+            image.ImageColor3 = Hud.color(on and "ink" or "muted")
+        end, false, fn)
+        Hud.click(frame, function() object:Set(not object.Value) end)
+        function object.status(text, body, tone)
+            Hud.set(status, "Text", text)
+            Hud.set(status, "TextColor3", Hud.color(tone or "muted"))
+            Hud.set(detail, "Text", body)
+        end
+        return object
+    end
+
+    function Hud.segment(parent, title, desc, values, value, fn)
+        local box = Hud.group(parent, 5)
+        if title then
+            Hud.label(box, title, 15, "text")
+        end
+        if desc then
+            Hud.paragraph(box, desc, 14, "muted")
+        end
+        local track = make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = Hud.color("back") }, box)
+        Hud.corner(track, 9)
+        Hud.stroke(track, "line")
+        local thumb = make("Frame", { Size = UDim2.new(1 / #values, -6, 1, -6), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = Hud.color("raised") }, track)
+        Hud.corner(thumb, 7)
+        local labels, object = {}, { Value = value, frame = box }
+        function object:Set(picked, fire)
+            local index = table.find(values, picked) or 1
+            self.Value = values[index]
+            Hud.tween(thumb, 0.2, { Position = UDim2.new((index - 1) / #values, 3, 0, 3) })
+            for place, label in ipairs(labels) do
+                label.TextColor3 = Hud.color(place == index and "text" or "muted")
+            end
+            if fire ~= false then
+                fn(self.Value)
+            end
+        end
+        for index, name in ipairs(values) do
+            local button = make("TextButton", {
+                Text = "", BackgroundTransparency = 1, Position = UDim2.fromScale((index - 1) / #values, 0), Size = UDim2.fromScale(1 / #values, 1), ZIndex = 2,
+            }, track)
+            labels[index] = Hud.label(button, name, 14, "muted", Enum.FontWeight.SemiBold, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center })
+            Hud.click(button, function()
+                if object.Value ~= name then
+                    object:Set(name)
+                end
+            end)
+        end
+        object:Set(value, false)
+        return object
+    end
+
+    function Hud.input(parent, title, desc, value, placeholder, fn)
+        local box = Hud.group(parent, 5)
+        if title then
+            Hud.label(box, title, 15, "text")
+        end
+        if desc then
+            Hud.paragraph(box, desc, 14, "muted")
+        end
+        local field = make("TextBox", {
+            Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = Hud.color("back"), Text = value, PlaceholderText = placeholder or "",
+            PlaceholderColor3 = Hud.color("faint"), TextColor3 = Hud.color("text"), TextSize = 15, ClearTextOnFocus = false,
+            TextXAlignment = Enum.TextXAlignment.Left, ClipsDescendants = true,
+            FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium),
+        }, box)
+        Hud.corner(field, 9)
+        Hud.pad(field, 12, 0)
+        local edge = Hud.stroke(field, "line")
+        STATE.connect(field.Focused, function() edge.Color = Hud.color("accent") end)
+        STATE.connect(field.FocusLost, function()
+            edge.Color = Hud.color("line")
+            fn(field.Text)
+        end)
+        local object = { frame = box, field = field }
+        function object:Set(text)
+            field.Text = tostring(text or "")
+        end
+        return object
+    end
+
+    function Hud.slider(parent, title, desc, range, value, fn)
+        local low, high, step = range[1], range[2], range[3]
+        local box = Hud.group(parent, 5)
+        local top = make("Frame", { Size = UDim2.new(1, 0, 0, 19), BackgroundTransparency = 1 }, box)
+        Hud.label(top, title, 15, "text")
+        local shown = Hud.label(top, "", 15, "accent", Enum.FontWeight.SemiBold, { TextXAlignment = Enum.TextXAlignment.Right })
+        if desc then
+            Hud.paragraph(box, desc, 14, "muted")
+        end
+        local area = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1 }, box)
+        local track = make("Frame", { Position = UDim2.new(0, 0, 0.5, -3), Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Hud.color("line") }, area)
+        Hud.corner(track, 3)
+        local fill = make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Hud.color("accent") }, track)
+        Hud.corner(fill, 3)
+        local dot = make("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = Hud.color("text") }, track)
+        Hud.corner(dot, 8)
+        local object = { Value = value }
+        local function paint(number)
+            number = math.clamp(math.floor((number - low) / step + 0.5) * step + low, low, high)
+            object.Value = number
+            local share = (number - low) / (high - low)
+            fill.Size = UDim2.fromScale(share, 1)
+            dot.Position = UDim2.fromScale(share, 0.5)
+            shown.Text = number .. (range[4] or "")
+        end
+        local function follow(position)
+            paint(low + (high - low) * math.clamp((position.X - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1))
+        end
+        Hud.drag(area, follow, function(_, position) follow(position) end, function() fn(object.Value) end)
+        function object:Set(number)
+            paint(tonumber(number) or low)
+        end
+        paint(value)
+        return object
+    end
+
+    -- Pemilih banyak pilihan berupa keping: gambar fruit atau warna mutasi langsung terlihat.
+    -- Keping dibuat saat pertama kali dibuka supaya HUD tetap ringan.
+    function Hud.picker(parent, title, names, section, field, changed)
+        local known = {}
+        for _, name in ipairs(names) do
+            known[name] = true
+        end
+        local box = Hud.group(parent, 8)
+        local head = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Hud.color("raised") }, box)
+        Hud.corner(head, 10)
+        Hud.hover(head, head, "raised", "line")
+        Hud.label(head, title, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(13, 6), Size = UDim2.new(1, -120, 0, 18) })
+        local summary = Hud.label(head, "", 14, "muted", nil, { Position = UDim2.fromOffset(13, 24), Size = UDim2.new(1, -110, 0, 16) })
+        local count = Hud.label(head, "", 14, "accent", Enum.FontWeight.SemiBold, {
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -38, 0.5, 0), Size = UDim2.fromOffset(60, 18), TextXAlignment = Enum.TextXAlignment.Right,
+        })
+        local arrow = Hud.icon(head, "down", 16, "muted", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -13, 0.5, 0) })
+        local body = Hud.group(box, 8)
+        body.Visible = false
+        local object, chips, counts = {}, {}, {}
+
+        local function chosen()
+            local set, list = {}, {}
+            for _, name in ipairs(section[field]) do
+                if known[name] and not set[name] then
+                    set[name] = true
+                    table.insert(list, name)
+                end
+            end
+            return set, list
+        end
+        local function paint()
+            local set, list = chosen()
+            local all = #list == #names
+            Hud.set(count, "Text", all and "All" or #list .. "/" .. #names)
+            Hud.set(count, "TextColor3", Hud.color(#list == 0 and "warn" or "accent"))
+            Hud.set(summary, "Text", #list == 0 and "Nothing selected" or all and "Everything selected" or table.concat(list, ", "))
+            for name, chip in pairs(chips) do
+                local on = set[name] == true
+                Hud.set(chip.frame, "BackgroundColor3", Hud.color(on and "raised" or "back"))
+                Hud.set(chip.edge, "Color", Hud.color(on and "accent" or "line"))
+                Hud.set(chip.label, "TextColor3", Hud.color(on and "text" or "muted"))
+                Hud.set(chip.label, "Text", counts[name] and name .. "  x" .. counts[name] or name)
+            end
+        end
+        local function store(list)
+            section[field] = list
             A.save()
-        end,
-    })
-    arrange()
+            paint()
+            if changed then
+                changed()
+            end
+        end
+        local function build()
+            Hud.buttons(body, {
+                { "Select All", "check", function() store(table.clone(names)) end },
+                { "Clear", "close", function() store({}) end },
+            })
+            local wrap = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, body)
+            Hud.stack(wrap, 6, true, true)
+            for _, name in ipairs(names) do
+                local chip = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(0, 32), AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = Hud.color("back") }, wrap)
+                Hud.corner(chip, 9)
+                Hud.pad(chip, 9, 0, 11, 0)
+                Hud.stack(chip, 7, true)
+                local image = Hud.fruitImage(name)
+                if image ~= "" then
+                    make("ImageLabel", { Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1, Image = image, ScaleType = Enum.ScaleType.Fit }, chip)
+                elseif A.mutationColors[name] then
+                    local dot = make("Frame", { Size = UDim2.fromOffset(10, 10), BackgroundColor3 = A.mutationColors[name] }, chip)
+                    Hud.corner(dot, 5)
+                    Hud.stroke(dot, "text", 0.7)
+                end
+                chips[name] = {
+                    frame = chip,
+                    edge = Hud.stroke(chip, "line"),
+                    label = Hud.label(chip, name, 14, "muted", nil, { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None }),
+                }
+                Hud.click(chip, function()
+                    local set, list = chosen()
+                    if set[name] then
+                        table.remove(list, table.find(list, name))
+                    else
+                        table.insert(list, name)
+                    end
+                    store(list)
+                end)
+            end
+        end
+        Hud.click(head, function()
+            if not next(chips) then
+                build()
+                paint()
+            end
+            body.Visible = not body.Visible
+            Hud.tween(arrow, 0.2, { Rotation = body.Visible and 180 or 0 })
+        end)
+        -- Jumlah yang dimiliki sekarang, tampil di keping
+        function object.counts(map)
+            counts = map
+            if body.Visible then
+                paint()
+            end
+        end
+        A.bind(paint)
+        paint()
+        return object
+    end
+end
+
+-- Elemen tampilan: angka, daftar, dan slot market
+local function setupHudViews(A)
+    local Hud = A.Hud
+    local make = Hud.make
+
+    function Hud.tiles(parent, defs)
+        local cells = Hud.columns(parent, #defs, 60)
+        for index, def in ipairs(defs) do
+            local cell = cells[index]
+            cell.BackgroundTransparency = 0
+            cell.BackgroundColor3 = Hud.color("panel")
+            Hud.corner(cell, 12)
+            Hud.label(cell, def[2], 14, "muted", nil, { Position = UDim2.fromOffset(13, 9), Size = UDim2.new(1, -20, 0, 16) })
+            local value = Hud.label(cell, "0", 20, def[3] or "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(13, 28), Size = UDim2.new(1, -20, 0, 23) })
+            A.cards[def[1]] = function(text) Hud.set(value, "Text", text) end
+        end
+    end
+
+    -- Daftar: judul + keterangan di kiri, nilai + waktu di kanan
+    function Hud.list(parent, name, title, icon, empty)
+        local card = Hud.card(parent, title, icon)
+        local blank = Hud.paragraph(card.body, empty, 14, "muted")
+        local rows = {}
+        A.cards[name] = function(note, items)
+            Hud.set(card.note, "Text", note)
+            Hud.set(blank, "Visible", #items == 0)
+            for index, item in ipairs(items) do
+                local row = rows[index]
+                if not row then
+                    local frame = make("Frame", { Size = UDim2.new(1, 0, 0, 38), BackgroundTransparency = 1 }, card.body)
+                    local right = Enum.TextXAlignment.Right
+                    row = {
+                        frame = frame,
+                        title = Hud.label(frame, "", 15, "text", nil, { Size = UDim2.new(0.68, 0, 0, 19) }),
+                        note = Hud.label(frame, "", 14, "muted", nil, { Position = UDim2.fromOffset(0, 19), Size = UDim2.new(0.68, 0, 0, 17) }),
+                        value = Hud.label(frame, "", 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromScale(0.68, 0), Size = UDim2.new(0.32, 0, 0, 19), TextXAlignment = right }),
+                        tag = Hud.label(frame, "", 14, "muted", nil, { Position = UDim2.new(0.68, 0, 0, 19), Size = UDim2.new(0.32, 0, 0, 17), TextXAlignment = right }),
+                    }
+                    rows[index] = row
+                end
+                Hud.set(row.frame, "Visible", true)
+                for _, key in ipairs({ "title", "note", "value", "tag" }) do
+                    Hud.set(row[key], "Text", tostring(item[key] or ""))
+                end
+            end
+            for index = #items + 1, #rows do
+                Hud.set(rows[index].frame, "Visible", false)
+            end
+        end
+    end
+
+    -- Sepuluh slot market seperti rak toko: fruit, harga, dan posisinya terhadap penjual lain
+    function Hud.shelf(parent, name)
+        local card = Hud.card(parent, "Market Slots", "tag")
+        local wrap = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, card.body)
+        make("UIGridLayout", {
+            CellSize = UDim2.new(0.2, -7, 0, 92), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+        }, wrap)
+        local slots = {}
+        for index = 1, MARKET_MAX_LISTINGS do
+            local frame = make("Frame", { BackgroundColor3 = Hud.color("back") }, wrap)
+            Hud.corner(frame, 11)
+            local center = Enum.TextXAlignment.Center
+            slots[index] = {
+                frame = frame,
+                edge = Hud.stroke(frame, "line"),
+                image = make("ImageLabel", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 7), Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit }, frame),
+                kind = Hud.label(frame, "", 13, "muted", nil, { Position = UDim2.fromOffset(4, 36), Size = UDim2.new(1, -8, 0, 15), TextXAlignment = center }),
+                price = Hud.label(frame, "", 16, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(4, 51), Size = UDim2.new(1, -8, 0, 19), TextXAlignment = center }),
+                tag = Hud.label(frame, "", 13, "muted", nil, { Position = UDim2.fromOffset(4, 70), Size = UDim2.new(1, -8, 0, 15), TextXAlignment = center }),
+            }
+        end
+        A.cards[name] = function(note, items)
+            Hud.set(card.note, "Text", note)
+            for index, slot in ipairs(slots) do
+                local item = items[index]
+                Hud.set(slot.image, "Image", item and Hud.fruitImage(item.fruit) or "")
+                Hud.set(slot.kind, "Text", item and item.kind or "")
+                Hud.set(slot.kind, "TextColor3", item and item.color or Hud.color("muted"))
+                Hud.set(slot.price, "Text", item and item.price or "")
+                Hud.set(slot.tag, "Text", item and item.tag or "Empty")
+                Hud.set(slot.tag, "Position", UDim2.fromOffset(4, item and 70 or 38))
+                Hud.set(slot.tag, "TextColor3", Hud.color(item and item.tone or "faint"))
+            end
+        end
+    end
+end
+
+-- ============================================================
+-- Halaman
+-- ============================================================
+local function addSwitch(A, parent, section, field, title, desc, changed)
+    local toggle = A.Hud.toggle(parent, title, desc, section[field] == true, function(on)
+        section[field] = on
+        A.save()
+        if changed then
+            changed()
+        end
+    end)
+    A.bind(function() toggle:Set(section[field] == true, false) end)
+    return toggle
+end
+
+local function addChoice(A, parent, section, field, values, title, desc, changed)
+    local choice = A.Hud.segment(parent, title, desc, values, section[field], function(value)
+        section[field] = value
+        A.save()
+        if changed then
+            changed()
+        end
+    end)
     A.bind(function()
-        mode:Select(cfg.targetMode)
-        picker:Select(cfg.targetSelected ~= "" and cfg.targetSelected or nil)
-        manual:Set(cfg.targetManual)
-        arrange()
+        choice:Set(section[field], false)
+        if changed then
+            changed()
+        end
+    end)
+    return choice
+end
+
+local function addText(A, parent, section, field, title, desc, placeholder)
+    local input = A.Hud.input(parent, title, desc, section[field], placeholder, function(value)
+        section[field] = Logic.trim(value)
+        A.save()
+    end)
+    A.bind(function() input:Set(section[field]) end)
+    return input
+end
+
+-- Target bersama untuk kirim dan terima: klik player di server ini, atau ketik username
+local function buildTargetCard(A, page)
+    local cfg, STATE, Hud = A.cfg, A.STATE, A.Hud
+    local make = Hud.make
+    local card = Hud.card(page)
+    local top = make("Frame", { Size = UDim2.new(1, 0, 0, 48), BackgroundTransparency = 1 }, card.body)
+    local face = make("ImageLabel", { Size = UDim2.fromOffset(48, 48), BackgroundColor3 = Hud.color("raised"), ScaleType = Enum.ScaleType.Crop }, top)
+    Hud.corner(face, 24)
+    local ring = Hud.stroke(face, "line")
+    ring.Thickness = 2
+    local blank = Hud.icon(face, "user", 22, "faint", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+    local name = Hud.label(top, "", 18, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(62, 4), Size = UDim2.new(1, -170, 0, 21) })
+    local note = Hud.label(top, "", 14, "muted", nil, { Position = UDim2.fromOffset(62, 26), Size = UDim2.new(1, -170, 0, 17) })
+    local side = make("Frame", { AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.fromScale(1, 0.5), Size = UDim2.fromOffset(96, 34), BackgroundTransparency = 1 }, top)
+    local go = Hud.button(side, "Walk", "walk", function()
+        if A.walking == "player" then
+            A.stopFollow()
+        elseif A.resolveTarget() then
+            A.goToTarget(true)
+        else
+            STATE.notify("Target", "Your target is not in this server", 3)
+        end
+        A.refreshStatus()
     end)
 
-    -- ---------- Isi trade ----------
-    local sendNames = { LABELS.points, LABELS.choco, LABELS.fruits }
-    local boxes = {}
-    local function arrangeBoxes()
-        for kind, box in pairs(boxes) do
-            show(box, table.find(cfg.send, LABELS[kind]) ~= nil)
+    local field
+    local function choose(mode, text)
+        local before = A.targetName():lower()
+        A.setTarget(mode, text)
+        if A.targetName() ~= "" and A.targetName():lower() ~= before then
+            A.goToTarget()
         end
+        A.refreshStatus()
     end
-    tab = panel(page, "What to Send", "package", true)
-    widen(addFilterPicker(A, tab, cfg, "send", "Send", sendNames, "Settings appear below", arrangeBoxes), 214)
-
-    for _, info in ipairs({ { "points", "coins" }, { "choco", "candy" } }) do
-        local kind = info[1]
-        local section = cfg[kind]
-        local box = panel(page, LABELS[kind], info[2], true)
-        boxes[kind] = box
-        local amount
-        local function arrangeAmount()
-            show(amount, section.mode ~= "All")
+    field = Hud.input(card.body, nil, nil, "", "Search, or type a username and press Enter", function(value)
+        local text = Logic.trim(value)
+        if text ~= "" then
+            field:Set("")
+            choose("Manual Input", text)
         end
-        addChoice(A, box, section, "mode", { "Amount", "All" }, "How Much", "The total to send, not per trade", function()
-            arrangeAmount()
+    end)
+
+    -- Player di server ini. Mengetik menyaring daftar ini.
+    local strip = make("ScrollingFrame", {
+        Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.X,
+        ScrollingDirection = Enum.ScrollingDirection.X, ScrollBarThickness = 3, ScrollBarImageColor3 = Hud.color("line"),
+    }, card.body)
+    Hud.stack(strip, 7, true).VerticalAlignment = Enum.VerticalAlignment.Top
+    Hud.pad(strip, 1, 1)
+    local alone = Hud.label(card.body, "No other players here yet. You can still type a username and wait for them.", 14, "muted")
+    local tiles = {}
+    local function thumb(userId)
+        return "rbxthumb://type=AvatarHeadShot&id=" .. userId .. "&w=150&h=150"
+    end
+    local function filter()
+        local text, any = Logic.trim(field.field.Text):lower(), false
+        for player, tile in pairs(tiles) do
+            tile.frame.Visible = text == "" or player.Name:lower():find(text, 1, true) ~= nil or player.DisplayName:lower():find(text, 1, true) ~= nil
+            any = true
+        end
+        alone.Visible = not any
+        strip.Visible = any
+    end
+    local function add(player)
+        if player == LocalPlayer or tiles[player] then
+            return
+        end
+        local tile = make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromOffset(0, 34), AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = Hud.color("raised") }, strip)
+        Hud.corner(tile, 17)
+        Hud.pad(tile, 5, 0, 13, 0)
+        Hud.stack(tile, 7, true)
+        local image = make("ImageLabel", { Size = UDim2.fromOffset(24, 24), BackgroundColor3 = Hud.color("line"), Image = thumb(player.UserId) }, tile)
+        Hud.corner(image, 12)
+        Hud.label(tile, player.Name, 14, "text", nil, { Size = UDim2.new(0, 0, 1, 0), AutomaticSize = Enum.AutomaticSize.X, TextTruncate = Enum.TextTruncate.None })
+        tiles[player] = { frame = tile, edge = Hud.stroke(tile, "line") }
+        Hud.click(tile, function()
+            field:Set("")
+            choose("Select Player", player.Name)
         end)
-        amount = addText(A, box, section, "amount", "Amount", "Examples: 1500, 1.5K, 2M", "1.5K")
-        addText(A, box, section, "keep", "Keep Minimum", "Balance that is never sent", "0")
-        arrangeAmount()
     end
-
-    local box = panel(page, "Fruits", "apple", true)
-    boxes.fruits = box
-    addFilterPicker(A, box, cfg.trade, "types", "Fruit Type", A.tradeFruits)
-    addFilterPicker(A, box, cfg.trade, "mutations", "Mutation", A.mutationNames)
-    addMatchMode(A, box, cfg.trade)
-    local custom
-    local function arrangeQuantity()
-        show(custom, cfg.trade.quantity == "Custom")
+    for _, player in ipairs(Players:GetPlayers()) do
+        add(player)
     end
-    addChoice(A, box, cfg.trade, "quantity", { "1", "Custom", "All" }, "Quantity", "Locked and equipped fruits are always skipped", function()
-        arrangeQuantity()
+    STATE.connect(Players.PlayerAdded, function(player)
+        add(player)
+        filter()
     end)
-    custom = addText(A, box, cfg.trade, "custom", "Custom Quantity", "Sent in batches of " .. TRADE_MAX_ITEMS, "10")
-    arrangeQuantity()
-    arrangeBoxes()
-    A.bind(arrangeBoxes)
+    STATE.connect(Players.PlayerRemoving, function(player)
+        if tiles[player] then
+            tiles[player].frame:Destroy()
+            tiles[player] = nil
+        end
+        filter()
+    end)
+    STATE.connect(field.field:GetPropertyChangedSignal("Text"), filter)
+    filter()
 
-    page:Space()
-    A.Kit.list(page, "sent", "Sent This Session", "Nothing sent yet")
+    addSwitch(A, card.body, cfg, "walkToTarget", "Walk to Player", "Walks to your target after you choose them. Move yourself to stop", function()
+        if not cfg.walkToTarget and A.walking == "player" then
+            A.stopFollow()
+        end
+    end)
+
+    A.cards.target = function(player, status, tone)
+        local text = A.targetName()
+        Hud.set(name, "Text", player and player.Name or text ~= "" and text or "Choose a player")
+        Hud.set(note, "Text", status)
+        Hud.set(ring, "Color", Hud.color(tone))
+        Hud.set(face, "Image", player and thumb(player.UserId) or "")
+        Hud.set(blank, "Visible", player == nil)
+        go.text(A.walking == "player" and "Stop" or "Walk")
+        for who, tile in pairs(tiles) do
+            Hud.set(tile.edge, "Color", Hud.color(who == player and "accent" or "line"))
+        end
+    end
 end
 
-local function buildAcceptTab(A)
-    local cfg = A.cfg
-    local page = A.Window:Tab({ Title = "Auto Accept", Icon = "handshake" })
-    A.tabs.accept = page
-    A.Kit.tiles(page, { { "gotTrades", "Trades" }, { "gotFruits", "Fruits" }, { "gotPoints", "Points", "good" }, { "gotChoco", "Choco" } })
-    A.Kit.status(page, "accept")
-    A.toggles.accept = page:Toggle({
-        Title = "Auto Accept",
-        Desc = "Accepts trades from your target only. Everyone else is ignored",
-        Value = false,
-        Callback = function(on)
-            A.setAccept(on)
-            cfg.active.accept = on == true
+local function buildSendPanel(A, parent)
+    local cfg, Hud = A.cfg, A.Hud
+    Hud.paragraph(parent, "Turn on what you want to send, then start Auto Trade. Amounts are totals, not per trade.", 14, "muted")
+    local cards = {}
+    local function sends(kind)
+        return table.find(cfg.send, LABELS[kind]) ~= nil
+    end
+    local function section(kind, icon)
+        local card = Hud.card(parent)
+        local body
+        local toggle = Hud.toggle(card.body, LABELS[kind], nil, sends(kind), function(on)
+            local index = table.find(cfg.send, LABELS[kind])
+            if on and not index then
+                table.insert(cfg.send, LABELS[kind])
+            elseif not on and index then
+                table.remove(cfg.send, index)
+            end
             A.save()
-        end,
-    })
-    local tab = panel(page, "Options", "sliders-horizontal", true)
-    addSwitch(A, tab, cfg, "autoReady", "Auto Ready", "Readies when the offer is stable and your side is empty. Cancels if the offer changes", function()
-        A.setAccept(A.accept.request)
-    end)
-    tab:Button({
-        Title = "Change Target",
-        Desc = "The target is shared with the Trade tab",
-        Icon = "user",
-        Callback = function() A.tabs.trade:Select() end,
-    })
-    page:Space()
-    A.Kit.list(page, "received", "Received This Session", "Nothing received yet")
+            body.Visible = on
+        end)
+        body = Hud.group(card.body, 10)
+        body.Visible = sends(kind)
+        cards[kind] = { toggle = toggle, body = body, icon = icon }
+        A.bind(function()
+            toggle:Set(sends(kind), false)
+            body.Visible = sends(kind)
+        end)
+        return body
+    end
+
+    for _, kind in ipairs({ "points", "choco" }) do
+        local info = cfg[kind]
+        local body = section(kind)
+        local amount
+        local function arrange()
+            if amount then
+                amount.frame.Visible = info.mode ~= "All"
+            end
+        end
+        addChoice(A, body, info, "mode", { "Amount", "All" }, nil, nil, arrange)
+        local cells = Hud.columns(body, 2, nil, 10)
+        addText(A, cells[1], info, "keep", "Always Keep", nil, "0")
+        amount = addText(A, cells[2], info, "amount", "Amount", nil, "1500, 1.5K, 2M")
+        arrange()
+    end
+
+    local body = section("fruits")
+    A.pickers.trade = Hud.picker(body, "Fruits", A.tradeFruits, cfg.trade, "types")
+    Hud.picker(body, "Mutations", A.mutationNames, cfg.trade, "mutations")
+    addChoice(A, body, cfg.trade, "match", { "Exact", "Contains Any" }, "Fruits With Several Mutations", "Exact needs every mutation selected. Contains Any needs one")
+    local custom
+    local function arrange()
+        if custom then
+            custom.frame.Visible = cfg.trade.quantity == "Custom"
+        end
+    end
+    addChoice(A, body, cfg.trade, "quantity", { "1", "Custom", "All" }, "How Many", "Locked and equipped fruits are always skipped", arrange)
+    custom = addText(A, body, cfg.trade, "custom", nil, nil, "Number of fruits")
+    arrange()
 end
 
-local function buildDeleteTab(A)
-    local cfg, STATE, Kit = A.cfg, A.STATE, A.Kit
-    local page = A.Window:Tab({ Title = "Auto Delete", Icon = "trash-2" })
-    A.tabs.delete = page
+local function buildTradePage(A)
+    local cfg, Hud = A.cfg, A.Hud
+    local page = Hud.page("trade", "Trade", "trade")
+    buildTargetCard(A, page)
 
-    Kit.tiles(page, { { "todelete", "Matching Now", "warn" }, { "guarded", "Protected", "good" }, { "deleted", "Deleted" } })
-    Kit.status(page, "delete")
+    local cells = Hud.columns(page, 2, nil, 12)
+    local send = Hud.feature(cells[1], "Auto Trade", "send", function(on)
+        if on then
+            A.startTrade()
+            if next(A.jobs) then
+                A.goToTarget()
+            end
+        else
+            A.stopTrade()
+        end
+        A.refreshStatus()
+    end)
+    local accept = Hud.feature(cells[2], "Auto Accept", "inbox", function(on)
+        if on and A.targetName() == "" then
+            A.STATE.notify("Auto Accept", "Choose a target player first", 4)
+            A.switchOff("accept", function() return not A.accept.request end)
+            return
+        end
+        A.setAccept(on)
+        cfg.active.accept = on
+        A.save()
+        if on then
+            A.goToTarget()
+        end
+        A.refreshStatus()
+    end)
+    A.toggles.trade, A.toggles.accept = send, accept
+
+    local panels = {}
+    local tabs = Hud.segment(page, nil, nil, { "Send", "Receive", "Activity" }, "Send", function(value)
+        for name, panel in pairs(panels) do
+            panel.Visible = name == value
+        end
+    end)
+    for _, name in ipairs({ "Send", "Receive", "Activity" }) do
+        panels[name] = Hud.group(page, 12)
+        panels[name].Visible = name == tabs.Value
+    end
+    buildSendPanel(A, panels.Send)
+
+    Hud.tiles(panels.Receive, { { "gotTrades", "Trades" }, { "gotFruits", "Fruits" }, { "gotPoints", "Points", "good" }, { "gotChoco", "Choco" } })
+    local card = Hud.card(panels.Receive)
+    addSwitch(A, card.body, cfg, "autoReady", "Auto Ready",
+        "Readies when the offer is stable and your side is empty. Cancels if the offer changes", function()
+            A.setAccept(A.accept.request)
+        end)
+    Hud.paragraph(card.body, "Only trades from your target are accepted. Everyone else is ignored.", 14, "muted")
+
+    Hud.list(panels.Activity, "sent", "Sent", "send", "Nothing sent yet")
+    Hud.list(panels.Activity, "received", "Received", "inbox", "Nothing received yet")
+end
+
+local function buildSellPage(A)
+    local cfg, STATE, Hud = A.cfg, A.STATE, A.Hud
+    local sell, hook = cfg.sell, cfg.webhook
+    local page = Hud.page("sell", "Auto Sell", "store")
+    A.toggles.sell = Hud.feature(page, "Auto Sell", "store", function(on)
+        if on and A.filterEmpty(sell) then
+            STATE.notify("Auto Sell", "Choose which fruits and mutations to sell first", 4)
+            A.switchOff("sell", function() return not A.sellOn end)
+            return
+        end
+        if on or A.sellOn then
+            A.setAutoSell(on)
+            A.queueWalk()
+        end
+        cfg.active.sell = on
+        A.save()
+        A.refreshStatus()
+    end)
+    Hud.tiles(page, { { "earned", "Points Earned", "good" }, { "sold", "Sold" }, { "waiting", "Ready to Sell" }, { "fees", "Market Fees" } })
+
+    local card = Hud.card(page, "What to Sell", "apple")
+    A.pickers.sell = Hud.picker(card.body, "Fruits", A.fruits, sell, "types")
+    Hud.picker(card.body, "Mutations", A.mutationNames, sell, "mutations")
+    Hud.paragraph(card.body, "A fruit with several mutations is sold only if all of them are selected. Locked fruits are never sold.", 14, "muted")
+
+    Hud.shelf(page, "listings")
+
+    card = Hud.card(page, "Smart Price", "sparkles")
+    Hud.paragraph(card.body, "Starts 1 Point below the cheapest seller of the same fruit. If nobody buys, the price goes down 7% at a time. "
+        .. "It stops well above throwaway prices, based on what the fruit usually costs, and skips sellers who are far too cheap.", 14, "muted")
+
+    card = Hud.card(page, "Walk to Market", "walk")
+    local walkNote = card.note
+    A.cards.walk = function(text) Hud.set(walkNote, "Text", text) end
+    addSwitch(A, card.body, sell, "walk", "Walk When Auto Sell Starts", "Selling works from anywhere, so this is optional. Move yourself to stop", function() A.queueWalk() end)
+    Hud.buttons(card.body, { { "Walk Now", "walk", function() A.walkToMarket() end } })
+
+    local notices = Hud.card(page, "Discord Notifications", "bell", { fold = true })
+    local info = Hud.paragraph(notices.body, "", 14, "muted")
+    A.cards.webhook = function(title, text)
+        Hud.set(notices.note, "Text", title)
+        Hud.set(info, "Text", text)
+    end
+    local input
+    input = Hud.input(notices.body, nil, "Saved on this device only and hidden after saving", "", "Paste webhook URL", function(value)
+        if Logic.trim(value) == "" then
+            return
+        end
+        input:Set("")
+        if A.setWebhook(value) then
+            STATE.notify("Discord Notifications", "Webhook saved. Press Send Test to check it", 4)
+            A.toggles.webhook:Set(true)
+        else
+            STATE.notify("Discord Notifications", "That is not a Discord webhook URL", 4)
+        end
+    end)
+    A.toggles.webhook = Hud.toggle(notices.body, "Notify When Sold", nil, hook.enabled == true, function(on)
+        hook.enabled = on
+        A.save()
+    end)
+    Hud.buttons(notices.body, {
+        { "Send Test", "send", function()
+            if not A.testWebhook() then
+                STATE.notify("Discord Notifications", "Paste a webhook URL first", 3)
+            end
+        end },
+        { "Remove", "trash", function() A.removeWebhook() end, "danger" },
+    })
+end
+
+local function buildDeletePage(A)
+    local cfg, STATE, Hud = A.cfg, A.STATE, A.Hud
+    local page = Hud.page("delete", "Auto Delete", "trash")
     local function off()
         A.switchOff("delete", function() return not A.deleteOn end)
     end
-    local asking = false
-    A.toggles.delete = page:Toggle({
-        Title = "Auto Delete",
-        Desc = "Deletes fruits that match your selection. Locked and equipped fruits are never deleted",
-        Value = false,
-        Callback = function(on)
-            if on ~= true then
-                if A.deleteOn then
-                    A.setAutoDelete(false)
-                end
-                return
+    A.toggles.delete = Hud.feature(page, "Auto Delete", "trash", function(on)
+        if not on then
+            if A.deleteOn then
+                A.setAutoDelete(false)
             end
-            if asking or A.deleteOn then
-                return
-            end
-            if A.filterEmpty(cfg.delete) then
-                STATE.notify("Auto Delete", "Choose at least one fruit and one mutation first", 4)
-                off()
-                return
-            end
-            asking = true
-            local list, guarded = A.deletable()
-            local text = string.format("%d %s will be deleted now. New fruits that match are deleted too while this is on. You get nothing back.",
-                #list, #list == 1 and "fruit" or "fruits")
-            if guarded > 0 then
-                text = text .. string.format(" %d rare %s protected.", guarded, guarded == 1 and "fruit is" or "fruits are")
-            end
-            A.Window:Dialog({
-                Title = "Turn on Auto Delete?",
-                Icon = "trash-2",
-                Content = text,
-                Width = 360,
-                Buttons = {
-                    { Title = "Cancel", Variant = "Secondary", Callback = function()
-                        asking = false
-                        off()
-                    end },
-                    { Title = "Turn On", Variant = "Primary", Callback = function()
-                        asking = false
-                        A.setAutoDelete(true)
-                    end },
-                },
-            })
-        end,
-    })
+            return
+        end
+        if A.deleteOn then
+            return
+        end
+        if A.filterEmpty(cfg.delete) then
+            STATE.notify("Auto Delete", "Choose at least one fruit and one mutation first", 4)
+            off()
+            return
+        end
+        local list, guarded = A.deletable()
+        local text = string.format("%d %s will be deleted now. New fruits that match are deleted too while this is on. You get nothing back.",
+            #list, #list == 1 and "fruit" or "fruits")
+        if guarded > 0 then
+            text = text .. string.format(" %d rare %s protected.", guarded, guarded == 1 and "fruit is" or "fruits are")
+        end
+        Hud.confirm("Turn on Auto Delete?", text, "Turn On", function() A.setAutoDelete(true) end, off)
+    end)
+    Hud.tiles(page, { { "todelete", "Matching Now", "warn" }, { "guarded", "Protected", "good" }, { "deleted", "Deleted" } })
 
     -- Pilihan yang diubah saat menyala tidak boleh langsung menghapus fruit
     local function changed()
@@ -3882,365 +4661,247 @@ local function buildDeleteTab(A)
             STATE.notify("Auto Delete", "Turned off because the selection changed. Turn it on again when ready", 5)
         end
     end
-    local tab = panel(page, "Fruits to Delete", "apple", true)
-    addFilterPicker(A, tab, cfg.delete, "types", "Fruit Type", A.tradeFruits, nil, changed)
-    addFilterPicker(A, tab, cfg.delete, "mutations", "Mutation", A.mutationNames, nil, changed)
-    addMatchMode(A, tab, cfg.delete, changed)
+    local card = Hud.card(page, "Fruits to Delete", "apple")
+    A.pickers.delete = Hud.picker(card.body, "Fruits", A.tradeFruits, cfg.delete, "types", changed)
+    Hud.picker(card.body, "Mutations", A.mutationNames, cfg.delete, "mutations", changed)
+    addChoice(A, card.body, cfg.delete, "match", { "Exact", "Contains Any" }, "Fruits With Several Mutations",
+        "Exact needs every mutation selected. Contains Any needs one", changed)
 
-    tab = panel(page, "Safety", "shield-check", true)
-    addSwitch(A, tab, cfg.delete, "protect", "Protect Rare Fruits",
+    card = Hud.card(page, "Safety", "shield")
+    addSwitch(A, card.body, cfg.delete, "protect", "Protect Rare Fruits",
         "Never deletes Giant fruits or these mutations: " .. table.concat(A.rareNames, ", "), changed)
-    tab:Button({
-        Title = "Undo Last Delete",
-        Desc = "Works for a few seconds after a delete, and turns Auto Delete off",
-        Icon = "undo-2",
-        Callback = function()
-            local ok, message = A.undoDelete()
-            STATE.notify(ok and "Fruits restored" or "Undo", message, 4)
-        end,
-    })
-
-    page:Space()
-    Kit.list(page, "deletedList", "Recently Deleted", "Nothing deleted yet")
+    Hud.buttons(card.body, { { "Undo Last Delete", "undo", function()
+        local ok, message = A.undoDelete()
+        STATE.notify(ok and "Fruits restored" or "Undo", message, 4)
+    end } })
+    Hud.list(page, "deletedList", "Recently Deleted", "clock", "Nothing deleted yet")
 end
 
-local function buildSellTab(A)
-    local cfg, STATE, Kit = A.cfg, A.STATE, A.Kit
-    local sell, hook = cfg.sell, cfg.webhook
-    local page = A.Window:Tab({ Title = "Auto Sell", Icon = "store" })
-    A.tabs.sell = page
-
-    Kit.tiles(page, { { "earned", "Points Earned", "good" }, { "sold", "Sold" }, { "onsale", "On Sale" }, { "waiting", "In Backpack" } })
-    Kit.status(page, "sell")
-    A.toggles.sell = page:Toggle({
-        Title = "Auto Sell",
-        Desc = "Sells your most valuable unlocked fruits first, keeps the best price, and swaps out listings that cannot sell",
-        Value = false,
-        Callback = function(on)
-            if on == true or A.sellOn then
-                A.setAutoSell(on == true)
-                A.queueWalk()
-            end
-            cfg.active.sell = on == true
-            A.save()
-        end,
-    })
-
-    addSwitch(A, page, sell, "fast", "Fast Sell",
-        "Sells quickly even if cheap. Prices drop every 3 minutes until bought, down to 10 Points. Lowest Price is not used")
-
-    local tab = panel(page, "Walk to Market", "footprints", true)
-    addSwitch(A, tab, sell, "walk", "Walk to Market",
-        "Walks to the market when Auto Sell starts and after a respawn. Move yourself to stop the walk", function()
-            A.queueWalk()
-        end)
-    A.cards.walk = tab:Paragraph({ Title = "Status", Desc = A.walkStatus })
-    tab:Button({
-        Title = "Walk Now",
-        Icon = "footprints",
-        Callback = function()
-            A.walkToMarket()
-        end,
-    })
-
-    tab = panel(page, "Discord Notifications", "bell")
-    A.cards.webhook = tab:Paragraph({ Title = "Not connected", Desc = "Paste a webhook URL to get a message when a fruit is sold" })
-    local input
-    input = tab:Input({
-        Title = "Webhook URL",
-        Desc = "Saved on this device only and hidden after saving",
-        Value = "",
-        Placeholder = "Paste URL here",
-        Callback = function(value)
-            if Logic.trim(value) == "" then
-                return
-            end
-            if A.setWebhook(value) then
-                STATE.notify("Discord Notifications", "Webhook saved. Press Send Test to check it", 4)
-                if A.toggles.webhook then
-                    A.toggles.webhook:Set(true)
-                end
-            else
-                STATE.notify("Discord Notifications", "That is not a Discord webhook URL", 4)
-            end
-            task.defer(function()
-                pcall(function() input:Set("") end)
-            end)
-        end,
-    })
-    A.toggles.webhook = tab:Toggle({
-        Title = "Notify When Sold",
-        Value = hook.enabled == true,
-        Callback = function(on)
-            hook.enabled = on == true
-            A.save()
-        end,
-    })
-    local row = tab:Group({})
-    row:Button({
-        Title = "Send Test",
-        Icon = "send",
-        Callback = function()
-            if not A.testWebhook() then
-                STATE.notify("Discord Notifications", "Paste a webhook URL first", 3)
-            end
-        end,
-    })
-    row:Button({ Title = "Remove", Icon = "trash-2", Callback = function() A.removeWebhook() end })
-
-    tab = panel(page, "Options", "sliders-horizontal")
-    addFilterPicker(A, tab, sell, "keepTypes", "Never Sell: Fruits", A.fruits, "These fruits stay in your backpack")
-    addFilterPicker(A, tab, sell, "keepMutations", "Never Sell: Mutations", A.mutationNames, "Fruits with any of these stay in your backpack")
-    local lowest = tab:Input({
-        Title = "Lowest Price",
-        Desc = "Never sells below this, except with Fast Sell. The market minimum is " .. MARKET_MIN_PRICE .. " Points",
-        Value = tostring(sell.lowest),
-        Placeholder = tostring(MARKET_MIN_PRICE),
-        Callback = function(value)
-            local number, why = Logic.parseAmount(value)
-            if Logic.trim(value) == "" then
-                number = MARKET_MIN_PRICE
-            end
-            if not number then
-                STATE.notify("Lowest Price", why .. ". Previous value kept", 3)
-                return
-            end
-            sell.lowest = math.max(MARKET_MIN_PRICE, number)
-            A.save()
-        end,
-    })
-    A.bind(function() lowest:Set(tostring(sell.lowest)) end)
-    local after = tab:Slider({
-        Title = "Lower Price After",
-        Desc = "Not used by Fast Sell. Minutes without a sale before the price drops. Starts at 10% and grows. Each relist costs the 2% market fee",
-        Value = { Min = 10, Max = 180, Default = sell.dropAfter },
-        Step = 5,
-        Callback = function(value)
-            sell.dropAfter = math.clamp(tonumber(value) or 30, 10, 180)
-            A.save()
-        end,
-    })
-    A.bind(function() after:Set(sell.dropAfter) end)
-
-    page:Space()
-    Kit.list(page, "listings", "On Sale", "Nothing on sale yet")
-end
-
-local function buildSettingsTab(A)
-    local cfg, STATE = A.cfg, A.STATE
-    local page = A.Window:Tab({ Title = "Settings", Icon = "settings" })
-    A.tabs.settings = page
-    A.Kit.status(page, "config")
-
-    local tab = panel(page, "Configuration", "save", true)
-    addSwitch(A, tab, cfg, "resume", "Resume Last Session",
-        "Turns Auto Accept and Auto Sell back on next time if they were on. Auto Trade and Auto Delete always start off")
-
-    local function confirm(title, content, action, run)
-        A.Window:Dialog({
-            Title = title,
-            Content = content,
-            Width = 360,
-            Buttons = {
-                { Title = "Cancel", Variant = "Secondary", Callback = function() end },
-                { Title = action, Variant = "Primary", Callback = run },
-            },
-        })
+local function buildSettingsPage(A)
+    local cfg, STATE, Hud = A.cfg, A.STATE, A.Hud
+    local page = Hud.page("settings", "Settings", "settings")
+    local card = Hud.card(page, "Configuration", "save")
+    local info, note = Hud.paragraph(card.body, "", 14, "muted"), card.note
+    A.cards.config = function(state, text)
+        Hud.set(note, "Text", state)
+        Hud.set(info, "Text", text)
     end
-    local row = tab:Group({})
-    row:Button({
-        Title = "Save Config",
-        Icon = "save",
-        Callback = function()
-            local ok = A.saveConfig()
-            STATE.notify("Config", ok and "Saved. Use Load Config to come back to it" or "Your executor does not allow writing files", 4)
-        end,
-    })
-    row:Button({
-        Title = "Load Config",
-        Icon = "folder-open",
-        Callback = function()
+    Hud.buttons(card.body, {
+        { "Save", "save", function()
+            STATE.notify("Config", A.saveConfig() and "Saved. Use Load to come back to it" or "Your executor does not allow writing files", 4)
+        end },
+        { "Load", "folder", function()
             if not A.savedAt then
-                STATE.notify("Config", "No saved config yet. Press Save Config first", 4)
+                STATE.notify("Config", "No saved config yet. Press Save first", 4)
                 return
             end
-            confirm("Load saved config?", "Your current settings are replaced and running features are turned off.", "Load", function()
+            Hud.confirm("Load saved config?", "Your current settings are replaced and running features are turned off.", "Load", function()
                 STATE.notify("Config", A.loadConfig() and "Saved config loaded" or "The saved config could not be read", 4)
             end)
-        end,
-    })
-    row:Button({
-        Title = "Reset Config",
-        Icon = "rotate-ccw",
-        Callback = function()
-            confirm("Reset all settings?", "Everything goes back to default and running features are turned off. Your saved config and Discord webhook are kept.", "Reset", function()
+        end },
+        { "Reset", "reset", function()
+            Hud.confirm("Reset all settings?", "Everything goes back to default and running features are turned off. Your saved config and Discord webhook are kept.", "Reset", function()
                 A.resetConfig()
                 STATE.notify("Config", "Settings are back to default", 4)
             end)
-        end,
+        end, "danger" },
     })
 
-    tab = panel(page, "General", "sliders-horizontal", true)
-    addSwitch(A, tab, cfg, "antiAfk", "Anti AFK", "Prevents the idle kick and the AFK server hop")
-    local timeout = tab:Slider({
-        Title = "Trade Timeout",
-        Desc = "Cancels a trade after this many seconds without any change",
-        Value = { Min = 20, Max = 180, Default = cfg.tradeTimeout },
-        Step = 5,
-        Callback = function(value)
-            cfg.tradeTimeout = math.clamp(tonumber(value) or 60, 20, 180)
-            A.save()
-        end,
-    })
+    card = Hud.card(page, "General", "sliders")
+    addSwitch(A, card.body, cfg, "antiAfk", "Anti AFK", "Prevents the idle kick and the AFK server hop")
+    addSwitch(A, card.body, cfg, "resume", "Resume Last Session",
+        "Turns Auto Accept and Auto Sell back on next time if they were on. Auto Trade and Auto Delete always start off")
+    local timeout = Hud.slider(card.body, "Trade Timeout", "Cancels a trade after this long without any change", { 20, 180, 5, "s" }, cfg.tradeTimeout, function(value)
+        cfg.tradeTimeout = value
+        A.save()
+    end)
     A.bind(function() timeout:Set(cfg.tradeTimeout) end)
+    Hud.paragraph(page, "Press Right Shift to hide or show this window.", 14, "faint")
 end
 
 local function setupUI(A)
-    A.tabs, A.cards = {}, {}
-    A.toggles = A.toggles or {}
-    setupKit(A)
-    local Kit = A.Kit
-    -- Paragraph WindUI hanya ditulis ulang saat isinya berubah
-    local shown = {}
-    local function setParagraph(name, title, desc)
-        local card, key = A.cards[name], title .. "\0" .. desc
-        if card and shown[name] ~= key then
-            shown[name] = key
-            pcall(function()
-                card:SetTitle(title)
-                card:SetDesc(desc)
-            end)
-        end
-    end
+    local Hud, cfg = A.Hud, A.cfg
+    A.cards, A.pickers = {}, {}
+    buildTradePage(A)
+    buildSellPage(A)
+    buildDeletePage(A)
+    buildSettingsPage(A)
 
-    buildTradeTab(A)
-    buildAcceptTab(A)
-    buildSellTab(A)
-    buildDeleteTab(A)
-    buildSettingsTab(A)
-
-    local function progress()
-        local parts = {}
-        for _, kind in ipairs(SEND_KINDS) do
-            local job = A.jobs[kind]
-            if job then
-                table.insert(parts, string.format("%s %s/%s", LABELS[kind], Logic.format(job.sent), Logic.format(job.total)))
-            end
-        end
-        return #parts > 0 and table.concat(parts, ", ") or "None"
-    end
-
-    local function listingRows()
-        local rows = {}
-        local now = (A.marketClock or os.time()) + (A.marketClock and os.clock() or 0)
+    local function shelfItems()
+        local items = {}
         for _, listing in ipairs(A.listings) do
             local view = type(listing.Item) == "table" and listing.Item or {}
             local mutations, giant = Logic.splitMutations(view.Mutation), tonumber(view.Giant) or 0
-            local left = math.max(0, (tonumber(listing.EndsAt) or now) - now)
-            local tag, tone = "Listed", "muted"
-            if listing.Shown == true then
-                local rival = A.rivals[Logic.comboLabel(tostring(view.Name), mutations, view.Giant)]
-                local lowest = rival and (not rival.price or (tonumber(listing.Price) or 0) < rival.price)
-                tag, tone = lowest and "Lowest price" or "Visible", "good"
+            local price = tonumber(listing.Price) or 0
+            local rival = A.rivals[Logic.comboLabel(tostring(view.Name), mutations, view.Giant)]
+            local tag, tone = "On sale", "muted"
+            if rival and (not rival.low or price < rival.low) then
+                tag, tone = "Cheapest", "good"
+            elseif rival then
+                local cheaper = 0
+                for _, other in ipairs(rival.offers) do
+                    cheaper = cheaper + (other <= price and 1 or 0)
+                end
+                tag, tone = cheaper .. " cheaper", "warn"
             elseif listing.Shown == false then
-                local ahead = tonumber(listing.Ahead) or 0
-                tag, tone = ahead > 0 and ("Hidden, " .. ahead .. " cheaper") or "Waiting", "warn"
+                tag, tone = "Waiting", "warn"
             end
-            table.insert(rows, {
-                title = tostring(view.Name or view.Kind) .. (giant > 0 and " +" .. giant .. "%" or ""),
-                note = (#mutations > 0 and table.concat(mutations, " + ") or NO_MUTATION) .. "  |  " .. math.ceil(left / 3600) .. "h left",
-                value = Logic.format(listing.Price) .. (listing.Currency == "Points" and " P" or " " .. tostring(listing.Currency)),
-                tag = tag,
-                tone = tone,
+            local kind = #mutations > 0 and table.concat(mutations, " + ") or giant > 0 and "Giant" or "Normal"
+            table.insert(items, {
+                fruit = view.Name, kind = giant > 0 and kind .. " +" .. giant .. "%" or kind, color = Hud.readable(A.mutationColors[mutations[1] or "Normal"]),
+                price = Logic.format(price) .. (listing.Currency == "Points" and " P" or ""), tag = tag, tone = tone, sort = price,
             })
         end
-        return rows
+        table.sort(items, function(a, b) return a.sort > b.sort end)
+        return items
+    end
+
+    local function put(name, ...)
+        local card = A.cards[name]
+        if card then
+            card(...)
+        end
+    end
+    local function plural(count, word)
+        return count .. " " .. word .. (count == 1 and "" or "s")
+    end
+
+    local function updateTrade(errorText)
+        local player, why = A.resolveTarget()
+        local status, tone = why or "", "warn"
+        if player then
+            local distance = A.distanceTo(player)
+            status = distance < math.huge and math.floor(distance + 0.5) .. " studs away" or "In this server, far away"
+            if A.followStatus then
+                status = A.followStatus .. (distance < math.huge and ", " .. math.floor(distance + 0.5) .. " studs" or "")
+            end
+            tone = "good"
+        elseif A.targetName() == "" then
+            status, tone = "Pick someone below or type a username", "line"
+        end
+        put("target", player, status, tone)
+
+        local sending = next(A.jobs) ~= nil
+        local detail
+        if sending then
+            local parts = {}
+            for _, kind in ipairs(SEND_KINDS) do
+                local job = A.jobs[kind]
+                if job then
+                    table.insert(parts, string.format("%s %s/%s", LABELS[kind], Logic.format(job.sent), Logic.format(job.total)))
+                end
+            end
+            detail = table.concat(parts, ", ")
+        else
+            local chosen = {}
+            for _, kind in ipairs(A.sendKinds()) do
+                table.insert(chosen, kind == "fruits" and plural(A.filterEmpty(cfg.trade) and 0 or #A.collect(A.filterOf(cfg.trade), "trade"), "matching fruit") or LABELS[kind])
+            end
+            detail = #chosen > 0 and "Will send: " .. table.concat(chosen, ", ") or "Choose what to send below"
+        end
+        A.toggles.trade.status(sending and A.tradeStatus or A.tradeStatus == "Idle" and "Off" or A.tradeStatus, errorText or detail, errorText and "bad" or sending and "good" or "muted")
+        local accepting = A.accept.request
+        A.toggles.accept.status(accepting and A.acceptStatus or "Off",
+            accepting and (cfg.autoReady and "Accepts and readies by itself" or "Accepts, you press Ready") or "Receive trades from your target only", accepting and "good" or "muted")
+        Hud.navState("trade", sending and "Sending" or accepting and "Accepting" or "Off", sending or accepting)
+
+        put("sent", A.stats.trades > 0 and plural(A.stats.trades, "trade") or "", A.history.sent)
+        put("received", "", A.history.received)
+        put("gotTrades", tostring(A.stats.received))
+        put("gotFruits", tostring(A.stats.gotFruits))
+        put("gotPoints", Logic.format(A.stats.gotPoints))
+        put("gotChoco", Logic.format(A.stats.gotChoco))
+        return sending, accepting
+    end
+
+    local function updateSell()
+        local stats = A.sellStats
+        A.toggles.sell.status(A.sellStatus, A.sellDetail, A.sellOn and (#A.listings > 0 and "good" or "warn") or "muted")
+        Hud.navState("sell", A.sellOn and #A.listings .. "/" .. MARKET_MAX_LISTINGS .. " on sale" or "Off", A.sellOn)
+        put("earned", Logic.format(stats.earned))
+        put("sold", tostring(stats.sold))
+        put("fees", Logic.format(stats.fees))
+        put("waiting", tostring(#A.collect(A.sellFilter(), "sell")))
+        put("listings", #A.listings .. " of " .. MARKET_MAX_LISTINGS .. " in use", shelfItems())
+        put("walk", A.walking == "market" and "Walking" or A.walkStatus == "Selling works from anywhere, so this is optional" and "" or A.walkStatus)
+        local connected = cfg.webhook.url ~= ""
+        put("webhook", connected and (cfg.webhook.enabled and "Connected" or "Paused") or "Not connected",
+            A.webhookStatus or (connected and "You get a message when a fruit is sold" or "Paste a webhook URL to get a message when a fruit is sold"))
+    end
+
+    local function updateDelete()
+        local empty = A.filterEmpty(cfg.delete)
+        local matching, guarded = A.deletable()
+        A.toggles.delete.status(A.deleteStatus, A.deleteDetail, A.deleteOn and "good" or "muted")
+        Hud.navState("delete", A.deleteOn and "On" or "Off", A.deleteOn)
+        put("deleted", tostring(A.deleteStats.deleted))
+        put("todelete", empty and "-" or tostring(#matching))
+        put("guarded", empty and "-" or tostring(guarded))
+        put("deletedList", A.undoLeft() > 0 and "Undo available, " .. math.ceil(A.undoLeft()) .. "s" or "", A.history.deleted)
+    end
+
+    local countedAt = 0
+    local function updateCounts()
+        if os.clock() - countedAt < 2 then
+            return
+        end
+        countedAt = os.clock()
+        local counts = {}
+        for _, tool in pairs(A.ownedUids()) do
+            local item = A.describe(tool)
+            if item then
+                counts[item.fruit] = (counts[item.fruit] or 0) + 1
+            end
+        end
+        for _, picker in pairs(A.pickers) do
+            picker.counts(counts)
+        end
     end
 
     local function update()
-        local player = A.resolveTarget()
-        local targetText = A.targetName() == "" and "none, choose one in the Trade tab" or A.targetName() .. ", not in this server"
-        if player then
-            local distance = A.distanceTo(player)
-            targetText = player.Name .. ", " .. (distance < math.huge and (math.floor(distance + 0.5) .. " studs away") or "too far away or not spawned")
-        end
         -- Error hanya tampil sebentar agar pesan lama tidak menetap di layar
-        local recent = A.lastErrorAt and os.clock() - A.lastErrorAt < 45
-        local errorText = recent and "\n" .. A.lastError or ""
-
-        Kit.set("points", Logic.format(A.balance("points")))
-        Kit.set("choco", Logic.format(A.balance("choco")))
-        Kit.set("matching", A.filterEmpty(A.cfg.trade) and "-" or tostring(#A.collect(A.filterOf(A.cfg.trade), "trade")))
-        local lines = { "Target: " .. targetText }
-        if next(A.jobs) then
-            table.insert(lines, string.format("Progress: %s, batch %d of %d", progress(), A.stats.batch, A.stats.batches))
+        local errorText = A.lastErrorAt and os.clock() - A.lastErrorAt < 45 and A.lastError or nil
+        local points = Logic.format(A.balance("points"))
+        local sending, accepting = updateTrade(errorText)
+        updateSell()
+        updateDelete()
+        Hud.wallet(points, Logic.format(A.balance("choco")))
+        Hud.navState("settings", cfg.antiAfk and "Anti AFK on" or "", cfg.antiAfk)
+        put("config", A.saveFailed and "Not saved" or "Saved automatically",
+            A.saveFailed and "Your executor does not allow writing files"
+            or "Your last settings come back next time. Saved copy: " .. (A.savedAt and os.date("%d %b %Y, %H:%M", A.savedAt) or "none yet"))
+        if Hud.open then
+            updateCounts()
         end
-        Kit.set("trade", A.tradeStatus, table.concat(lines, "\n") .. errorText, recent and "bad" or next(A.jobs) and "good" or "idle")
-        Kit.set("sent", #A.history.sent > 0 and (A.stats.trades .. (A.stats.trades == 1 and " trade" or " trades")) or "", A.history.sent)
 
-        local accepting = A.accept.request
-        Kit.set("gotTrades", tostring(A.stats.received))
-        Kit.set("gotFruits", tostring(A.stats.gotFruits))
-        Kit.set("gotPoints", Logic.format(A.stats.gotPoints))
-        Kit.set("gotChoco", Logic.format(A.stats.gotChoco))
-        Kit.set("accept", accepting and A.acceptStatus or "Off", "Target: " .. targetText .. errorText,
-            recent and "bad" or accepting and "good" or "idle")
-        Kit.set("received", "", A.history.received)
-
-        local matching, guarded = A.deletable()
-        Kit.set("deleted", tostring(A.deleteStats.deleted))
-        Kit.set("todelete", A.filterEmpty(A.cfg.delete) and "-" or tostring(#matching))
-        Kit.set("guarded", A.filterEmpty(A.cfg.delete) and "-" or tostring(guarded))
-        Kit.set("delete", A.deleteStatus, A.deleteDetail, A.deleteOn and "good" or "idle")
-        Kit.set("deletedList", A.undoLeft() > 0 and ("Undo available, " .. math.ceil(A.undoLeft()) .. "s") or "", A.history.deleted)
-
-        Kit.set("config", A.saveFailed and "Settings could not be saved" or "Settings are saved automatically",
-            (A.saveFailed and "Your executor does not allow writing files" or "Your last settings are back the next time you run the script")
-            .. "\nSaved config: " .. (A.savedAt and os.date("%d %b %Y, %H:%M", A.savedAt) or "none yet"), A.saveFailed and "bad" or "good")
-
-        Kit.set("earned", Logic.format(A.sellStats.earned))
-        Kit.set("sold", tostring(A.sellStats.sold))
-        Kit.set("onsale", #A.listings .. "/" .. MARKET_MAX_LISTINGS)
-        Kit.set("waiting", tostring(#A.collect(A.sellFilter(), "sell")))
-        Kit.set("sell", A.sellStatus, A.sellDetail, A.sellOn and (#A.listings > 0 and "good" or "warn") or "idle")
-        local stats = A.sellStats
-        Kit.set("listings", stats.listed > 0 and string.format("%d relisted, %d swapped, %s P in fees", stats.relists, stats.swaps, Logic.format(stats.fees)) or "", listingRows())
-        local hook = A.cfg.webhook
-        local connected = hook.url ~= ""
-        setParagraph("webhook", connected and (hook.enabled and "Connected" or "Connected, paused") or "Not connected",
-            A.webhookStatus or (connected and "You get a message when a fruit is sold" or "Paste a webhook URL to get a message when a fruit is sold"))
-
-        setParagraph("walk", A.walking and "Walking" or "Status", A.walkStatus)
-
-        local active, summary = true, nil
-        if next(A.jobs) then
+        local summary = cfg.antiAfk and "Idle, Anti AFK on" or "Idle"
+        if sending then
             summary = A.tradeStatus
+        elseif A.walking == "player" then
+            summary = A.followStatus or "Walking"
         elseif A.deleteOn then
-            summary = "Auto Delete: " .. A.deleteStatus
+            summary = "Delete: " .. A.deleteStatus
         elseif A.sellOn then
-            summary = "Auto Sell: " .. A.sellStatus
+            summary = A.sellStatus
         elseif accepting then
-            summary = "Auto Accept: " .. A.acceptStatus
-        else
-            active, summary = false, A.cfg.antiAfk and "Idle, Anti AFK on" or "Idle"
+            summary = "Accept: " .. A.acceptStatus
         end
-        A.updateMiniBar(summary, active)
+        Hud.bar(summary, sending or accepting or A.deleteOn or A.sellOn or A.walking ~= nil, points)
     end
     function A.refreshStatus()
         pcall(update)
     end
-    setupMiniBar(A)
 
     A.STATE.spawn(function()
         while A.STATE.alive() do
             local ok, err = pcall(update)
             if not ok then
-                A.fail("UI: " .. tostring(err))
+                A.fail("HUD: " .. tostring(err))
             end
             task.wait(0.5)
         end
     end)
-    pcall(function() A.tabs.trade:Select() end)
+    Hud.select("trade")
 end
 
 -- Dipakai saat config dimuat atau direset: semua fitur berhenti dulu
@@ -4303,22 +4964,26 @@ end
 
 function M.init(ctx)
     ctx = ctx or {}
-    local STATE, UI, WindUI = ctx.STATE, ctx.UI, ctx.WindUI
+    local STATE, UI = ctx.STATE, ctx.UI
     if not STATE then
         STATE = loadstring(game:HttpGet(BASE_URL .. "/core/lifecycle.lua?t=" .. tostring(os.time())))()(_G.STATE)
     end
     if not UI then
         UI = loadstring(game:HttpGet(BASE_URL .. "/core/ui.lua?t=" .. tostring(os.time())))()
     end
-    if not WindUI then
-        WindUI = UI.loadWindUI()
-    end
-    UI.attachNotify(STATE, WindUI)
     STATE.cfg = STATE.cfg or {}
+    if STATE.window and STATE.window.Destroy then
+        pcall(function() STATE.window:Destroy() end)
+        STATE.window = nil
+    end
 
-    local A = { STATE = STATE, UI = UI, WindUI = WindUI, toggles = {} }
+    local A = { STATE = STATE, UI = UI, toggles = {} }
     M.active = A
     setupConfig(A)
+    setupHudBase(A)
+    setupHudShell(A, ctx.version or "v2.0.0")
+    setupHudInputs(A)
+    setupHudViews(A)
     setupData(A)
     setupSession(A)
     setupSender(A)
@@ -4327,22 +4992,6 @@ function M.init(ctx)
     setupWalker(A)
     setupDeleter(A)
     setupWebhook(A)
-
-    -- Opsi tampilan khusus modul ini, tanpa mengubah core/ui.lua
-    local Styled = setmetatable({
-        CreateWindow = function(_, options)
-            options.SideBarWidth = 176
-            options.ScrollBarEnabled = true
-            options.OpenButton = { Enabled = false }
-            return WindUI:CreateWindow(options)
-        end,
-    }, { __index = WindUI })
-    A.Window = UI.createWindow(STATE, Styled, {
-        title = "QUANTUMBLOXHUB",
-        author = "Chop a Tree and Grow an Egg",
-        version = ctx.version or "v1.5.0",
-        size = UDim2.fromOffset(680, 500),
-    })
     setupAntiAfk(A)
     setupUI(A)
     setupStop(A)
