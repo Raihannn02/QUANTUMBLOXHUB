@@ -33,7 +33,7 @@ QUANTUMBLOXHUB/
 │   ├── own-a-world.lua             # Isolated module: Own A World (v1.6.8, disabled on dashboard: enabled: false)
 │   ├── toilet-tower-defense.lua    # Isolated module: Toilet Tower Defense (v2.5.0, disabled on dashboard: enabled: false)
 │   ├── my-anime-mine.lua           # Isolated module: My Anime Mine (v2.9.0 — In-Game HUD Settings)
-│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.5.0 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap PS Auto Trade)
+│   ├── my-anime-mine-main-trade.lua # Isolated module: My Anime Mine Main Acc Trade (v1.6.0 — In-Game Native HUD, Cross-Zone 8-Slot + 2-Way Swap, trades only with chosen usernames so public servers are safe; "Everyone Here" is never saved)
 │   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.1.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.5.0 — In-Game HUD Settings)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to ONLY)

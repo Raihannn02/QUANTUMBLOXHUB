@@ -1,10 +1,11 @@
 --[[
-    QUANTUMBLOXHUB — My Anime Mine: Main Acc Trade (v1.5.0)
+    QUANTUMBLOXHUB — My Anime Mine: Main Acc Trade (v1.6.0)
     Track A (Windows & Mobile Executor) — Dedicated In-Game UI Module (No Web Remote Control)
-    Companion to Track B Bot Trade SDK (SDK - AM - TRADE v12) for Private Server (PS) Ping-Pong Trading.
+    Companion to Track B Bot Trade SDK (SDK - AM - TRADE v12) for Ping-Pong Trading in private and public servers.
 
     Key Features:
-      - 100% Auto Detect Player (PS): automatically locks onto bots in the Private Server one by one.
+      - Trades only with the bots you choose (tap a player or type usernames), one by one. Works in public servers.
+      - "Everyone Here" is for private servers only: it needs a confirmation and is never saved.
       - Cross-Zone 8-Slot Batch Packing + Simultaneous 2-Way Ping-Pong Swap (3x-4x faster harvest).
       - Auto Trade Index ONLY: sends filtered Index units (Zones Z1-Z16, Rarity filter, Qty 1 / All).
       - ZERO Item Sending from Main Acc: never stages Gems, Enchanted Dice, or Summon Scrolls from Main Acc.
@@ -23,7 +24,7 @@ pcall(function() VirtualUser = game:GetService("VirtualUser") end)
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.5.0"
+local MODULE_VERSION = "v1.6.0"
 local TARGET_PLACE_ID = 79389059854988
 local TARGET_GAME_ID = 10740316645
 
@@ -370,6 +371,8 @@ function M.init(ctx)
             limited = true,
         },
         qtyMode = "1",           -- "1" | "all"
+        bots = {},               -- usernames to trade with
+        everyone = false,        -- private servers only, never saved
     }
 
     local LOCAL_CFG_FILE = "qbh_mam_main_trade_cfg.json"
@@ -404,6 +407,7 @@ function M.init(ctx)
                 qtyMode = (cfg.qtyMode == "all") and "all" or "1",
                 selectedZones = zonesArr,
                 selectedRarities = rarsArr,
+                bots = cfg.bots,
             }
             writefile(LOCAL_CFG_FILE, HttpService:JSONEncode(payload))
         end)
@@ -434,6 +438,13 @@ function M.init(ctx)
             if decoded.qtyMode == "all" or decoded.qtyMode == "1" then
                 cfg.qtyMode = decoded.qtyMode
             end
+            if type(decoded.bots) == "table" then
+                for _, name in ipairs(decoded.bots) do
+                    if type(name) == "string" and name:match("^[%w_]+$") then
+                        table.insert(cfg.bots, name)
+                    end
+                end
+            end
             if type(decoded.selectedZones) == "table" then
                 table.clear(cfg.selectedZones)
                 for _, zk in ipairs(decoded.selectedZones) do
@@ -458,7 +469,7 @@ function M.init(ctx)
     loadLocalTradeConfig()
 
     local stats = {
-        statusText = "Idle — Select Zones and enable Start Auto Trade Index (PS).",
+        statusText = "Off. Choose your bots and zones, then switch this on.",
         activeBotUserId = nil,
         activeBotName = "None (Waiting)",
         currentZoneLabel = "-",
@@ -579,6 +590,32 @@ function M.init(ctx)
         table.sort(list, function(a, b)
             return a.UserId < b.UserId
         end)
+        return list
+    end
+
+    -- Who this account trades with. The username counts, never the display name: anybody can copy a display name.
+    local Who = {}
+    function Who.find(name)
+        name = string.lower(name)
+        for i, known in ipairs(cfg.bots) do
+            if string.lower(known) == name then return i end
+        end
+        return nil
+    end
+    function Who.allowed(uid)
+        if cfg.everyone then return true end
+        local p = findPlayerByUserId(uid)
+        return p ~= nil and Who.find(p.Name) ~= nil
+    end
+    -- A bot that still holds our units may always give them back, also after it was removed from the list
+    function Who.mayGive(uid)
+        return Who.allowed(uid) or (uid ~= nil and countUnreturnedUnits(uid) > 0)
+    end
+    function Who.here()
+        local list = {}
+        for _, p in ipairs(getOtherPlayersInServer()) do
+            if Who.allowed(p.UserId) then table.insert(list, p) end
+        end
         return list
     end
 
@@ -901,12 +938,17 @@ function M.init(ctx)
             return false
         end
         prunePendingRequests()
+        for i = #pendingRequestQueue, 1, -1 do
+            if not Who.mayGive(pendingRequestQueue[i].senderUserId) then
+                table.remove(pendingRequestQueue, i)
+            end
+        end
         if #pendingRequestQueue == 0 then
             return false
         end
 
         local chosenIdx = nil
-        -- Prefer active bot first, then any other bot in PS
+        -- Prefer active bot first, then any other chosen bot
         if stats.activeBotUserId then
             for i = #pendingRequestQueue, 1, -1 do
                 if pendingRequestQueue[i].senderUserId == stats.activeBotUserId then
@@ -954,6 +996,10 @@ function M.init(ctx)
             return
         end
         if isAddingBatchItems then
+            return
+        end
+        -- Never ready or confirm a trade with somebody who was not chosen
+        if not (isSendingBatch and Who.allowed or Who.mayGive)(s.PartnerUserId) then
             return
         end
         local now = os.clock()
@@ -1243,6 +1289,15 @@ function M.init(ctx)
         end
         prunePendingRequests()
         local sUid = tonumber(senderUserId)
+        if not Who.mayGive(sUid) then
+            -- A stranger: decline while trading, so the request does not block the bots. Otherwise leave it to the player.
+            if cfg.running and cfg.autoAccept then
+                respondedRequestIds[requestId] = true
+                hideTradeRequestFrame()
+                task.spawn(sendGameEvent, "MineTradeRespond", false, requestId)
+            end
+            return
+        end
         for i = #pendingRequestQueue, 1, -1 do
             local ex = pendingRequestQueue[i]
             if ex.requestId == requestId or (sUid and ex.senderUserId == sUid) then
@@ -1276,7 +1331,7 @@ function M.init(ctx)
         end
     end)
 
-    -- Watch PS players joining / leaving + Instant 1.5s Partner-Disconnect Watchdog
+    -- Watch players joining / leaving + Instant 1.5s Partner-Disconnect Watchdog
     STATE.connect(Players.PlayerAdded, function()
         updateLiveStatusCard()
     end)
@@ -1325,9 +1380,9 @@ function M.init(ctx)
             stats.currentBatch = 0
             stats.totalBatches = 0
             if remUnret > 0 then
-                setStatus(string.format("Bot @%s left PS (%d unreturned tracked) — Scanning next...", tostring(leavingPlr.Name), remUnret))
+                setStatus(string.format("Bot @%s left (%d units not returned yet) — looking for the next bot...", tostring(leavingPlr.Name), remUnret))
             else
-                setStatus(string.format("Bot @%s left PS — Scanning for next bot...", tostring(leavingPlr.Name)))
+                setStatus(string.format("Bot @%s left — looking for the next bot...", tostring(leavingPlr.Name)))
             end
         else
             updateLiveStatusCard()
@@ -1375,7 +1430,7 @@ function M.init(ctx)
 
     local function executeOneIndexBatch(targetPlayer, zoneSpanLabel, batch, batchNum, totalBatches, token)
         local function isStillValid()
-            return STATE.alive() and cfg.running and runToken == token and targetPlayer.Parent ~= nil
+            return STATE.alive() and cfg.running and runToken == token and targetPlayer.Parent ~= nil and Who.allowed(targetPlayer.UserId)
         end
 
         local batchLabel = string.format("Batch %d/%d", batchNum, math.max(batchNum, totalBatches))
@@ -1434,7 +1489,7 @@ function M.init(ctx)
                 local waited = math.floor(os.clock() - since)
                 local hint = ""
                 if waited >= BOT_WAIT_HINT_SEC then
-                    hint = string.format(" (%ds). Set Target Username in the SDK to: %s", waited, LocalPlayer.Name)
+                    hint = string.format(" (%ds). Main username on the bot must be: %s", waited, LocalPlayer.Name)
                 end
                 setStatus(string.format("[%s] Waiting for %s: %s%s", batchLabel, formatPlayerTag(targetPlayer), tostring(botReason), hint))
                 return "wait"
@@ -1464,7 +1519,7 @@ function M.init(ctx)
         if not isStillValid() then return "stopped" end
         if not (currentSession and currentSession.PartnerUserId == targetPlayer.UserId) then
             botWaitSince[targetPlayer.UserId] = botWaitSince[targetPlayer.UserId] or os.clock()
-            setStatus(string.format("[%s] Bot did not accept. SDK Target Username must be: %s", batchLabel, LocalPlayer.Name))
+            setStatus(string.format("[%s] Bot did not accept. Main username on the bot must be: %s", batchLabel, LocalPlayer.Name))
             return "timeout"
         end
 
@@ -1581,12 +1636,12 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Main Auto Detect PS Ping-Pong Loop
+    -- Main Ping-Pong Loop
     -- =========================================================================
-    local function pickNextBotInPS(orderedZones)
+    local function pickNextBot(orderedZones)
         local bots = {}
         local skipped = {}
-        for _, p in ipairs(getOtherPlayersInServer()) do
+        for _, p in ipairs(Who.here()) do
             local since = botWaitSince[p.UserId]
             if since and (os.clock() - since) >= BOT_SKIP_AFTER_SEC then
                 botSkipUntil[p.UserId] = os.clock() + BOT_SKIP_FOR_SEC
@@ -1604,7 +1659,7 @@ function M.init(ctx)
         -- 1. Keep current locked bot if still in server
         if stats.activeBotUserId then
             local cur = findPlayerByUserId(stats.activeBotUserId)
-            if cur then
+            if cur and Who.allowed(cur.UserId) then
                 return cur
             end
             stats.activeBotUserId = nil
@@ -1618,7 +1673,7 @@ function M.init(ctx)
                 return p
             end
         end
-        -- 3. Fallback: any bot still in PS (so we can receive its return / items)
+        -- 3. Fallback: any chosen bot still here (so we can receive its return / items)
         if #bots > 0 then
             stats.activeBotUserId = bots[1].UserId
             stats.activeBotName = formatPlayerTag(bots[1])
@@ -1640,11 +1695,14 @@ function M.init(ctx)
                 local orderedZones = getOrderedSelectedZones()
                 local ready, readyErr = isTradingReady()
 
-                if #orderedZones == 0 then
+                if not cfg.everyone and #cfg.bots == 0 then
+                    setStatus("Waiting — choose your bots in the Bots card first.")
+                    task.wait(1.0)
+                elseif #orderedZones == 0 then
                     stats.currentZoneLabel = "-"
                     stats.currentBatch = 0
                     stats.totalBatches = 0
-                    setStatus("Waiting — Select at least 1 Zone (Z1-Z16) to start.")
+                    setStatus("Waiting — select at least 1 zone on the Index page.")
                     task.wait(1.5)
                 elseif not ready then
                     setStatus("Paused — " .. tostring(readyErr))
@@ -1658,28 +1716,33 @@ function M.init(ctx)
                         lastIncomingSnapshot = nil
                         sendGameEvent("MineTradeCancel", staleSid)
                     end
-                    setStatus("In active trade — Receiving return / bot items...")
+                    if currentSession and not Who.mayGive(currentSession.PartnerUserId) then
+                        setStatus("A trade with a player who is not one of your bots is open. Close it to continue.")
+                    else
+                        setStatus("In active trade — Receiving return / bot items...")
+                    end
                     task.wait(0.4)
                 elseif #pendingRequestQueue > 0 and cfg.autoAccept then
                     -- Always prioritize accepting incoming return / item trade from bot
                     tryAutoAcceptPendingRequest()
                     task.wait(0.5)
                 else
-                    local bot = pickNextBotInPS(orderedZones)
+                    local bot = pickNextBot(orderedZones)
                     if not bot then
                         stats.activeBotUserId = nil
                         stats.activeBotName = "None (Waiting)"
                         stats.currentZoneLabel = "-"
                         stats.currentBatch = 0
                         stats.totalBatches = 0
-                        setStatus("Waiting for bot to join Private Server...")
-                        task.wait(2.0)
+                        setStatus(cfg.everyone and "Waiting for a bot to join this server..."
+                            or string.format("Waiting for your bots to join this server (%d chosen)...", #cfg.bots))
+                        task.wait(1.0)
                     else
                         if lastBotUid ~= bot.UserId then
                             lastBotUid = bot.UserId
                             completedBatchesForBot = 0
                             consecutiveFails = 0
-                            queueNotify("Auto Detect (PS)", "Locked onto bot: " .. formatPlayerTag(bot), 3)
+                            queueNotify("Bot Found", "Trading with " .. formatPlayerTag(bot), 3)
                         end
 
                         -- Pack up to 8 eligible Index units across ALL selected zones (Cross-Zone 8-Slot Batch Packing)
@@ -1751,7 +1814,8 @@ function M.init(ctx)
                             elseif outcome == "incoming_handled" then
                                 task.wait(0.5)
                             elseif outcome == "stopped" then
-                                break
+                                -- Stopped, or this bot left or was removed from the list: then the next one is picked
+                                task.wait(0.3)
                             elseif outcome == "wait" then
                                 task.wait(1.5)
                             else
@@ -1783,7 +1847,7 @@ function M.init(ctx)
     end
 
     -- =========================================================================
-    -- Anti-AFK (Prevents 20m Idle Kick While Running PS Trade Queue)
+    -- Anti-AFK (Prevents 20m Idle Kick While Waiting For Bots)
     -- =========================================================================
     STATE.connect(LocalPlayer.Idled, function()
         if not STATE.alive() or not cfg.antiAfk or not VirtualUser then
@@ -1820,6 +1884,104 @@ function M.init(ctx)
     local setTile = Kit.tiles(tradePage, {
         { "sent", "Units Sent" }, { "returned", "Returned", "good" }, { "items", "Items Received" }, { "bots", "Bots Done" },
     })
+    -- Bots: tap a player in this server or type usernames
+    Who.card = Kit.card(tradePage, "Bots", "users")
+    function Who.changed()
+        saveLocalTradeConfig()
+        Who.dirty, hudDirty = true, true
+        local uid = stats.activeBotUserId
+        if uid and not Who.allowed(uid) then
+            stats.activeBotUserId = nil
+            stats.activeBotName = "None (Waiting)"
+        end
+        -- An open trade with a removed bot ends now, unless it only gives units back
+        local s = currentSession
+        if s and (s.Stage == "negotiate" or s.Stage == "confirm") and not (isSendingBatch and Who.allowed or Who.mayGive)(s.PartnerUserId) then
+            task.spawn(sendGameEvent, "MineTradeCancel", s.SessionId)
+        end
+    end
+    function Who.toggle(name)
+        local i = Who.find(name)
+        if i then
+            table.remove(cfg.bots, i)
+            local p = Players:FindFirstChild(name)
+            local held = p and countUnreturnedUnits(p.UserId) or 0
+            if held > 0 then
+                queueNotify("Bot Removed", string.format("@%s still holds %d of your units. Returns from this bot are still accepted.", name, held), 6)
+            end
+        else
+            table.insert(cfg.bots, name)
+        end
+        Who.changed()
+    end
+    Kit.paragraph(Who.card.body, "Units go only to the bots you choose here, so public servers are safe. Your choice is saved.", 14, "muted")
+    Who.mode = Kit.segment(Who.card.body, "Trade With", nil, {
+        { value = "chosen", label = "Chosen Bots" }, { value = "all", label = "Everyone Here" },
+    }, "chosen", function(value)
+        if value ~= "all" then
+            cfg.everyone = false
+            Who.changed()
+            return
+        end
+        Who.mode:Set("chosen", false)
+        Shell.confirm("Trade with everyone here?", "Your units are sent to every player in this server. Use this only in your own private server. It switches off when the script restarts.", "Trade With Everyone", function()
+            cfg.everyone = true
+            Who.mode:Set("all", false)
+            Who.changed()
+        end)
+    end)
+    Who.field = Kit.input(Who.card.body, "Add by Username", "The @username, not the display name. Separate several names with a comma or space.", "", "Username of your bot", function(text)
+        local wrong, added = {}, false
+        for word in string.gmatch(text, "[^%s,;]+") do
+            local name = word:gsub("^@", "")
+            if not name:match("^[%w_]+$") or #name < 3 or #name > 20 then
+                table.insert(wrong, word)
+            elseif string.lower(name) == string.lower(LocalPlayer.Name) then
+                queueNotify("Not Added", "That is this account. Enter the username of a bot.", 5)
+            elseif not Who.find(name) then
+                table.insert(cfg.bots, name)
+                added = true
+            end
+        end
+        Who.field.Text = ""
+        if #wrong > 0 then
+            queueNotify("Not Added", "Not a username: " .. table.concat(wrong, ", "), 5)
+        end
+        if added then Who.changed() end
+    end)
+    Who.empty = Kit.label(Who.card.body, "No other player is here yet. You can still type the username.", 14, "muted")
+    function Who.list()
+        Who.dirty = false
+        if Who.holder then
+            Who.holder:Destroy()
+            Who.holder = nil
+        end
+        local here, options = {}, {}
+        for _, p in ipairs(getOtherPlayersInServer()) do
+            here[string.lower(p.Name)] = p.Name
+        end
+        for _, name in ipairs(cfg.bots) do
+            local real = here[string.lower(name)]
+            table.insert(options, { value = real or name, label = real or (name .. " (not here)") })
+        end
+        local others = {}
+        for key, name in pairs(here) do
+            if not Who.find(key) then table.insert(others, name) end
+        end
+        table.sort(others)
+        for _, name in ipairs(others) do
+            table.insert(options, { value = name, label = name })
+        end
+        Who.empty.Visible = #options == 0
+        if #options > 0 then
+            local _, holder = Kit.chips(Who.card.body, options, function(name) return Who.find(name) ~= nil end, Who.toggle)
+            Who.holder = holder
+        end
+    end
+    Who.list()
+    STATE.connect(Players.PlayerAdded, function() Who.dirty, hudDirty = true, true end)
+    STATE.connect(Players.PlayerRemoving, function() task.defer(function() Who.dirty, hudDirty = true, true end) end)
+
     local liveCard = Kit.card(tradePage, "Current Trade", "activity")
     local setBot = Kit.line(liveCard.body, "Bot")
     local setZone = Kit.line(liveCard.body, "Zone")
@@ -1828,7 +1990,7 @@ function M.init(ctx)
     local harvestCard = Kit.card(tradePage, "Received From Bots", "inbox")
     local setHarvest = Kit.tiles(harvestCard.body, { { "gems", "Gems" }, { "dice", "Dice" }, { "scrolls", "Scrolls" } }, 3, "back")
     local acceptCard = Kit.card(tradePage)
-    Kit.toggle(acceptCard.body, "Auto Accept, Ready & Confirm", "Accepts Index returns, Gems, Dice and Scrolls from bots in this private server", cfg.autoAccept, function(on)
+    Kit.toggle(acceptCard.body, "Auto Accept, Ready & Confirm", "Accepts Index returns, Gems, Dice and Scrolls from your bots. Requests from other players are declined while Auto Trade is on", cfg.autoAccept, function(on)
         cfg.autoAccept = on
         saveLocalTradeConfig()
         hudDirty = true
@@ -1897,9 +2059,10 @@ function M.init(ctx)
         end
         hudDirty = false
         lastHudFlush = now
+        if Who.dirty then Who.list() end
 
         local isRun = cfg.running == true
-        local bots = #getOtherPlayersInServer()
+        local bots = #Who.here()
         local gems = formatCompactNum(stats.gemsHarvested)
         if not Shell.open then
             Shell.bar(isRun and string.format("Main Trade: %s", tostring(stats.activeBotName)) or "Main Trade off", isRun and "good" or nil, "+" .. gems)
@@ -1920,7 +2083,7 @@ function M.init(ctx)
         setHarvest("gems", "+" .. gems)
         setHarvest("dice", "+" .. stats.diceHarvested)
         setHarvest("scrolls", "+" .. stats.scrollsHarvested)
-        setWallet(bots .. (bots == 1 and " player here" or " players here"), "+" .. gems .. " Gems")
+        setWallet(bots .. (cfg.everyone and " here" or string.format(" of %d bots here", #cfg.bots)), "+" .. gems .. " Gems")
         Shell.navState("trade", isRun and "Running" or "Off", isRun)
         Shell.navState("index", zones > 0 and zones .. (zones == 1 and " zone" or " zones") or "No zones", zones > 0)
         Shell.navState("settings", cfg.antiAfk and "Anti AFK on" or "Anti AFK off", cfg.antiAfk)
