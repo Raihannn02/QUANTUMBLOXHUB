@@ -13,6 +13,15 @@ local ALL_UNITS = config.UnitAmount == "All"
 local BOT_MOVES = config.JoinMode ~= "Received joins Sender"
 local RUN = math.max(1, math.floor(tonumber(config.RunNumber) or 1))
 
+local function subsetOfSet(map, set)
+    for k in pairs(map) do
+        if not set[k] then
+            return false
+        end
+    end
+    return true
+end
+
 local function setOf(list)
     local out = {}
     for _, v in ipairs(type(list) == "table" and list or {}) do
@@ -130,7 +139,9 @@ end
 local m = nil     -- main.json
 local L = nil     -- loans/<uid>.json of the bot being served
 local fails = 0
+local STARTED = api.now()
 local skipLogged = {}
+local sender, senderAt = nil, -math.huge
 F.lent, F.returned, F.itemsMoved = 0, 0, 0
 
 local function saveMain()
@@ -167,6 +178,11 @@ local function loadMain()
     m.no = tonumber(m.no) or math.floor(api.time())
     if type(m.turn) == "table" and m.turn.uid then
         loadLoan(m.turn.uid)
+        if m.next and not L.pending then
+            m.no, m.next = m.next.no, nil
+            m.lastNo, m.lastOk = m.no, false
+            m.plan = nil
+        end
         if m.plan and not L.pending then
             -- The window of a plan that was not saved is gone after a restart
             m.plan = nil
@@ -174,7 +190,7 @@ local function loadMain()
             m.lastOk = type(L.res) == "table" and L.res.no == m.no and L.res.ok == true
         end
     else
-        m.turn, m.plan = nil, nil
+        m.turn, m.plan, m.next = nil, nil, nil
     end
 end
 
@@ -197,7 +213,11 @@ local function endTurn(why)
         m.skips[key] = { n = n, till = math.floor(api.time()) + math.min(900, 120 * n) }
         S.log(string.format("Skipped %s: %s", m.turn.name, why))
     end
-    m.turn, m.plan, L = nil, nil, nil
+    if m.next then
+        m.no = m.next.no
+    end
+    m.turn, m.plan, m.next, L = nil, nil, nil, nil
+    sender, senderAt = nil, -math.huge
     fails = 0
     saveMain()
 end
@@ -270,7 +290,7 @@ local function pickLend(b, back)
     end
     if #lacking > 0 and skipLogged[m.turn.id] ~= #lacking then
         if skipLogged[m.turn.id] == nil then
-            S.log(string.format("Skipped %d units the main account does not own: %s", #lacking, listText(lacking, 8)))
+            S.log(string.format("%d units are not free in the main account's bag (not owned, at work in the mine or locked): %s", #lacking, listText(lacking, 8)))
         end
         skipLogged[m.turn.id] = #lacking
     end
@@ -313,14 +333,24 @@ end
 
 local function closePlan(ok)
     m.lastNo, m.lastOk = m.no, ok
-    m.plan = nil
+    m.plan, m.turn.opened = nil, nil
     m.turn.tradeAt = math.floor(api.time())
+    local nextPlan = m.next
+    m.next = nil
+    if nextPlan then
+        -- Its number is used up either way: the bot may have read it already
+        m.no = nextPlan.no
+        if ok and nextPlan.turn == m.turn.id and nextPlan.after == m.lastNo then
+            m.plan = nextPlan
+            S.setCooldown("plan_life", 75)
+            S.cooldowns.trade_request = nil
+        end
+    end
     if ok then
         fails = 0
-        S.setCooldown("next_plan", 0.5)
     else
         fails = fails + 1
-        S.setCooldown("next_plan", math.min(60, 3 * fails))
+        S.setCooldown("next_plan", math.min(60, 2 * fails))
     end
     saveMain()
 end
@@ -333,21 +363,61 @@ local function newPlan(give, get)
     saveMain()
 end
 
+local function planBack(loans, may)
+    local back, slots = {}, 0
+    for k, n in pairs(loans) do
+        if slots < T.MAX_SLOTS and may(k) then
+            back[k] = n
+            slots = slots + 1
+        end
+    end
+    return back, slots
+end
+
+-- While the game saves a trade, write down the one after it: the units just lent go back, new ones come.
+-- The bot uses it only when this trade went through and its Index has every unit in it.
+local function planNext(b)
+    local p, t = L.pending, m.turn
+    if m.next or t.noNext or t.phase ~= "units" or t.kind == "collect" or not m.plan or p.no ~= m.no or type(b) ~= "table" then
+        return
+    end
+    local before, after = L.loans, {}
+    for k, n in pairs(before) do
+        after[k] = n
+    end
+    for k, n in pairs(p.give) do
+        after[k] = (tonumber(after[k]) or 0) + n
+    end
+    for k, n in pairs(p.get) do
+        local left = (tonumber(after[k]) or 0) - n
+        after[k] = left > 0 and left or nil
+    end
+    local stuck = setOf(b.stuck)
+    local back, slots = planBack(after, function(k) return not stuck[k] end)
+    if slots == 0 then
+        return
+    end
+    L.loans = after
+    local ok, give = pcall(pickLend, b, back)
+    L.loans = before
+    m.next = { no = m.no + 1, after = m.no, turn = t.id, give = ok and give or {}, get = back }
+    saveMain()
+end
+
 local function setPhase(phase)
+    if phase == "claim" then
+        S.log(string.format("%s has returned all units (%d lent), it claims its Index rewards now", m.turn.name, tonumber(m.turn.lent) or 0))
+    end
     m.turn.phase = phase
     m.turn.phaseAt = math.floor(api.time())
     saveMain()
 end
 
 local function planUnits(b)
-    local back, slots = {}, 0
-    local reg = setOf(b.reg)
-    for k, n in pairs(L.loans) do
-        if slots < T.MAX_SLOTS and (reg[k] or m.turn.kind == "collect") and not setOf(b.stuck)[k] then
-            back[k] = n
-            slots = slots + 1
-        end
-    end
+    local reg, stuck = setOf(b.reg), setOf(b.stuck)
+    local back, slots = planBack(L.loans, function(k)
+        return (reg[k] or m.turn.kind == "collect") and not stuck[k]
+    end)
     local give, lendCount = {}, 0
     if m.turn.kind ~= "collect" then
         give, lendCount = pickLend(b, back)
@@ -392,7 +462,7 @@ local function mainTurn(b)
         local ok = T.settle(L.pending, says)
         if ok == nil then
             status("Finishing the trade")
-            return
+            return planNext(b)
         end
         if ok then
             applyTrade(L.pending)
@@ -409,7 +479,8 @@ local function mainTurn(b)
         local wait = next(L.loans) ~= nil and math.max(1, tonumber(config.WaitForMissingBot) or 10) * 60 or 0
         t.offAt = t.offAt or math.floor(now)
         if now - t.offAt >= wait then
-            return endTurn("offline")
+            -- Right after a start or a move the bot is still loading too: it is served as soon as it is back
+            return endTurn(api.now() - STARTED > 180 and "offline" or nil)
         end
         status(string.format("%s is offline and holds %d units", t.name, S.sum(L.loans)))
         return saveMain()
@@ -451,7 +522,7 @@ local function mainTurn(b)
         status("Trading with " .. t.name)
         if S.session then
             t.opened = true
-            T.drive({ no = m.plan.no, partner = t.uid, give = m.plan.give, get = m.plan.get }, function(pending)
+            T.drive({ no = m.plan.no, partner = t.uid, give = m.plan.give, get = m.plan.get, any = t.phase == "items" }, function(pending)
                 L.pending = pending
                 if saveLoan() then
                     return true
@@ -462,7 +533,14 @@ local function mainTurn(b)
         elseif t.opened or not S.isCooling("plan_life") then
             t.opened = nil
             closePlan(false)
-        elseif b.planNo == m.plan.no then
+        elseif m.plan.after and b.last == m.plan.after and now - (t.tradeAt or now) > 5
+            and next(m.plan.get) ~= nil and not subsetOfSet(m.plan.get, setOf(b.reg)) then
+            -- The Index of the bot needs longer: plan with what it has registered instead
+            t.noNext = true
+            m.plan = nil
+            return saveMain()
+        else
+            -- The bot keeps the request open until it has read the plan, which saves one round of files
             T.request(t.uid)
         end
         return
@@ -491,12 +569,15 @@ local function mainTurn(b)
             return status("Waiting for " .. t.name)
         end
         planUnits(b)
-    elseif t.phase == "claim" then
+        return
+    end
+    if t.phase == "claim" then
         status(t.name .. " claims its Index rewards")
         if b.claim == t.id or now - (t.phaseAt or now) > 900 then
             setPhase("items")
         end
-    elseif t.phase == "items" then
+    end
+    if t.phase == "items" then
         status("Collecting items from " .. t.name)
         if b.itemsReady == t.id then
             if type(b.items) == "table" and next(b.items) ~= nil then
@@ -521,7 +602,11 @@ function F.mainStep()
     end
     T.answer(nil)
     if m.turn then
-        local b = Q.readSender(m.turn.uid)
+        if api.now() - senderAt >= 0.45 then
+            senderAt = api.now()
+            sender = Q.readSender(m.turn.uid)
+        end
+        local b = sender
         mainTurn(b)
         if m.turn then
             Q.writeMain(m)
@@ -546,7 +631,7 @@ function F.mainStep()
     if S.isCooling("pick") then
         return
     end
-    S.setCooldown("pick", 4)
+    S.setCooldown("pick", 2)
     local senders = Q.listSenders()
     local b, waiting, done = Q.pick(senders, m, RUN)
     m.waiting, m.done = waiting, done
@@ -584,6 +669,7 @@ local holdFor = 0
 local claimTries = {}
 local claimQuietAt = nil
 local itemsAt = nil
+local claimedAt = -math.huge
 
 local function saveMe()
     return Q.writeSender(S.userId(), me)
@@ -677,7 +763,7 @@ local function claimStep()
             end
         end
     end
-    local open = false
+    local open, sent = false, 0
     for _, cat in ipairs(DATA.CATEGORIES) do
         local claimed = type(mg.IndexRewards) == "table" and mg.IndexRewards[cat.key] or nil
         for _, tier in ipairs(cat.tiers) do
@@ -688,10 +774,12 @@ local function claimStep()
                     if not (type(got) == "table" and got["R" .. i] == true)
                         and (S.claimRefused[sig] or 0) < 3 and (claimTries[sig] or 0) < 5 then
                         open = true
-                        if not S.isCooling("claim:" .. sig) and not S.isCooling("claim") then
-                            S.setCooldown("claim", 0.6)
+                        if sent < 5 and not S.claimWait and not S.isCooling("claim:" .. sig) then
+                            if sent > 0 then
+                                api.wait(S.claimGap)
+                            end
+                            sent = sent + 1
                             S.setCooldown("claim:" .. sig, 6)
-                            S.claimWait = false
                             claimTries[sig] = (claimTries[sig] or 0) + 1
                             S.sendGameEvent("MineIndexClaim", cat.key, tier.key, i)
                         end
@@ -723,6 +811,12 @@ local function itemOffer()
             me.goal[name] = amount > 0 and math.min(have, amount) or have
         end
     end
+    if me.goalOld then
+        me.goalOld = nil
+        for _, name in ipairs(amount == 0 and list or {}) do
+            me.goal[name] = (tonumber(me.sent[name]) or 0) + T.have(name)
+        end
+    end
     local out, slots = {}, 0
     for _, name in ipairs(list) do
         local left = math.min(T.have(name), (tonumber(me.goal[name]) or 0) - (tonumber(me.sent[name]) or 0))
@@ -735,6 +829,43 @@ local function itemOffer()
     return out
 end
 
+local function offerItems(turnId)
+    me.items = itemOffer()
+    if next(me.items) == nil and claimStep() then
+        -- Units found meanwhile opened one more reward: claim it and send what it gives too
+        claimedAt = api.now()
+        me.goalOld = true
+        return
+    end
+    if next(me.items) == nil then
+        local kept = {}
+        for name, n in pairs(me.goal) do
+            if T.isRefused(name) and n > (tonumber(me.sent[name]) or 0) then
+                table.insert(kept, name)
+            end
+        end
+        table.sort(kept)
+        if #kept > 0 then
+            S.log("The game does not let these items be traded, they stay here: " .. listText(kept, 8))
+            if next(me.sent) == nil and (tonumber(me.itemFails) or 0) < 2 then
+                me.itemFails = (tonumber(me.itemFails) or 0) + 1
+                me.fail, me.why = turnId, "the game accepted none of its items"
+                return
+            end
+        end
+    end
+    me.itemsReady = turnId
+end
+
+local function itemText(items)
+    local out = {}
+    for k, n in pairs(items) do
+        table.insert(out, S.formatCompact(n) .. " " .. k)
+    end
+    table.sort(out)
+    return table.concat(out, ", ")
+end
+
 local function subsetOf(a, b)
     for k, n in pairs(a or {}) do
         if (tonumber((b or {})[k]) or 0) < n then
@@ -744,14 +875,39 @@ local function subsetOf(a, b)
     return true
 end
 
+-- Units out with this bot. After a trade the bot knows the new list before the main account has written it.
+local function myLoans(main)
+    local r = me.res
+    if type(r) == "table" and r.ok and type(r.loans) == "table" and r.turn == main.turn.id and r.no > (tonumber(main.lastNo) or 0) then
+        return r.loans
+    end
+    return type(main.loans) == "table" and main.loans or {}
+end
+
+local function loansAfter(main, p)
+    local out = {}
+    for k, n in pairs(myLoans(main)) do
+        out[k] = n
+    end
+    for k, n in pairs(p.get) do
+        out[k] = (tonumber(out[k]) or 0) + n
+    end
+    for k, n in pairs(p.give) do
+        local left = (tonumber(out[k]) or 0) - n
+        out[k] = left > 0 and left or nil
+    end
+    return out
+end
+
 local function botTurn(main)
     local t = main.turn
     if me.turnId ~= t.id then
         me.turnId, me.fail, me.why, me.join, me.claim, me.itemsReady, me.items = t.id, nil, nil, nil, nil, nil, nil
+        T.refused = {}
         me.state = "serving"
         claimTries, claimQuietAt, itemsAt = {}, nil, nil
         S.claimRefused = {}
-        S.log("My turn")
+        S.log("My turn: units first, then the Index rewards, then the items")
     end
     local here = S.isHere(main.uid)
     if not here and not S.session then
@@ -776,7 +932,7 @@ local function botTurn(main)
         return
     end
     me.join = nil
-    local loans = type(main.loans) == "table" and main.loans or {}
+    local loans = myLoans(main)
     updateIndex(loans)
     if (tonumber(main.lastNo) or 0) > (tonumber(me.last) or 0) then
         -- That trade did not happen here, so offer afresh
@@ -785,16 +941,25 @@ local function botTurn(main)
     end
 
     local plan = main.plan
+    local ahead = main.next
+    if type(ahead) == "table" and ahead.after == me.last and type(me.res) == "table" and me.res.no == ahead.after and me.res.ok then
+        plan = ahead
+    end
     if type(plan) == "table" and plan.turn == t.id and (tonumber(plan.no) or 0) > (tonumber(me.last) or 0) then
         local mine = t.phase == "items" and me.items or loans
         if not subsetOf(plan.get, mine) then
             status("Waiting for the main account")
             return
         end
+        if plan.after and not S.session and not subsetOfSet(plan.get, setOf(me.reg)) then
+            me.planNo = nil
+            status("Waiting for the Index to register the units")
+            return
+        end
         me.planNo = plan.no
         status(next(plan.give) ~= nil and "Receiving units" or (t.phase == "items" and "Sending items" or "Returning units"))
         if S.session then
-            T.drive({ no = plan.no, partner = main.uid, give = plan.get, get = plan.give }, function(pending)
+            T.drive({ no = plan.no, partner = main.uid, give = plan.get, get = plan.give, drop = t.phase == "items" }, function(pending)
                 pending.items = t.phase == "items" or nil
                 me.pending = pending
                 if saveMe() then
@@ -838,8 +1003,10 @@ local function botTurn(main)
                 claimQuietAt = nil
             else
                 claimQuietAt = claimQuietAt or api.now()
-                if api.now() - claimQuietAt >= 5 then
+                if api.now() - claimQuietAt >= 2 then
                     me.claim = t.id
+                    -- Everything is claimed: the items go in the same message
+                    offerItems(t.id)
                     S.log(string.format("Claimed %d Index rewards", S.indexClaimed))
                 end
             end
@@ -847,9 +1014,8 @@ local function botTurn(main)
     elseif t.phase == "items" then
         status("Sending items")
         itemsAt = itemsAt or api.now()
-        if api.now() - itemsAt >= 3 then
-            me.items = itemOffer()
-            me.itemsReady = t.id
+        if me.itemsReady ~= t.id and api.now() - claimedAt >= 2 and (me.claim == t.id or api.now() - itemsAt >= 3) then
+            offerItems(t.id)
         end
     elseif t.phase == "close" then
         status("Finishing")
@@ -883,13 +1049,15 @@ function F.botStep()
         loadMe()
     end
     local serving = mainFile and mainFile.turn and mainFile.turn.uid == S.userId()
-    if not S.isCooling("read_main") then
-        S.setCooldown("read_main", serving and 1 or 5)
+    -- A trade request says that the main account has just written something
+    if not S.isCooling("read_main") or (mainFile and T.asked(mainFile.uid) and not S.isCooling("read_asked")) then
+        S.setCooldown("read_asked", 0.3)
+        S.setCooldown("read_main", serving and 0.45 or 2)
         mainFile = Q.readMain() or mainFile
         serving = mainFile and mainFile.turn and mainFile.turn.uid == S.userId()
     end
     local main = mainFile
-    T.answer(serving and me.planNo ~= nil and not me.pending and main.uid or nil)
+    T.answer(serving and me.planNo ~= nil and not me.pending and main.uid or nil, main and main.uid or nil)
 
     if me.pending then
         local says = nil
@@ -906,11 +1074,14 @@ function F.botStep()
                 me.sent[k] = (tonumber(me.sent[k]) or 0) + n
                 F.itemsMoved = F.itemsMoved + n
             end
-            S.log("Sent items to the main account")
+            S.log("Sent to the main account: " .. itemText(me.pending.give))
         elseif ok then
             F.lent, F.returned = F.lent + S.sum(me.pending.get), F.returned + S.sum(me.pending.give)
         end
         me.res = { no = me.pending.no, ok = ok }
+        if ok and serving and not me.pending.items then
+            me.res.loans, me.res.turn = loansAfter(main, me.pending), main.turn.id
+        end
         me.last = math.max(tonumber(me.last) or 0, me.pending.no)
         me.pending, me.planNo, me.itemsReady = nil, nil, nil
         return saveMe()
@@ -960,6 +1131,17 @@ function F.step()
         return F.mainStep()
     end
     return F.botStep()
+end
+
+-- Seconds until the next step: quick while a bot is being served, slow while waiting
+function F.pace()
+    if S.session or S.attr("MineTradeSettling") == true then
+        return 0.2
+    end
+    if m and m.turn or mainFile and mainFile.turn and mainFile.turn.uid == S.userId() then
+        return 0.3
+    end
+    return 0.8
 end
 
 function F.numbers()

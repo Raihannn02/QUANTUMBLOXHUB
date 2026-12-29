@@ -31,6 +31,8 @@ M.closed = {}
 M.requests = {}
 
 M.claimWait = false
+M.claimGap = 0.35
+M.editGap = 0.26
 M.claimRefused = {}
 M.indexClaimed = 0
 
@@ -258,6 +260,19 @@ local function unwrapWireRefs(val, depth)
     return val
 end
 
+-- The window can name these by the account's data field instead of the item
+local ITEM_NAME = { EnchantDice = "Enchanted Dice", SummonScrolls = "Summon Scroll", Tokens = "Credits" }
+local function offerNames(tbl)
+    if type(tbl) ~= "table" then
+        return tbl
+    end
+    local out = {}
+    for k, v in pairs(tbl) do
+        out[ITEM_NAME[k] or k] = v
+    end
+    return out
+end
+
 local function offerSig(tbl)
     local parts = {}
     for k, v in pairs(type(tbl) == "table" and tbl or {}) do
@@ -398,6 +413,7 @@ function M.bindRemotes()
                 if M.closed[tostring(s.SessionId)] then
                     return
                 end
+                s.Give, s.Get, s.Receive = offerNames(s.Give), offerNames(s.Get), offerNames(s.Receive)
                 local now = api.now()
                 if not M.session or M.session.SessionId ~= s.SessionId then
                     M.sessionOpenedAt = now
@@ -459,6 +475,7 @@ function M.bindRemotes()
                     end
                 elseif res.wait == true then
                     M.claimWait = true
+                    M.claimGap = math.min(1.2, M.claimGap * 1.5)
                     M.setCooldown("claim:" .. sig, 5)
                 else
                     M.claimRefused[sig] = (M.claimRefused[sig] or 0) + 1
@@ -476,7 +493,8 @@ function M.sendGameEvent(eventName, ...)
     end
     local now = api.now()
     local slotAt = math.max(now, evNextSlotAt)
-    local spacing = (tostring(eventName):sub(1, 9) == "MineTrade") and 0.18 or 0.22
+    -- Item edits sent closer together than this can get lost
+    local spacing = eventName == "MineTradeSetItem" and M.editGap or (tostring(eventName):sub(1, 9) == "MineTrade") and 0.18 or 0.22
     evNextSlotAt = slotAt + spacing
     local waitDur = slotAt - now
     if waitDur > 0.01 then

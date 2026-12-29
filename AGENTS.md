@@ -40,7 +40,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine/              # My Anime Mine Farm SDK (v15.2 — 1.0 Tab / Power-Gate Anti-Stuck Z1-Z16, Equip-Before-Sell, Lv 50/200 Caps, M1-M13 Cash Mutation, 100% Rewards, TradeStatus — 0 Trade)
 │   ├── my-anime-mine-kaitun/       # My Anime Mine Kaitun SDK (v2.1.3 — Activity log, sells & takes the chest every 40s, defaults in DATA.KAITUN, Auto Z1 to newest zone, new zones detected from MineConfig Zone{n}Active, purchase planner in planner.lua, setting: MaxDamageLevel 70 — 0 Trade)
 │   ├── my-anime-mine-trade/        # My Anime Mine Dedicated Trade SDK (v11.2 — UserId Target Match, 2-Way 8-Slot Swap, Crew Lock Guard, Smart Index Claim, 1-by-1 PS Queue, Auto Leave, 1.0 Tab)
-│   ├── my-anime-mine-index/        # My Anime Mine Index SDK (v1.0.3 — Complete Index: main lends units to one bot at a time; queue.lua = shared files with one writer each, trade.lua = exact-plan trades settled by inventory change)
+│   ├── my-anime-mine-index/        # My Anime Mine Index SDK (v1.1.0 — Complete Index: main lends units to one bot at a time; queue.lua = shared files with one writer each, trade.lua = exact-plan trades settled by inventory change)
 │   ├── anime-pixel-legends/        # Anime Pixel Legends Native SDK (v11.2 — sdk.json, main.lua, state.lua, data.lua, features.lua)
 │   └── anime-pixel-legends-kaitun/ # Anime Pixel Legends Kaitun SDK (v2.4.2 — 3-Pillar Secret Hunter, Auto Open Guild + Tavern, Online Codes Cache, ScytheMaw Stat, 0-Gem Awakening & SellPetsUpTo, 1.0 Tab)
 ├── assets/

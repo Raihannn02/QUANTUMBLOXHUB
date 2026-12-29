@@ -85,7 +85,7 @@ local function updateStats()
     S.setInfo(string.format("Lent %d | Back %d | Out %d | Claimed %d", n.lent, n.returned, n.out, S.indexClaimed))
 end
 
-S.log("v1.0.3 started as " .. (F.role == "Main" and "the main account" or "a bot"))
+S.log("v1.1.0 started as " .. (F.role == "Main" and "the main account" or "a bot"))
 S.phase = "Loading the account data"
 pcall(updateStats)
 while not (S.dataReady and S.handshakeDone) do
@@ -109,6 +109,6 @@ while not S.finished do
         lastPruneAt = now
         pcall(S.pruneCooldowns)
     end
-    api.wait(0.8)
+    api.wait(F.pace())
 end
 pcall(updateStats)
