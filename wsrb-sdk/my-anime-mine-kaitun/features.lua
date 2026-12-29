@@ -203,8 +203,19 @@ local function travelToSellStand()
     return nearTarget()
 end
 
+-- The plots stand right beside the Hub, so the distance to the Hub cannot tell them apart.
+-- The last trip decides instead; standing at the Sell Stand means the way back did not work.
+local function isOnPlot()
+    if S.location ~= "plot" or isParkedAtSellStand() then
+        return false
+    end
+    local ok, inHub = pcall(api.get_attribute, S.lp, "MineInTradeHub")
+    return not (ok and inHub == true)
+end
+
 function F.goToPlot()
     S.setCooldown("go_plot", 20)
+    S.location = "plot"
     S.sendGameEvent("MineTeleport", "Plot")
     S.travelSettledAt = api.now() + 1.5
 end
@@ -332,6 +343,7 @@ local function runSellPass()
     pcall(api.hold_session, "selling ores", 20)
     S.setStatus("Selling Ores & Bag")
     S.log(string.format("Going to the Sell Stand with %s items", S.formatNumber(totalBefore)))
+    S.location = "hub"
     local okReach = travelToSellStand()
     if okReach then
         local cashBefore = S.getMoney()
@@ -354,7 +366,7 @@ local function runSellPass()
             S.lastSellSuccessAt = api.now()
             api.remember("qbx_last_sell_ts", tostring(math.floor(api.time())))
             S.setStat("OresSold", S.oresSoldCount)
-            S.log(string.format("Sold %s items for $%s, cash $%s. Back to the plot", S.formatNumber(soldDelta), S.formatNumber(math.max(0, cashAfter - cashBefore)), S.formatNumber(cashAfter)))
+            S.log(string.format("Sold everything for $%s, cash $%s. Back to the plot", S.formatNumber(math.max(0, cashAfter - cashBefore)), S.formatNumber(cashAfter)))
         else
             S.log("The Sell Stand did not take the items, trying again later")
         end
@@ -1057,7 +1069,7 @@ function F.stepFast()
     if S.licenseRevoked or not (S.handshakeDone and S.dataReady) or S.sellTravelActive then
         return
     end
-    if (S.travelSettledAt or 0) > api.now() or isInsideHubRegion() then
+    if (S.travelSettledAt or 0) > api.now() or not isOnPlot() then
         return
     end
     local mg = S.getMineGame()
@@ -1152,9 +1164,9 @@ function F.stepSlow()
         end
     end
 
-    -- Mining and tapping happen on the plot: leave the Hub when a join or a trip ended there.
-    if not S.sellTravelActive and not S.isCooling("go_plot") and isInsideHubRegion() then
-        S.log("Returning to the plot")
+    -- Mining and tapping happen on the plot: go there after a join and when a trip ended elsewhere.
+    if not S.sellTravelActive and not S.isCooling("go_plot") and not isOnPlot() then
+        S.log("Going to the plot")
         F.goToPlot()
     end
 
@@ -1162,6 +1174,42 @@ function F.stepSlow()
     P.unlockZones()
     P.spend()
     P.learnZone()
+
+    -- A new account owns no miner and earns nothing until it has one: its free scrolls fill the empty slots.
+    if mg.TutorialDone == true and not S.isCooling("starter_summon") then
+        S.setCooldown("starter_summon", 15)
+        local function minerCount(g)
+            local n = 0
+            for _, hv in pairs(type(g.Holders) == "table" and g.Holders or {}) do
+                if type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                    n = n + 1
+                end
+            end
+            return n
+        end
+        local g = S.getMineGame()
+        local open = S.getZoneNum(g) == 1 and (tonumber(g.MinerSlots) or 5) - minerCount(g) or 0
+        for _ = 1, math.min(5, open) do
+            g = S.getMineGame()
+            local scrolls = math.floor(tonumber(g.SummonScrolls) or 0)
+            local gems = tonumber(g.Gems) or 0
+            if scrolls < 1 then
+                break
+            end
+            S.sendGameEvent("MineSummon", 1)
+            api.wait(0.8)
+            g = S.getMineGame()
+            local left = math.floor(tonumber(g.SummonScrolls) or 0)
+            if left >= scrolls or (tonumber(g.Gems) or 0) < gems then
+                -- Refused, or paid with Gems: never again this session
+                S.setCooldown("starter_summon", left >= scrolls and (tonumber(g.Gems) or 0) >= gems and 120 or math.huge)
+                break
+            end
+            S.log(string.format("Used a free scroll for a first miner, %d left", left))
+            S.sendGameEvent("MineEquipBest")
+            api.wait(0.5)
+        end
+    end
 
     -- Roll Enchanted Dice until one enchant of the target tier or better is owned
     if mg.TutorialDone == true and not S.isCooling("roll_enchant") then
@@ -1267,6 +1315,9 @@ function F.stepSlow()
         end
         local _, progress = F.formatZoneProgressStatus(g)
         local rate = P.incomeRate and P.incomeRate > 0 and string.format(" (+$%s/min)", S.formatNumber(P.incomeRate * 60)) or ""
+        if miners == 0 then
+            S.log(string.format("No miners yet: tapping rocks by hand (%d rocks on the plot, %d scrolls)", #S.getMyPlotNodes(), math.floor(tonumber(g.SummonScrolls) or 0)))
+        end
         S.log(string.format("Mining Zone %d with %d miners | progress %s | cash $%s%s | %d taps", P.highestZone(g), miners, progress, S.formatNumber(S.getMoney()), rate, S.tapCount))
     end
 end

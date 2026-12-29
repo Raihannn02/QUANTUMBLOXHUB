@@ -126,6 +126,8 @@ function M.log(text)
 end
 
 M.tapCount = 0
+-- "plot" or "hub": where the last trip went; nil until the first one after a join.
+M.location = nil
 -- What the bot is working towards, shown behind the zone progress in the status column.
 M.activity = ""
 

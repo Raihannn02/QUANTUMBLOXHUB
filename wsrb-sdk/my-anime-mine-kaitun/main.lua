@@ -193,7 +193,7 @@ end
 S.setStat("License", "Active")
 S.setStat("HealthStatus", "Healthy")
 S.setStatus("Syncing game data...")
-S.log("v2.1 started, loading the account data")
+S.log("v2.1.1 started, loading the account data")
 
 -- 3. Wait for Server Readiness (Workspace.CanLoad + RequestData.JoinHandlerReady) Before Handshake
 api.spawn(function()
