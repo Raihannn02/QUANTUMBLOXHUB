@@ -1,0 +1,427 @@
+{
+  "sdk": 1,
+  "name": "QUANTUMBLOXHUB My Anime Mine — Complete Index",
+  "places": [
+    79389059854988
+  ],
+  "start": "player",
+  "sections": [
+    {
+      "title": "License & Accounts",
+      "help": "Run the main account and all bots in this one folder. The account named Main Username lends its units, every other account is a bot. Trading needs the newest zone unlocked on every account."
+    },
+    {
+      "title": "Index Units",
+      "help": "Units the main account lends to each bot. Every unit it lends comes back on the next trade after the Index has it."
+    },
+    {
+      "title": "Items",
+      "help": "After all units are back and all Index rewards are claimed, each bot sends these items to the main account."
+    }
+  ],
+  "settings": [
+    {
+      "key": "LicenseKey",
+      "label": "License Key",
+      "kind": "secret",
+      "section": "License & Server",
+      "help": "Your redeemed QUANTUMBLOXHUB license key (QBH-XXXX-XXXX-XXXX)."
+    },
+    {
+      "key": "MainUsername",
+      "label": "Main Username",
+      "kind": "text",
+      "format": "username",
+      "default": "",
+      "section": "License & Accounts",
+      "help": "@username of the main account (not the display name). It must run in this folder."
+    },
+    {
+      "key": "JoinMode",
+      "label": "Join Mode",
+      "kind": "choice",
+      "options": [
+        "Sender joins Received",
+        "Received joins Sender"
+      ],
+      "default": "Sender joins Received",
+      "section": "License & Accounts",
+      "help": "Sender = bot, Received = main account. Only the bot whose turn it is joins, or is joined."
+    },
+    {
+      "key": "IndexZones",
+      "label": "Index Zones",
+      "kind": "set",
+      "options": [
+        "Z1",
+        "Z2",
+        "Z3",
+        "Z4",
+        "Z5",
+        "Z6",
+        "Z7",
+        "Z8",
+        "Z9",
+        "Z10",
+        "Z11",
+        "Z12",
+        "Z13",
+        "Z14",
+        "Z15",
+        "Z16",
+        "Z17"
+      ],
+      "default": [],
+      "section": "Index Units",
+      "help": "Empty = all zones. Limited, Exclusive and Scaled units have their own Index and ignore this."
+    },
+    {
+      "key": "IndexTiers",
+      "label": "Index Tiers",
+      "kind": "set",
+      "options": [
+        "Common",
+        "Uncommon",
+        "Rare",
+        "Epic",
+        "Legendary",
+        "Mythical",
+        "Exotic",
+        "Limited",
+        "Exclusive",
+        "Scaled"
+      ],
+      "default": [
+        "Mythical",
+        "Exotic",
+        "Limited"
+      ],
+      "section": "Index Units",
+      "help": "Empty = all tiers."
+    },
+    {
+      "key": "UnitAmount",
+      "label": "Unit Amount",
+      "kind": "choice",
+      "options": [
+        "1 per unit",
+        "All"
+      ],
+      "default": "1 per unit",
+      "section": "Index Units",
+      "help": "One copy is enough for the Index."
+    },
+    {
+      "key": "OnlyMissing",
+      "label": "Only Missing Units",
+      "kind": "toggle",
+      "default": true,
+      "section": "Index Units",
+      "help": "Lends only units the bot does not have in its Index yet."
+    },
+    {
+      "key": "ItemsToSend",
+      "label": "Items To Send",
+      "kind": "set",
+      "options": [
+        "Enchanted Dice",
+        "Summon Scroll",
+        "Gems",
+        "Character Luck Potion",
+        "Character Luck Potion II",
+        "Enchant Luck Potion",
+        "Mythic Luck Potion",
+        "Mutation Luck Potion I",
+        "Mutation Luck Potion II",
+        "Mutation Luck Potion III",
+        "Haste Potion",
+        "Haste Potion II",
+        "Ore Elixir",
+        "Ore Elixir II",
+        "Ore Elixir III",
+        "Unearth Elixir",
+        "Unearth Elixir II",
+        "Diamondbound Charm",
+        "Ace Key",
+        "Food Key",
+        "Gear Key",
+        "Godly Dice"
+      ],
+      "default": [
+        "Enchanted Dice",
+        "Summon Scroll",
+        "Gems"
+      ],
+      "section": "Items"
+    },
+    {
+      "key": "ItemAmount",
+      "label": "Item Amount (0 = All)",
+      "kind": "number",
+      "min": 0,
+      "max": 10000000,
+      "step": 1,
+      "default": 0,
+      "section": "Items"
+    },
+    {
+      "key": "WaitForMissingBot",
+      "label": "Wait For Missing Bot (minutes)",
+      "kind": "number",
+      "min": 1,
+      "max": 120,
+      "step": 1,
+      "default": 10,
+      "section": "License & Accounts",
+      "help": "How long the main account waits for a bot that went offline while holding units. After that it serves the next bot and collects the units when the bot returns."
+    },
+    {
+      "key": "FinishWhenDone",
+      "label": "Finish When Done",
+      "kind": "toggle",
+      "default": false,
+      "section": "License & Accounts",
+      "help": "A finished bot ends its session. Needs Folder setup -> Finished accounts go to."
+    },
+    {
+      "key": "RunNumber",
+      "label": "Run Number",
+      "kind": "number",
+      "min": 1,
+      "max": 9999,
+      "step": 1,
+      "default": 1,
+      "section": "License & Accounts",
+      "help": "Change it to serve all bots again."
+    }
+  ],
+  "stats": [
+    {
+      "name": "License",
+      "numeric": false
+    },
+    {
+      "name": "Role",
+      "numeric": false
+    },
+    {
+      "name": "Phase",
+      "numeric": false
+    },
+    {
+      "name": "Partner",
+      "numeric": false
+    },
+    {
+      "name": "Queue",
+      "numeric": true
+    },
+    {
+      "name": "BotsDone",
+      "numeric": true
+    },
+    {
+      "name": "UnitsLent",
+      "numeric": true
+    },
+    {
+      "name": "UnitsReturned",
+      "numeric": true
+    },
+    {
+      "name": "UnitsOut",
+      "numeric": true
+    },
+    {
+      "name": "Missing",
+      "numeric": true
+    },
+    {
+      "name": "IndexClaimed",
+      "numeric": true
+    },
+    {
+      "name": "ItemsSent",
+      "numeric": true
+    },
+    {
+      "name": "Gems",
+      "numeric": true
+    },
+    {
+      "name": "Dice",
+      "numeric": true
+    },
+    {
+      "name": "Scrolls",
+      "numeric": true
+    },
+    {
+      "name": "LastError",
+      "numeric": false
+    }
+  ],
+  "retain": [
+    {
+      "keep": [
+        "LocalPlayer"
+      ],
+      "props": [
+        "UserId"
+      ],
+      "attributes": true
+    },
+    {
+      "keep": [
+        "Players",
+        "*"
+      ],
+      "class": "Player",
+      "props": [
+        "UserId"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "GamestateEvent"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSync"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ClientStateSyncV2"
+      ]
+    },
+    {
+      "keep": [
+        "Workspace",
+        "CanLoad"
+      ],
+      "props": [
+        "Value"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "ConfirmLoad"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "PlayerClientLoaded"
+      ]
+    },
+    {
+      "keep": [
+        "ReplicatedStorage",
+        "Remotes",
+        "RequestData"
+      ],
+      "attributes": true
+    }
+  ],
+  "track": {
+    "columns": [
+      "Role",
+      "Phase",
+      "Partner",
+      "Missing",
+      "IndexClaimed",
+      "ItemsSent"
+    ],
+    "theme": {
+      "colors": {
+        "bg": "#060c12",
+        "card": "#0b151e",
+        "text": "#ecfdf5",
+        "muted": "#86a89c",
+        "accent": "#10b981",
+        "line": "#17302a",
+        "good": "#34d399",
+        "warn": "#fbbf24",
+        "bad": "#f87171",
+        "c1": "#10b981",
+        "c2": "#38bdf8",
+        "c3": "#a78bfa",
+        "c4": "#fbbf24"
+      },
+      "font": "sans",
+      "cards": "outline",
+      "pattern": "grid",
+      "radius": 12,
+      "gap": 12
+    },
+    "view": [
+      {
+        "type": "grid",
+        "columns": 5,
+        "items": [
+          {
+            "type": "stat",
+            "label": "Bots Done",
+            "value": "sum(BotsDone)",
+            "sub": "{sum(Queue)|int} in the queue",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Units Lent",
+            "value": "sum(UnitsLent)",
+            "sub": "{sum(UnitsReturned)|int} returned",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Units Out Now",
+            "value": "sum(UnitsOut)",
+            "sub": "With the bot being served",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Index Rewards",
+            "value": "sum(IndexClaimed)",
+            "sub": "Claimed by all bots",
+            "format": "int"
+          },
+          {
+            "type": "stat",
+            "label": "Items Sent",
+            "value": "sum(ItemsSent)",
+            "sub": "To the main account",
+            "format": "int"
+          }
+        ]
+      },
+      {
+        "type": "table",
+        "title": "Accounts",
+        "stats": [
+          "Role",
+          "Phase",
+          "Partner",
+          "Missing",
+          "IndexClaimed",
+          "ItemsSent"
+        ],
+        "sort": "IndexClaimed",
+        "order": "desc",
+        "limit": 50
+      }
+    ]
+  }
+}
