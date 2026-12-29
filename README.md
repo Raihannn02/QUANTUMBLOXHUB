@@ -29,7 +29,7 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 ### Dedicated Per-Map Executor Endpoints
 - **My Anime Mine — Farm (`v2.9.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine`
 - **My Anime Mine — Main Acc Trade (PS) (`v1.4.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Auto Detect Player PS, Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
-- **My Anime Mine — Bot Trade (PS) (`v1.0.1`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
+- **My Anime Mine — Bot Trade (PS) (`v1.0.2`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
 - **Anime Pixel Legends (`v1.4.0`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
 
 ---
@@ -100,7 +100,7 @@ QUANTUMBLOXHUB/
 │   ├── toilet-tower-defense.lua    # Toilet Tower Defense (disabled)
 │   ├── my-anime-mine.lua           # My Anime Mine (v2.9.0 — Farm)
 │   ├── my-anime-mine-main-trade.lua # My Anime Mine (v1.4.0 — Main Acc Trade PS, Cross-Zone 8-Slot + 2-Way Swap)
-│   ├── my-anime-mine-bot-trade.lua # My Anime Mine (v1.0.1 — Bot Trade PS, 4-Phase Harvest)
+│   ├── my-anime-mine-bot-trade.lua # My Anime Mine (v1.0.2 — Bot Trade PS, 4-Phase Harvest)
 │   └── anime-pixel-legends.lua     # Anime Pixel Legends (v1.4.0)
 ├── wsrb-sdk/                       # [Track B] Isolated Cloud Native SDK bundles (wsrb.org / farm.zeropoint.to)
 │   ├── my-anime-mine/              # Farm SDK v15 (1.0 tab, power-gate anti-stuck Z1-Z16, equip-before-sell, Lv 50/200 caps, M1-M13 mutation, 100% rewards, TradeStatus)
