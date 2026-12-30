@@ -9,7 +9,7 @@ Modular multi-map Roblox automation suite for **Windows and mobile executors**, 
 | Track | Where it runs | Status |
 | :--- | :--- | :--- |
 | **Executor** (`main.lua`, `core/*`, `games/<slug>.lua`) | Windows (`Real`, `Wave`, `AWP`, etc.) and Android (`Arceus X`, `Delta`, `Codex`, etc.) | Available |
-| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system | In development |
+| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system in `universal/*` | Testing: My Anime Mine Kaitun (`v1.0.0`) |
 
 The Cloud SDK (`wsrb-sdk/*`) was discontinued and removed on 2026-12-30.
 
@@ -28,6 +28,17 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 - **My Anime Mine — Main Acc Trade (`v1.6.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-main-trade` *(Dedicated In-Game Native HUD, Bots chosen by tap or username (private and public servers), Cross-Zone 8-Slot Index Packing, Simultaneous 2-Way Swap, Exact Harvest Counter, zero items sent from Main Acc)*
 - **My Anime Mine — Bot Trade (PS) (`v1.1.0`):** `https://quantumbloxhub.my.id/api/loader/my-anime-mine-bot-trade` *(Runs on the bot account: Index Ping-Pong, Claim Index Rewards, Send Items, Auto Leave — configured in the In-Game HUD)*
 - **Anime Pixel Legends (`v1.5.0`):** `https://quantumbloxhub.my.id/api/loader/anime-pixel-legends`
+
+---
+
+## Track B — Universal Script (Testing)
+
+**My Anime Mine — Kaitun (`v1.0.0`)** plays a fresh account from the unfinished tutorial to the newest zone. Zones the game adds later are read from the game itself. It needs a platform that runs plain Roblox scripts; on WSRB that is a Universal folder, not an SDK folder.
+
+```lua
+_G.KaitunConfig = { MaxDamageLevel = 70 } -- optional, 0 = no limit
+loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine-kaitun"))()
+```
 
 ---
 
