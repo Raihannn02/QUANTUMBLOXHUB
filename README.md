@@ -9,7 +9,7 @@ Modular multi-map Roblox automation suite for **Windows and mobile executors**, 
 | Track | Where it runs | Status |
 | :--- | :--- | :--- |
 | **Executor** (`main.lua`, `core/*`, `games/<slug>.lua`) | Windows (`Real`, `Wave`, `AWP`, etc.) and Android (`Arceus X`, `Delta`, `Codex`, etc.) | Available |
-| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system in `universal/*` | Testing: My Anime Mine Kaitun (`v1.0.0`) |
+| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system in `universal/*` | Available: My Anime Mine Kaitun (`v1.0.0`) |
 
 The Cloud SDK (`wsrb-sdk/*`) was discontinued and removed on 2026-12-30.
 
@@ -31,7 +31,7 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 
 ---
 
-## Track B — Universal Script (Testing)
+## Track B — Universal Script
 
 **My Anime Mine — Kaitun (`v1.0.0`)** plays a fresh account from the unfinished tutorial to the newest zone. Zones the game adds later are read from the game itself. It needs a platform that runs plain Roblox scripts; on WSRB that is a Universal folder, not an SDK folder.
 
@@ -48,10 +48,9 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine-k
 - **Responsive Multi-Tab & Mobile Ready:** Starts cleanly in compact/minimized mode on narrow viewports so multi-tab Android instances are never obstructed, and scales smoothly on desktop via `UIScale` + `ViewportSize`.
 - **Pure-Executor HUD Bridge (Adonis-Safe):** Updates FPS, Ping, Session Runtime, and 6-Tile Player Stats without `hookmetamethod` / `__namecall`.
 
-### 2. Web Dashboard (`quantumbloxhub.my.id` — `v3.2.0`)
-- **Loaders:** Executor loader lines, visible only to the Owner and Admins (Discord sign-in).
-- **Development:** The stage of the Universal Script, visible to the Owner and Admins.
-- **Changelogs:** Every website and executor release.
+### 2. Web Dashboard (`quantumbloxhub.my.id` — `v3.3.0`)
+- **Loaders:** Executor and Universal loader lines, visible only to the Owner and Admins (Discord sign-in).
+- **Changelogs:** Every website, executor and Universal release.
 - **Performance (Owner):** Response times, storage and sign-in.
 - Scripts do not report to the website; settings live in the HUD.
 - **Official Asset Registry:** 835 official *My Anime Mine* item & unit icons via `/api/roblox/asset-icon` with automatic variant normalization.

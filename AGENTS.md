@@ -13,12 +13,12 @@ Cloud SDK (`wsrb-sdk/*`) sudah dihentikan dan dihapus dari repo ini dan dari web
   - Loader lama yang masih berisi `_G.qbh_key` tetap jalan; key-nya diabaikan. Tidak ada lagi `WSRB Universal`.
   - Dikontrol sepenuhnya dari **HUD di dalam game** (`core/hud.lua` + `core/settings.lua`; pengaturan disimpan per akun di `qbh_settings_<gameId>_<UserId>.json`, skrip tidak menerima `remoteConfig` dari server).
   - **Tidak melapor ke website.** `core/telemetry.lua` hanya membaca FPS & ping untuk HUD; `registerProvider`, `onVersionSync`, `pushEvent`, dan `pushNow` adalah fungsi kosong yang tetap ada karena dipanggil modul game.
-- **Track B — Universal Script (dalam pengembangan):**
+- **Track B — Universal Script:**
   - Untuk cloud farm seperti ZeroFarm (`farm.zeropoint.to`) dan WSRB (`wsrb.org`), dengan sistem berbeda dari Track A. Kodenya ada di `universal/*`, satu file mandiri per script (tanpa `core/*`, tanpa HUD).
-  - `universal/my-anime-mine-kaitun.lua` (v1.0.0, tahap Testing): akun fresh yang belum selesai tutorial sampai zona terbaru. Butuh lingkungan yang punya `game` (di WSRB pakai folder Universal, bukan SDK).
+  - `universal/my-anime-mine-kaitun.lua` (v1.0.0, dirilis 2026-12-30): akun fresh yang belum selesai tutorial sampai zona terbaru. Butuh lingkungan yang punya `game` (di WSRB pakai folder Universal, bukan SDK).
   - Harga, research, pickaxe, dan unit dibaca langsung dari `MineConfig`, `Items`, dan `AscenderOdds` saat berjalan, jadi zona baru tidak perlu update script. Tabel Z1-Z17 di dalam file hanya cadangan bila platform tidak bisa membuka modul game.
   - Loader: `https://quantumbloxhub.my.id/api/loader/my-anime-mine-kaitun`.
-  - Tahapnya terlihat oleh Admin di halaman Development website (`src/lib/development.ts` di repo website). Perbarui di sana saat tahapnya berubah.
+  - Loadernya tampil di halaman Loaders website (`src/lib/loaders.ts`), rilisnya di Changelogs dengan jenis `universal`.
 
 ```text
 QUANTUMBLOXHUB/
@@ -39,7 +39,7 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.1.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.5.0 — In-Game HUD Settings)
 ├── universal/                      # [Track B] Script cloud farm, satu file mandiri per script
-│   └── my-anime-mine-kaitun.lua    # My Anime Mine Universal Kaitun (v1.0.0 — Testing)
+│   └── my-anime-mine-kaitun.lua    # My Anime Mine Universal Kaitun (v1.0.0)
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, track isolation, security & verification rules
@@ -63,13 +63,13 @@ QUANTUMBLOXHUB/
      - **Check Availability First (Zero Spam):** Seluruh otomatisasi (`Auto Buy Selected Pickaxes`, `Auto Equip Best Miners`, `Auto Upgrade`, `Auto Roll Until Target`, `Auto Take Chest`, `Auto Claim Index Rewards`, `Auto Sell`, `Smart Trial`) wajib memverifikasi ketersediaan/stok/syarat terlebih dahulu sebelum mengirim event dan menerapkan cooldown/backoff bila gagal atau *sold out*.
      - Memanggil fungsi `ModuleScript` game menurunkan Luau thread identity ke `2` (`LocalScript`), sehingga pembaruan GUI pada thread yang sama gagal (`lacking capability Plugin`). Gunakan **Pure-Executor HUD Bridge** (simpan state di tabel/variabel Lua biasa dan flush hanya pada `RunService.RenderStepped` murni executor).
 
-3. **Website (`https://quantumbloxhub.my.id` — `v3.2.0`):**
-   - Repo `QUANTUMBLOXHUB-WEBSITE`; aturan lengkapnya ada di `AGENTS.md` repo itu. Halaman: Home, Loaders (Owner & Admin), Development (Owner & Admin), Changelogs, Performance (Owner), Settings.
+3. **Website (`https://quantumbloxhub.my.id` — `v3.3.0`):**
+   - Repo `QUANTUMBLOXHUB-WEBSITE`; aturan lengkapnya ada di `AGENTS.md` repo itu. Halaman: Home, Loaders (Owner & Admin), Changelogs, Performance (Owner), Settings.
    - Versi skrip yang tampil di website berasal dari `src/lib/changelogs.ts`.
    - Hitungan bot, health tiers, dan remote control sudah dihapus. Jangan menambahkannya lagi tanpa permintaan Owner.
 
 4. **Otorisasi & Keamanan:**
-   - **Peran:** Owner/Dev (`Discord ID 1144616822969217184` / `QBH_OWNER_DISCORD_IDS`) membuka semuanya. Admin (`1220158172174618674`) membuka loader dan halaman Development. Member hanya melihat changelog.
+   - **Peran:** Owner/Dev (`Discord ID 1144616822969217184` / `QBH_OWNER_DISCORD_IDS`) membuka semuanya. Admin (`1220158172174618674`) membuka halaman Loaders. Member hanya melihat changelog.
    - **Tanpa License Key (sejak 2026-12-29):** Skrip ini privat, jadi sistem lisensi dihapus dari executor dan website. Jangan menambahkannya lagi tanpa permintaan Owner. `POST /api/licenses/verify` wajib tetap ada dan menjawab `REVOKED` dengan pesannya, supaya file SDK lama yang masih memakai lisensi berhenti. Data lisensi dan data bot lama di storage tidak boleh dihapus tanpa izin Owner.
    - **Zero Secret Leakage:** Dilarang keras menyimpan, mencetak, atau men-commit API key (`WSRB_API_KEY`, `GITHUB_STORAGE_TOKEN`, token, atau secret) di source code Lua, client bundle, log publik, maupun response.
 
