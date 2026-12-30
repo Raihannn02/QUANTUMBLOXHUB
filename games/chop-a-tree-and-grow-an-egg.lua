@@ -133,8 +133,17 @@ function Logic.splitMutations(raw)
     return list
 end
 
+-- Ukuran Giant mencapai batas yang diatur di filter
+function Logic.isBig(giant, filter)
+    return filter.giant ~= nil and (tonumber(giant) or 0) >= filter.giant.min
+end
+
 -- types/mutations berupa set {[nama]=true}. Set kosong selalu berarti tidak ada yang cocok.
-function Logic.matches(fruit, mutations, filter)
+-- Bila filter punya aturan Giant, fruit sebesar itu hanya mengikuti saklarnya, apa pun jenis dan mutasinya.
+function Logic.matches(fruit, mutations, filter, giant)
+    if Logic.isBig(giant, filter) then
+        return filter.giant.on == true
+    end
     if not filter.types[fruit] then
         return false
     end
@@ -438,8 +447,8 @@ local function setupConfig(A)
         walkToTarget = true,
         points = { mode = "Amount", amount = "", keep = "" },
         choco = { mode = "Amount", amount = "", keep = "" },
-        trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "" },
-        sell = { types = {}, mutations = {}, walk = false },
+        trade = { types = {}, mutations = {}, match = "Exact", quantity = "1", custom = "", giant = { on = false, min = 800 } },
+        sell = { types = {}, mutations = {}, walk = false, giant = { on = false, min = 800 } },
         delete = { types = {}, mutations = {}, match = "Exact", protect = true },
         webhook = { enabled = true, url = "" },
         autoReady = true,
@@ -749,7 +758,7 @@ local function setupData(A)
         return item ~= nil
             and item.secured and not item.locked and not item.quest
             and item.fruit ~= "Meteor Fruit"
-            and Logic.matches(item.fruit, item.mutations, filter)
+            and Logic.matches(item.fruit, item.mutations, filter, item.giant)
             and not A.lockedByOther(item.uid, owner)
     end
 
@@ -761,11 +770,15 @@ local function setupData(A)
             for _, tool in ipairs(backpack:GetChildren()) do
                 local item = A.describe(tool)
                 if item and A.usable(item, filter, owner) then
+                    item.big = Logic.isBig(item.giant, filter)
                     table.insert(list, item)
                 end
             end
         end
         table.sort(list, function(a, b)
+            if a.big ~= b.big then
+                return a.big
+            end
             local ka = Logic.comboLabel(a.fruit, a.mutations, a.giant)
             local kb = Logic.comboLabel(b.fruit, b.mutations, b.giant)
             if ka == kb then
@@ -784,10 +797,14 @@ local function setupData(A)
         return set
     end
     function A.filterOf(section)
-        return { types = toSet(section.types), mutations = toSet(section.mutations), mode = section.match }
+        return { types = toSet(section.types), mutations = toSet(section.mutations), mode = section.match, giant = section.giant }
     end
     function A.filterEmpty(section)
-        return #section.types == 0 or #section.mutations == 0
+        return (#section.types == 0 or #section.mutations == 0) and not (section.giant and section.giant.on)
+    end
+    -- Jumlah Giant di Backpack yang mencapai batas ukuran, lepas dari saklarnya
+    function A.countBig(section, owner)
+        return #A.collect({ types = {}, mutations = {}, giant = { on = true, min = section.giant.min } }, owner)
     end
 
     -- Fruit yang ada di inventory tetapi tidak ada di Config (contoh: Sugarplum) tetap bisa di-trade
@@ -1106,32 +1123,44 @@ local function setupSender(A)
         return total, nil, keep
     end
 
+    -- Hasil: jumlah total, alasan bila gagal, jumlah Giant di dalamnya.
+    -- "How Many" hanya untuk fruit yang dipilih; semua Giant yang cukup besar ditambahkan di atasnya.
     function A.planFruits()
-        if #cfg.trade.types == 0 then
+        local info = cfg.trade
+        if #info.types == 0 and not info.giant.on then
             return nil, "Select at least one Fruit Type"
-        end
-        if #cfg.trade.mutations == 0 then
+        elseif #info.types > 0 and #info.mutations == 0 then
             return nil, "Select at least one Mutation"
         end
-        local available = #A.collect(A.filterOf(cfg.trade), "trade")
-        if available == 0 then
+        local list, big = A.collect(A.filterOf(info), "trade"), 0
+        for _, item in ipairs(list) do
+            big = big + (item.big and 1 or 0)
+        end
+        local regular = #list - big
+        if #info.types == 0 then
+            if big == 0 then
+                return nil, "No fruits at " .. info.giant.min .. "% or bigger"
+            end
+            return big, nil, big
+        end
+        if #list == 0 then
             return nil, "No matching fruits"
         end
-        if cfg.trade.quantity == "All" then
-            return available
+        if info.quantity == "All" then
+            return #list, nil, big
         end
         local wanted = 1
-        if cfg.trade.quantity == "Custom" then
-            local value, bad = Logic.parseAmount(cfg.trade.custom)
+        if info.quantity == "Custom" then
+            local value, bad = Logic.parseAmount(info.custom)
             if not value then
                 return nil, bad
             end
             wanted = value
         end
-        if available < wanted then
-            return nil, string.format("Only %d matching fruits, %d requested", available, wanted)
+        if regular < wanted then
+            return nil, string.format("Only %d matching fruits, %d requested", regular, wanted)
         end
-        return wanted
+        return wanted + big, nil, big
     end
 
     -- ---------- Pengaman kirim ganda ----------
@@ -1192,8 +1221,17 @@ local function setupSender(A)
         end
         local job = A.jobs.fruits
         if job then
-            local list = A.collect(A.filterOf(cfg.trade), "trade")
             local need = math.min(TRADE_MAX_ITEMS, job.total - job.sent)
+            -- Jatah Giant dan fruit biasa dihitung terpisah, jadi yang satu tidak pernah menggantikan yang lain
+            local big = job.giants - job.giantSent
+            local regular = job.total - job.sent - big
+            local list = {}
+            for _, item in ipairs(A.collect(A.filterOf(cfg.trade), "trade")) do
+                if #list < need and (item.big and big or regular) > 0 then
+                    big, regular = big - (item.big and 1 or 0), regular - (item.big and 0 or 1)
+                    table.insert(list, item)
+                end
+            end
             if #list < need then
                 if job.all and #list == 0 then
                     job.finished = true
@@ -1342,6 +1380,9 @@ local function setupSender(A)
         A.stats.batch = A.stats.batch + 1
         for kind, job in pairs(batch.jobs) do
             job.sent = job.sent + (kind == "fruits" and #batch.fruits or batch[kind])
+            for _, item in ipairs(kind == "fruits" and batch.fruits or {}) do
+                job.giantSent = job.giantSent + (item.big and 1 or 0)
+            end
             if active(job) and job.sent >= job.total then
                 A.stopJob(kind, "Finished, " .. Logic.format(job.sent) .. " sent")
             end
@@ -1570,7 +1611,7 @@ local function setupSender(A)
     -- Tidak ada saklar per jenis: yang sudah diisi akan dikirim, yang kosong dilewati
     local function filled(kind)
         if kind == "fruits" then
-            return #cfg.trade.types > 0
+            return #cfg.trade.types > 0 or cfg.trade.giant.on
         end
         local amount = Logic.trim(cfg[kind].amount)
         return cfg[kind].mode == "All" or (amount ~= "" and amount ~= "0")
@@ -1586,21 +1627,21 @@ local function setupSender(A)
     end
     -- Hasil: teks yang akan dikirim, atau nil dan alasannya bila pengaturannya belum benar
     function A.describeSend(kind)
-        local total, why
+        local total, why, giants
         if kind == "fruits" then
-            total, why = A.planFruits()
+            total, why, giants = A.planFruits()
         else
             total, why = A.planCurrency(kind)
         end
         if not total then
             return nil, why
         end
-        return kind == "fruits" and total .. (total == 1 and " fruit" or " fruits") or Logic.format(total) .. " " .. LABELS[kind]
+        return kind == "fruits" and total .. (total == 1 and " fruit" or " fruits") .. (giants > 0 and " (" .. giants .. " giant)" or "") or Logic.format(total) .. " " .. LABELS[kind]
     end
     local function setupKey(kind)
         if kind == "fruits" then
             return table.concat({ table.concat(cfg.trade.types, ","), table.concat(cfg.trade.mutations, ","),
-                cfg.trade.match, cfg.trade.quantity, cfg.trade.custom }, "|")
+                cfg.trade.match, cfg.trade.quantity, cfg.trade.custom, tostring(cfg.trade.giant.on), tostring(cfg.trade.giant.min) }, "|")
         end
         return cfg[kind].mode .. "|" .. cfg[kind].amount
     end
@@ -1608,6 +1649,7 @@ local function setupSender(A)
     local function clearSetup(kind)
         if kind == "fruits" then
             cfg.trade.types, cfg.trade.quantity, cfg.trade.custom = {}, "1", ""
+            cfg.trade.giant.on = false
         else
             cfg[kind].mode, cfg[kind].amount = "Amount", ""
         end
@@ -1708,9 +1750,9 @@ local function setupSender(A)
             return
         end
         for _, kind in ipairs(kinds) do
-            local total, why, keep
+            local total, why, keep, giants
             if kind == "fruits" then
-                total, why = A.planFruits()
+                total, why, giants = A.planFruits()
             else
                 total, why, keep = A.planCurrency(kind)
             end
@@ -1718,7 +1760,7 @@ local function setupSender(A)
                 refuse(LABELS[kind] .. ": " .. tostring(why))
                 return
             end
-            plans[kind] = { total = total, keep = keep or 0 }
+            plans[kind] = { total = total, keep = keep or 0, giants = giants or 0 }
         end
         local warning = not confirmed and A.repeatWarning(plans)
         if warning then
@@ -1740,7 +1782,8 @@ local function setupSender(A)
             A.jobs[kind] = {
                 kind = kind, token = A.tokens[kind], total = plan.total, sent = 0, keep = plan.keep,
                 started = os.clock(), balance = kind ~= "fruits" and A.balance(kind) or 0,
-                all = kind == "fruits" and cfg.trade.quantity == "All",
+                all = kind == "fruits" and (cfg.trade.quantity == "All" or plan.total == plan.giants),
+                giants = plan.giants, giantSent = 0,
             }
             run.jobs[kind], run.keys[kind] = A.jobs[kind], setupKey(kind)
             if kind == "fruits" then
@@ -2027,7 +2070,7 @@ local function setupSeller(A)
             sell.mutations = rest(A.mutationNames, sell.keepMutations)
         end
         for key in pairs(table.clone(sell)) do
-            if key ~= "types" and key ~= "mutations" and key ~= "walk" then
+            if key ~= "types" and key ~= "mutations" and key ~= "walk" and key ~= "giant" then
                 sell[key] = nil
             end
         end
@@ -2302,6 +2345,19 @@ local function setupSeller(A)
             return #prices >= 2 and Logic.median(prices) or nil
         end
 
+        -- Giant tanpa penjual di ukuran ini: pakai ukuran terdekat di bawahnya dengan mutasi yang sama.
+        -- Ukuran penuh (1000%) berkali-kali lipat lebih mahal, jadi tidak pernah ditebak dari ukuran di bawahnya.
+        if item.giant > 100 and item.giant < 1000 then
+            for step = 1, 5 do
+                local price = priceOf(item.fruit, item.mutations, item.giant - step * 10)
+                if failure then
+                    return nil, failure, true
+                elseif price then
+                    return math.floor(price * 1.1), nil, false
+                end
+            end
+        end
+
         local anchor = 0
         for _, name in ipairs(item.mutations) do
             local price = mutationPrice(name)
@@ -2465,7 +2521,7 @@ local function setupSeller(A)
             local view = type(listing.Item) == "table" and listing.Item or {}
             local mutations, price = Logic.splitMutations(view.Mutation), tonumber(listing.Price)
             if view.Kind == "Fruit" and listing.Currency == "Points" and listing.Step == "Open" and price
-                and Logic.matches(view.Name, mutations, rules) then
+                and Logic.matches(view.Name, mutations, rules, view.Giant) then
                 local row = {
                     listing = listing, label = labelOf(view), fruit = view.Name, mutations = mutations,
                     giant = tonumber(view.Giant) or 0, price = price,
@@ -4166,12 +4222,10 @@ local function setupHudInputs(A)
         local texts = make("Frame", { Size = UDim2.new(1, -56, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 }, row)
         Hud.stack(texts, 1)
         Hud.label(texts, title, 15, "text")
-        if desc then
-            Hud.paragraph(texts, desc, 14, "muted")
-        end
+        local note = desc and Hud.paragraph(texts, desc, 14, "muted")
         local object = switchObject(knob(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2) }), value, fn)
         Hud.click(row, function() object:Set(not object.Value) end)
-        object.frame = row
+        object.frame, object.note = row, note
         return object
     end
 
@@ -4551,6 +4605,61 @@ local function addText(A, parent, section, field, title, desc, placeholder)
     return input
 end
 
+-- Pilihan Giant: saklar, batas ukuran, dan jumlah yang dimiliki. Dipakai di Trade dan Auto Sell.
+local function addGiant(A, parent, section, owner, verb)
+    local Hud, make, info = A.Hud, A.Hud.make, section.giant
+    local box = make("Frame", { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Hud.color("raised") }, parent)
+    Hud.corner(box, 10)
+    Hud.pad(box, 13, 9)
+    Hud.stack(box, 9)
+    local toggle, size, count, field
+    local function paint()
+        size.Visible = info.on
+        field.Text = info.min .. "%"
+        Hud.set(toggle.note, "Text", info.on and verb .. " all fruits at " .. info.min .. "% or bigger, any type and mutation"
+            or "Off. Fruits at " .. info.min .. "% or bigger stay in your backpack")
+        Hud.set(count, "Text", A.countBig(section, owner) .. " in your backpack")
+    end
+    toggle = Hud.toggle(box, "Giant Fruits", "", info.on == true, function(on)
+        info.on = on
+        A.save()
+        paint()
+        A.refreshStatus()
+    end)
+    size = make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, box)
+    Hud.label(size, "Minimum Size", 15, "text", nil, { Size = UDim2.new(1, -110, 0, 17) })
+    count = Hud.label(size, "", 14, "accent", nil, { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, -110, 0, 16) })
+    field = make("TextBox", {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(96, 34), BackgroundColor3 = Hud.color("back"),
+        Text = "", TextColor3 = Hud.color("text"), TextSize = 15, ClearTextOnFocus = true, PlaceholderText = "800%", PlaceholderColor3 = Hud.color("faint"),
+        FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.SemiBold),
+    }, size)
+    Hud.corner(field, 9)
+    local edge = Hud.stroke(field, "line")
+    A.STATE.connect(field.Focused, function() edge.Color = Hud.color("accent") end)
+    A.STATE.connect(field.FocusLost, function()
+        edge.Color = Hud.color("line")
+        local text = field.Text:gsub("[%s%%,]", "")
+        local value = text:match("^%d+$") and tonumber(text)
+        if value and value >= 10 and value <= 10000 then
+            info.min = value
+            A.save()
+        elseif text ~= "" then
+            A.STATE.notify("Giant Fruits", "Type a size from 10 to 10000, for example 800", 4)
+        end
+        paint()
+        A.refreshStatus()
+    end)
+    paint()
+    A.bind(function()
+        toggle:Set(info.on == true, false)
+        paint()
+    end)
+    table.insert(A.giantCounts, function()
+        Hud.set(count, "Text", A.countBig(section, owner) .. " in your backpack")
+    end)
+end
+
 -- Target bersama untuk kirim dan terima: klik player di server ini, atau ketik username
 local function buildTargetCard(A, page)
     local cfg, STATE, Hud = A.cfg, A.STATE, A.Hud
@@ -4710,6 +4819,7 @@ local function buildSendPanel(A, parent)
     addChoice(A, body, cfg.trade, "quantity", { "1", "Custom", "All" }, "How Many", "Locked and equipped fruits are always skipped", arrange)
     custom = addText(A, body, cfg.trade, "custom", nil, nil, "Number of fruits")
     arrange()
+    addGiant(A, body, cfg.trade, "trade", "Sends")
 
     local last = #A.binds
     function A.refreshSend()
@@ -4779,7 +4889,7 @@ local function buildSellPage(A)
     local page = Hud.page("sell", "Auto Sell", "store")
     A.toggles.sell = Hud.feature(page, "Auto Sell", "store", function(on)
         if on and A.filterEmpty(sell) then
-            STATE.notify("Auto Sell", "Choose which fruits and mutations to sell first", 4)
+            STATE.notify("Auto Sell", "Choose fruits and mutations, or turn on Giant Fruits", 4)
             A.switchOff("sell", function() return not A.sellOn end)
             return
         end
@@ -4796,6 +4906,7 @@ local function buildSellPage(A)
     local card = Hud.card(page, "What to Sell", "apple")
     A.pickers.sell = Hud.picker(card.body, "Fruits", A.fruits, sell, "types")
     Hud.picker(card.body, "Mutations", A.mutationNames, sell, "mutations")
+    addGiant(A, card.body, sell, "sell", "Sells")
     Hud.paragraph(card.body, "A fruit with several mutations is sold only if all of them are selected. Locked fruits are never sold.", 14, "muted")
 
     Hud.shelf(page, "listings")
@@ -4942,7 +5053,7 @@ end
 
 local function setupUI(A)
     local Hud, cfg = A.Hud, A.cfg
-    A.cards, A.pickers = {}, {}
+    A.cards, A.pickers, A.giantCounts = {}, {}, {}
     buildTradePage(A)
     buildSellPage(A)
     buildDeletePage(A)
@@ -5095,6 +5206,9 @@ local function setupUI(A)
         for _, picker in pairs(A.pickers) do
             picker.counts(counts)
         end
+        for _, refresh in ipairs(A.giantCounts) do
+            refresh()
+        end
     end
 
     local function update()
@@ -5220,7 +5334,7 @@ function M.init(ctx)
     M.active = A
     setupConfig(A)
     setupHudBase(A)
-    setupHudShell(A, ctx.version or "v2.0.2")
+    setupHudShell(A, ctx.version or "v2.1.0")
     setupHudInputs(A)
     setupHudViews(A)
     setupData(A)

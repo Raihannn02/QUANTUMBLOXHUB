@@ -50,7 +50,7 @@ Registry.GAMES = {
     {
         id = "chop-a-tree-and-grow-an-egg",
         name = "Chop a Tree and Grow an Egg",
-        version = "v2.0.2",
+        version = "v2.1.0",
         minimalistHud = true,
         placeIds = { 86473586185495 },
         gameIds = { 10774649708 },
