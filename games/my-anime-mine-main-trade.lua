@@ -1,7 +1,7 @@
 --[[
     QUANTUMBLOXHUB — My Anime Mine: Main Acc Trade (v1.6.0)
     Track A (Windows & Mobile Executor) — Dedicated In-Game UI Module (No Web Remote Control)
-    Companion to Track B Bot Trade SDK (SDK - AM - TRADE v12) for Ping-Pong Trading in private and public servers.
+    Partner of Bot Trade for Ping-Pong Trading in private and public servers.
 
     Key Features:
       - Trades only with the bots you choose (tap a player or type usernames), one by one. Works in public servers.

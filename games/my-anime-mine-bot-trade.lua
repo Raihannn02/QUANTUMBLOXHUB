@@ -1,7 +1,7 @@
 --[[
     QUANTUMBLOXHUB — My Anime Mine: Bot Trade (v1.1.0)
     Track A (Windows & Mobile Executor) — Dedicated In-Game HUD Module (No Web Remote Control)
-    Runs on the BOT account. Partner of Main Acc Trade (PS); same 4-phase flow as the Trade SDK.
+    Runs on the BOT account. Partner of Main Acc Trade (PS).
 
       1. Index Ping-Pong: accepts Index units from the Target and returns every one of them.
       2. Claims the unlocked Index Rewards.
