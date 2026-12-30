@@ -15,8 +15,9 @@ Cloud SDK (`wsrb-sdk/*`) sudah dihentikan dan dihapus dari repo ini dan dari web
   - **Tidak melapor ke website.** `core/telemetry.lua` hanya membaca FPS & ping untuk HUD; `registerProvider`, `onVersionSync`, `pushEvent`, dan `pushNow` adalah fungsi kosong yang tetap ada karena dipanggil modul game.
 - **Track B — Universal Script:**
   - Untuk cloud farm seperti ZeroFarm (`farm.zeropoint.to`) dan WSRB (`wsrb.org`), dengan sistem berbeda dari Track A. Kodenya ada di `universal/*`, satu file mandiri per script (tanpa `core/*`, tanpa HUD).
-  - `universal/my-anime-mine-kaitun.lua` (v1.0.0, dirilis 2026-12-30): akun fresh yang belum selesai tutorial sampai zona terbaru. Butuh lingkungan yang punya `game` (di WSRB pakai folder Universal, bukan SDK).
+  - `universal/my-anime-mine-kaitun.lua` (v1.1.0): akun fresh yang belum selesai tutorial sampai zona terbaru. Butuh lingkungan yang punya `game` (di WSRB pakai folder Universal, bukan SDK).
   - Harga, research, pickaxe, dan unit dibaca langsung dari `MineConfig`, `Items`, dan `AscenderOdds` saat berjalan, jadi zona baru tidak perlu update script. Tabel Z1-Z17 di dalam file hanya cadangan bila platform tidak bisa membuka modul game.
+  - **Mode ringan (poin WSRB):** aktif otomatis bila ada tabel `WService` (atau `LightMode = true`): FPS diturunkan, script/menu/efek/plot lain milik game dibuang. `universal/my-anime-mine-kaitun-wsrb.lua` menambah blok `@wservice.boot` supaya semua itu tidak pernah dimuat; teksnya disalin ke `src/lib/kaitun-boot.ts` di website, ubah keduanya bersama. Bila cash diam, script game dinyalakan lagi (5 menit) atau akun masuk ulang tanpa boost (10 menit).
   - Loader: `https://quantumbloxhub.my.id/api/loader/my-anime-mine-kaitun`.
   - Loadernya tampil di halaman Loaders website (`src/lib/loaders.ts`), rilisnya di Changelogs dengan jenis `universal`.
 
@@ -39,7 +40,8 @@ QUANTUMBLOXHUB/
 │   ├── my-anime-mine-bot-trade.lua # Isolated module: My Anime Mine Bot Trade (v1.1.0 — In-Game Native HUD, bot-side 4-phase harvest to Main Acc)
 │   └── anime-pixel-legends.lua     # Isolated module: Anime Pixel Legends (v1.5.0 — In-Game HUD Settings)
 ├── universal/                      # [Track B] Script cloud farm, satu file mandiri per script
-│   └── my-anime-mine-kaitun.lua    # My Anime Mine Universal Kaitun (v1.0.0)
+│   ├── my-anime-mine-kaitun.lua    # My Anime Mine Universal Kaitun (v1.1.0)
+│   └── my-anime-mine-kaitun-wsrb.lua # Loader yang sama + blok boost WSRB
 ├── assets/
 │   └── logo.png                    # Official QB brand logo (loaded via getcustomasset with safe fallback)
 ├── AGENTS.md                       # Architecture, track isolation, security & verification rules

@@ -9,11 +9,18 @@
     so a zone the game adds later is played with its real numbers. The tables further down (Z1-Z17) are only used
     where a platform cannot open those modules; zones after Z17 are then learned from the server's answers.
 
+    Light mode: on W Service the script lowers the frame rate and removes what the farm does not use (menus, effects,
+    other plots, the game's own scripts), because every account there is paid by its CPU and memory. The file
+    my-anime-mine-kaitun-wsrb.lua next to this one goes further: its boot block keeps those parts from loading at all.
+
     Optional, before the script:
-        _G.KaitunConfig = { MaxDamageLevel = 70 }   -- damage level per miner, 0 = no limit
+        _G.KaitunConfig = {
+            MaxDamageLevel = 70,   -- damage level per miner, 0 = no limit
+            LightMode = true,      -- light mode on other platforms too; false turns it off everywhere
+        }
 ]]
 
-local VERSION = "1.0.0"
+local VERSION = "1.1.0"
 local PLACE_IDS = { [79389059854988] = true }
 local GAME_IDS = { [10740316645] = true }
 
@@ -59,6 +66,15 @@ local userConfig = type(SHARED.KaitunConfig) == "table" and SHARED.KaitunConfig
 local config = {
     MaxDamageLevel = math.clamp(math.floor(tonumber(userConfig.MaxDamageLevel) or 70), 0, 1000),
 }
+
+-- W Service is the only platform with this table.
+local WS = type(WService) == "table" and WService or nil
+local LIGHT = userConfig.LightMode == true or (userConfig.LightMode ~= false and WS ~= nil)
+-- Set by the boot block of my-anime-mine-kaitun-wsrb.lua: no game script runs and only the needed objects exist.
+local BOOSTED = LIGHT and WS ~= nil and SHARED.QBX_KAITUN_BOOST == true
+if LIGHT and type(setfpscap) == "function" then
+    pcall(setfpscap, 15)
+end
 
 if not game:IsLoaded() then
     game.Loaded:Wait()
@@ -1168,7 +1184,7 @@ local S = (function()
             task.wait(0.25)
         end
         local gs
-        for _ = 1, 3 do
+        for _ = 1, BOOSTED and 0 or 3 do
             gs = M.module("GameState")
             if gs then
                 break
@@ -1194,7 +1210,8 @@ local S = (function()
         if not remotes then
             return false
         end
-        M.log("The game's modules cannot be opened here, reading the account data from the sync events")
+        M.log(BOOSTED and "Boosted: reading the account data from the sync events"
+            or "The game's modules cannot be opened here, reading the account data from the sync events")
         M.remoteMode = true
         return bindRemotes(remotes)
     end
@@ -1259,6 +1276,7 @@ local S = (function()
             if humanoid and humanoid.Sit then
                 humanoid.Sit = false
             end
+            M.holdAt = position
             character:PivotTo(CFrame.new(position))
             root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
         end))
@@ -1356,6 +1374,12 @@ local S = (function()
         return {}
     end
 
+    -- The rocks of the own plot, nil while the plot is not there yet.
+    function M.getNodesFolder()
+        M.getMyPlotNodes()
+        return nodesFolder
+    end
+
     -- ------------------------------------------------------------ miners
     function M.parseCharStack(key)
         if type(key) ~= "string" then
@@ -1380,7 +1404,7 @@ local S = (function()
             return info
         end
         local known = DATA.CHARS[name]
-        local items = M.module("Items")
+        local items = not (BOOSTED and known) and M.module("Items") or nil
         local live = nil
         if items and type(items.GetItemData) == "function" then
             local ok, data = pcall(items.GetItemData, name)
@@ -4064,6 +4088,344 @@ local F = (function()
 end)()
 
 -- ============================================================================
+-- Light: the game without everything the farm does not use (cloud farms pay for CPU and memory)
+-- ============================================================================
+local Light = (function()
+    local L = { active = false }
+
+    local Players = game:GetService("Players")
+    local ReplicatedStorage = game:GetService("ReplicatedStorage")
+    local boost = LIGHT and WS and type(WS.boost) == "table" and WS.boost or nil
+
+    local VISUALS = {
+        "ParticleEmitter", "Trail", "Beam", "Smoke", "Fire", "Sparkles", "Highlight", "Decal", "Texture", "Sound",
+        "PointLight", "SpotLight", "SurfaceLight", "SurfaceGui", "BillboardGui", "SurfaceAppearance",
+        "Accessory", "Shirt", "Pants", "ShirtGraphic", "Explosion",
+    }
+    local IS_VISUAL = {}
+    for _, class in ipairs(VISUALS) do
+        IS_VISUAL[class] = true
+    end
+
+    -- Runs a W Service boost function when this platform has it; nothing here depends on the answer.
+    local function call(group, name, ...)
+        local fn = boost and (group and type(boost[group]) == "table" and boost[group][name] or not group and boost[name])
+        if type(fn) ~= "function" then
+            return false
+        end
+        return pcall(fn, ...)
+    end
+
+    -- Every game step costs CPU. Tapping by hand needs a few more of them than watching miners.
+    local fps = 0
+    function L.setFps(value)
+        if LIGHT and value ~= fps and type(setfpscap) == "function" then
+            fps = value
+            pcall(setfpscap, value)
+        end
+    end
+
+    local function destroy(instance)
+        return (pcall(function()
+            instance:Destroy()
+        end))
+    end
+
+    local function inside(instance, keep)
+        for _, parent in ipairs(keep) do
+            if instance == parent or instance:IsDescendantOf(parent) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Big solid parts stay, so the character never falls out of the map.
+    local function isGround(part)
+        if not part.CanCollide then
+            return false
+        end
+        local size = part.Size
+        local x, y, z = size.X, size.Y, size.Z
+        return x * y * z / math.min(x, y, z) >= 150
+    end
+
+    -- Hands the engine a break now and then: a long sweep in one go would freeze the account.
+    local function eachOf(list, step)
+        for i, instance in ipairs(list) do
+            pcall(step, instance)
+            if i % 400 == 0 then
+                task.wait()
+                if not running then
+                    return
+                end
+            end
+        end
+    end
+
+    local stopped, silenced = {}, {}
+    local removed = 0
+
+    local function stopScripts(root)
+        for _, item in ipairs(root and root:GetDescendants() or {}) do
+            pcall(function()
+                if item:IsA("LocalScript") and not item.Disabled then
+                    item.Disabled = true
+                    table.insert(stopped, item)
+                end
+            end)
+        end
+    end
+
+    -- What other players bring along comes back when they respawn or join, so this runs again every minute.
+    local function dropOthers()
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= S.lp and player.Character then
+                removed = removed + (destroy(player.Character) and 1 or 0)
+            end
+        end
+        local nodes = S.getNodesFolder()
+        local mine = nodes and nodes.Parent
+        if mine and mine.Parent then
+            for _, plot in ipairs(mine.Parent:GetChildren()) do
+                if plot ~= mine then
+                    removed = removed + (destroy(plot) and 1 or 0)
+                end
+            end
+        end
+    end
+
+    local function dropWorld()
+        local keep = {}
+        for _, item in pairs({ a = workspace:FindFirstChild("SellStand"), b = S.lp.Character, c = S.getNodesFolder() }) do
+            table.insert(keep, item)
+        end
+        eachOf(workspace:GetDescendants(), function(item)
+            if IS_VISUAL[item.ClassName] then
+                removed = removed + (destroy(item) and 1 or 0)
+            elseif item:IsA("BasePart") and not item:IsA("Terrain") and not isGround(item) and not inside(item, keep) then
+                removed = removed + (destroy(item) and 1 or 0)
+            end
+        end)
+    end
+
+    local CODE = { "LuaSourceContainer", "RemoteEvent", "RemoteFunction", "BindableEvent", "BindableFunction" }
+    local function holdsCode(item)
+        for _, class in ipairs(CODE) do
+            if item:FindFirstChildWhichIsA(class, true) then
+                return true
+            end
+        end
+        return false
+    end
+
+    -- Models, animations and sounds wait here to be shown; the farm only needs the modules and the remotes.
+    local function dropStorage()
+        eachOf(ReplicatedStorage:GetDescendants(), function(item)
+            local useless = IS_VISUAL[item.ClassName] or item:IsA("PVInstance") or item:IsA("Animation")
+                or item:IsA("GuiObject") or item:IsA("LayerCollector")
+            if useless and item.Parent and not holdsCode(item) then
+                removed = removed + (destroy(item) and 1 or 0)
+            end
+        end)
+    end
+
+    local function clearMenus()
+        local menus = S.lp:FindFirstChildOfClass("PlayerGui")
+        for _, item in ipairs(menus and menus:GetChildren() or {}) do
+            removed = removed + (destroy(item) and 1 or 0)
+        end
+        for _, name in ipairs({ "StarterGui", "Lighting", "SoundService" }) do
+            for _, item in ipairs(game:GetService(name):GetChildren()) do
+                removed = removed + (destroy(item) and 1 or 0)
+            end
+        end
+    end
+
+    -- Modules of the game keep running every frame after their scripts are stopped. Only on W Service: on a normal
+    -- executor these lists also hold parts of Roblox itself.
+    local function silenceFrames()
+        if not WS or type(getconnections) ~= "function" then
+            return
+        end
+        local RunService = game:GetService("RunService")
+        for _, name in ipairs({ "RenderStepped", "Heartbeat", "Stepped", "PreRender", "PreAnimation", "PreSimulation", "PostSimulation" }) do
+            pcall(function()
+                for _, connection in ipairs(getconnections(RunService[name])) do
+                    if pcall(function() connection:Disable() end) then
+                        table.insert(silenced, connection)
+                    end
+                end
+            end)
+        end
+    end
+
+    -- Gives the game its scripts back. What was removed from the world stays away until the next join.
+    local function restore()
+        call("scripts", "gate", { allow = { "*" } })
+        for _, connection in ipairs(silenced) do
+            pcall(function() connection:Enable() end)
+        end
+        for _, item in ipairs(stopped) do
+            pcall(function() item.Disabled = false end)
+        end
+        stopped, silenced = {}, {}
+    end
+
+    local lastMoney, moneyAt = nil, os.clock()
+
+    -- Selling changes the cash about every 40 seconds. When it stands still for long, something needed is missing.
+    local function stuckFor()
+        local money = S.getMoney()
+        if money ~= lastMoney then
+            lastMoney, moneyAt = money, os.clock()
+        end
+        return os.clock() - moneyAt
+    end
+
+    -- W Service only: the next join runs without the boot block for half an hour.
+    function L.leaveBoost(reason)
+        S.log(reason .. ": joining again without the boost")
+        call(nil, "memo", "plain " .. tostring(math.floor(os.time() + 1800)))
+        pcall(function()
+            game:GetService("TeleportService"):Teleport(game.PlaceId, S.lp)
+        end)
+    end
+
+    -- Without a map there is no floor. The character is held where the server or the script last put it.
+    local function holdCharacter()
+        table.insert(connections, game:GetService("RunService").Heartbeat:Connect(function()
+            local character = S.lp.Character
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if not root then
+                S.holdAt = nil
+                return
+            end
+            local at, hold = root.Position, S.holdAt
+            if not hold or math.abs(at.X - hold.X) > 6 or math.abs(at.Z - hold.Z) > 6 or at.Y - hold.Y > 6 then
+                S.holdAt = at
+            else
+                character:PivotTo(CFrame.new(hold))
+            end
+            root.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
+        end))
+    end
+
+    if BOOSTED then
+        holdCharacter()
+    end
+
+    -- The boot block cannot know the player or the plot, so its list is made smaller here.
+    local function narrowBoost()
+        local nodes = S.getNodesFolder()
+        local plot = nodes and nodes.Parent
+        if not plot then
+            return
+        end
+        local plotPath = "Workspace.MineWorld.Plots"
+        if not plot.Name:find("[%.%*]") then
+            plotPath = plotPath .. "." .. plot.Name
+        end
+        call("world", "only", {
+            "Players." .. S.lp.Name, "Workspace." .. S.lp.Name,
+            "ReplicatedStorage.Modules", "ReplicatedStorage.Remotes",
+            "Workspace.CanLoad", "Workspace.SellStand", plotPath,
+        })
+    end
+
+    local function report()
+        local parts = {}
+        pcall(function()
+            table.insert(parts, string.format("Lua memory %d MB", math.floor(gcinfo() / 1024)))
+        end)
+        local ok, stats = call(nil, "stats")
+        if ok and type(stats) == "table" then
+            table.insert(parts, string.format("CPU %.1f%% of a core", tonumber(stats.sessionCpu) or 0))
+            table.insert(parts, string.format("%d objects", tonumber(stats.nodes) or 0))
+        end
+        if #parts > 0 then
+            S.log("Light mode: " .. table.concat(parts, ", "))
+        end
+    end
+
+    function L.start()
+        if not LIGHT then
+            return
+        end
+        task.spawn(function()
+            -- The game finishes loading first, and the plot has to be known before anything is removed.
+            local deadline = os.clock() + 60
+            task.wait(15)
+            while running and not S.getNodesFolder() and os.clock() < deadline do
+                task.wait(1)
+            end
+            if not running then
+                return
+            end
+            S.module("MineConfig")
+            if BOOSTED then
+                local ok, err = pcall(narrowBoost)
+                if not ok then
+                    S.log("Light mode error: " .. tostring(err))
+                end
+            else
+                -- An account that once stood still without the game's scripts keeps them for a day.
+                local keepScripts = S.unix() - (tonumber(S.recall("light_scripts_ts")) or 0) < 86400
+                if not keepScripts then
+                    call("scripts", "gate", {})
+                    for _, root in ipairs({ S.lp, S.lp.Character or false, game:GetService("ReplicatedFirst"), workspace }) do
+                        if root then
+                            pcall(stopScripts, root)
+                        end
+                    end
+                    silenceFrames()
+                end
+                call("world", "drop", { classes = VISUALS })
+                call("remotes", "mute", true)
+                for _, step in ipairs({ dropOthers, dropWorld, dropStorage, clearMenus }) do
+                    if running then
+                        pcall(step)
+                        task.wait(0.2)
+                    end
+                end
+                S.log(string.format("Light mode: removed %d objects, stopped %d game scripts", removed, #stopped))
+            end
+            call(nil, "gc")
+            L.active = true
+            lastMoney, moneyAt = nil, os.clock()
+            task.wait(60)
+            local nextReport = 0
+            while running do
+                if os.clock() >= nextReport then
+                    nextReport = os.clock() + 600
+                    report()
+                end
+                local still = stuckFor()
+                if BOOSTED then
+                    if still > 600 then
+                        moneyAt = os.clock()
+                        L.leaveBoost("No income for 10 minutes")
+                    end
+                else
+                    if still > 300 and #stopped > 0 then
+                        S.remember("light_scripts_ts", tostring(math.floor(S.unix())))
+                        S.log("No income for 5 minutes, starting the game's own scripts again")
+                        restore()
+                    end
+                    pcall(dropOthers)
+                    if #stopped > 0 and S.lp.Character then
+                        pcall(stopScripts, S.lp.Character)
+                    end
+                end
+                task.wait(60)
+            end
+        end)
+    end
+
+    return L
+end)()
+
+-- ============================================================================
 -- Start
 -- ============================================================================
 S.log("Universal Kaitun v" .. VERSION .. " started")
@@ -4078,6 +4440,9 @@ local readyDeadline = os.clock() + 120
 while running and not S.isReady() do
     if os.clock() > readyDeadline then
         readyDeadline = os.clock() + 120
+        if BOOSTED then
+            Light.leaveBoost("No account data after 2 minutes")
+        end
         S.log("The game has not sent the account data yet, still waiting")
     end
     task.wait(0.25)
@@ -4144,6 +4509,7 @@ pcall(function()
     end))
 end)
 
+Light.start()
 loop("Status", 20, updateStats)
 -- Tapping is the whole income until the five miner spots of Zone 1 are filled, so it is twice as fast there.
 loop("Tap", DATA.KAITUN.TAP_EVERY / 2, function()
@@ -4151,6 +4517,9 @@ loop("Tap", DATA.KAITUN.TAP_EVERY / 2, function()
     local crew = 0
     for _ in pairs(type(mg.Holders) == "table" and mg.Holders or {}) do
         crew = crew + 1
+    end
+    if Light.active then
+        Light.setFps(crew >= 5 and 5 or 10)
     end
     F.stepFast()
     if crew >= 5 then

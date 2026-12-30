@@ -9,7 +9,7 @@ Modular multi-map Roblox automation suite for **Windows and mobile executors**, 
 | Track | Where it runs | Status |
 | :--- | :--- | :--- |
 | **Executor** (`main.lua`, `core/*`, `games/<slug>.lua`) | Windows (`Real`, `Wave`, `AWP`, etc.) and Android (`Arceus X`, `Delta`, `Codex`, etc.) | Available |
-| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system in `universal/*` | Available: My Anime Mine Kaitun (`v1.0.0`) |
+| **Universal Script** | Cloud farms such as ZeroFarm (`farm.zeropoint.to`) and WSRB (`wsrb.org`), with its own system in `universal/*` | Available: My Anime Mine Kaitun (`v1.1.0`) |
 
 The Cloud SDK (`wsrb-sdk/*`) was discontinued and removed on 2026-12-30.
 
@@ -33,7 +33,7 @@ loadstring(game:HttpGet("https://quantumbloxhub.my.id/api/loader/my-anime-mine")
 
 ## Track B — Universal Script
 
-**My Anime Mine — Kaitun (`v1.0.0`)** plays a fresh account from the unfinished tutorial to the newest zone. Zones the game adds later are read from the game itself. It needs a platform that runs plain Roblox scripts; on WSRB that is a Universal folder, not an SDK folder.
+**My Anime Mine — Kaitun (`v1.1.0`)** plays a fresh account from the unfinished tutorial to the newest zone. Zones the game adds later are read from the game itself. It needs a platform that runs plain Roblox scripts; on WSRB that is a Universal folder, not an SDK folder.
 
 ```lua
 _G.KaitunConfig = { MaxDamageLevel = 70 } -- optional, 0 = no limit
