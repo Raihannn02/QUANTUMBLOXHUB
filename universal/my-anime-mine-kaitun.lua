@@ -20,7 +20,7 @@
         }
 ]]
 
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local PLACE_IDS = { [79389059854988] = true }
 local GAME_IDS = { [10740316645] = true }
 
@@ -3273,13 +3273,23 @@ local F = (function()
                 end
             end
             if cashAfter > cashBefore or remAfter < totalBefore then
+                -- The bag can empty a moment before the money arrives
+                local cashUntil = os.clock() + 4
+                while cashAfter <= cashBefore and os.clock() < cashUntil do
+                    task.wait(0.15)
+                    cashAfter = S.getMoney()
+                end
                 P.noteIncome(cashAfter - cashBefore)
                 local soldDelta = math.max(#batch, totalBefore - remAfter)
                 S.oresSoldCount = S.oresSoldCount + soldDelta
                 S.lastSellSuccessAt = os.clock()
                 S.remember("last_sell_ts", tostring(math.floor(S.unix())))
                 S.setStat("OresSold", S.oresSoldCount)
-                S.log(string.format("Sold everything for $%s, cash $%s. Back to the plot", S.formatNumber(math.max(0, cashAfter - cashBefore)), S.formatNumber(cashAfter)))
+                if cashAfter > cashBefore then
+                    S.log(string.format("Sold everything for $%s, cash $%s. Back to the plot", S.formatNumber(cashAfter - cashBefore), S.formatNumber(cashAfter)))
+                else
+                    S.log("The Sell Stand took the items, the money is still on its way. Back to the plot")
+                end
             else
                 S.log("The Sell Stand did not take the items, trying again later")
             end
