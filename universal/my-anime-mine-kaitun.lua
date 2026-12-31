@@ -15,11 +15,12 @@
     Optional, before the script:
         _G.KaitunConfig = {
             MaxDamageLevel = 70,   -- damage level per miner, 0 = no limit
+            UsePotions = true,     -- drink the potions the account gets as rewards; false keeps them
             LightMode = true,      -- light mode on other platforms too; false turns it off everywhere
         }
 ]]
 
-local VERSION = "1.1.1"
+local VERSION = "1.2.0"
 local PLACE_IDS = { [79389059854988] = true }
 local GAME_IDS = { [10740316645] = true }
 
@@ -64,6 +65,7 @@ local userConfig = type(SHARED.KaitunConfig) == "table" and SHARED.KaitunConfig
     or {}
 local config = {
     MaxDamageLevel = math.clamp(math.floor(tonumber(userConfig.MaxDamageLevel) or 70), 0, 1000),
+    UsePotions = userConfig.UsePotions ~= false,
 }
 
 -- W Service is the only platform with this table.
@@ -105,10 +107,31 @@ local DATA = (function()
             EQUIP_EVERY = 20,
             TAP_EVERY = 0.6,
             ENCHANT_TARGET = "surging",
-            MUTATION_TARGET = "bronze",
+            MUTATION_TARGET = "unreal",
             MUTATION_SLOTS = 9,
             PICKAXE_MAX = 12,
             RESERVE_PCT = 70,
+        },
+        -- Potions by effect, strongest first: one of each effect runs at a time. MutLuck waits for a costly roll.
+        POTIONS = {
+            { family = "OreOutput", names = { "Ore Elixir III", "Ore Elixir II", "Ore Elixir I" } },
+            { family = "Haste", names = { "Haste Potion II", "Haste Potion", "Miner's Coffee" } },
+            { family = "Strength", names = { "Strength Potion III", "Strength Potion II", "Strength Potion" } },
+            { family = "Crit", names = { "Crit Elixir II", "Crit Elixir" } },
+            { family = "Sell", names = { "Haggler's Tonic II", "Haggler's Tonic", "Trader's Patience" } },
+            { family = "Yield", names = { "Yield Elixir" } },
+            { family = "Overkill", names = { "Overkill Serum" } },
+            { family = "Soften", names = { "Softrock Solution" } },
+            { family = "OreLuck", names = { "Ore Luck Potion II", "Ore Luck Potion" } },
+            { family = "Unearth", names = { "Unearth Elixir II", "Unearth Elixir" } },
+            { family = "CharLuck", names = { "Character Luck Potion II", "Character Luck Potion", "Evergreen Charm" } },
+        },
+        MUTATION_POTIONS = { "Mutation Luck Potion III", "Mutation Luck Potion II", "Mutation Luck Potion I" },
+        HOURGLASSES = { "Miner's Hourglass II", "Miner's Hourglass" },
+        -- Food raises the damage and speed of the whole crew for good; the number is how many count.
+        FOOD = {
+            ["Midnight Feast"] = 1, ["Phantom Hotpot"] = 1, ["Ghost Pepper Curry"] = 2, ["Golden Onigiri"] = 3,
+            ["Hallowkeep Bento"] = 3, ["Pumpkin Ramen"] = 3, ["Candy Corn Dango"] = 3, ["Mummy Onigiri"] = 3, ["Giant Takoyaki"] = 3,
         },
         -- idx = position in the game's shop list. Pickaxes without shop stock (crate/event only) are left out.
         PICKAXES = {
@@ -1508,6 +1531,40 @@ local S = (function()
     end
 
     -- The game marks every live zone on its MineConfig module (Zone17Active = true, ...).
+    -- Boost of one potion effect that is running now, or nil.
+    function M.boost(family)
+        local boosts = M.getMineGame().Boosts
+        local b = type(boosts) == "table" and boosts[family]
+        if type(b) ~= "table" or (b.Until ~= nil and (tonumber(b.Until) or 0) <= M.unix()) then
+            return nil
+        end
+        return b
+    end
+
+    function M.potionCount(name)
+        local owned = M.getMineGame().Potions
+        return type(owned) == "table" and tonumber(owned[name]) or 0
+    end
+
+    -- Uses one potion and checks that the server took it. A refused one is left alone for 10 minutes.
+    function M.usePotion(name)
+        local before = M.potionCount(name)
+        if not config.UsePotions or before < 1 or M.isCooling("potion:" .. name) then
+            return false
+        end
+        M.sendGameEvent("MineUsePotion", name, 1)
+        local deadline = os.clock() + 1.5
+        while os.clock() < deadline do
+            task.wait(0.1)
+            if M.potionCount(name) < before then
+                M.log("Used " .. name)
+                return true
+            end
+        end
+        M.setCooldown("potion:" .. name, 600)
+        return false
+    end
+
     function M.isZoneActive(n)
         local folder = ReplicatedStorage:FindFirstChild("Modules")
         local script = folder and folder:FindFirstChild("MineConfig")
@@ -1895,7 +1952,7 @@ local P = (function()
         return 1
     end
 
-    -- Highest mutation a miner is rolled to: Bronze on M1-M9, more only when a MinePower gate needs it.
+    -- Highest mutation a miner may be rolled to; the payback time picks the goal below it.
     local function mutationLimit(m, lifted)
         if lifted then
             return topRoll
@@ -1904,8 +1961,23 @@ local P = (function()
         return slot <= KAITUN.MUTATION_SLOTS and math.min(MUTATION_RANK[KAITUN.MUTATION_TARGET] or 0, topRoll) or 0
     end
 
+    -- Chance of a mutation or better per roll. Mutation luck multiplies the chances from Platinum on.
+    local LUCK_FROM = 4
+    local luck = 1 -- read once per plan
+    local function shareOf(rank)
+        local share = DATA.MUTATIONS[rank].share
+        local rare = DATA.MUTATIONS[LUCK_FROM] and DATA.MUTATIONS[LUCK_FROM].share or 0
+        if luck <= 1 or share <= 0 then
+            return share
+        end
+        local extra = (luck - 1) * rare
+        return (rank >= LUCK_FROM and share * luck or share + extra) / (1 + extra)
+    end
+
     local function readCrew(mg)
         readLadder()
+        local boost = S.boost("MutLuck")
+        luck = boost and tonumber(boost.Mult) or 1
         local crew, total = {}, 0
         if type(mg.Holders) ~= "table" then
             return crew, 0
@@ -2190,7 +2262,7 @@ local P = (function()
                 local best = nil
                 for rank = m.rank + 1, mutationLimit(m, false) do
                     local goal = DATA.MUTATIONS[rank]
-                    local rolls = 1 / goal.share
+                    local rolls = 1 / shareOf(rank)
                     if rolls * ROLL_SECONDS <= seconds * 0.25 then
                         local mult = goal.mult / DATA.MUTATIONS[m.rank].mult
                         local cost = rolls * price
@@ -2330,7 +2402,7 @@ local P = (function()
                     for rank = stage >= 2 and math.max(s.rank + 1, MUTATION_RANK.diamond or 3) or s.rank + 1, s.top do
                         local goal = DATA.MUTATIONS[rank]
                         -- Rolling also takes time, worth the income of those seconds.
-                        local cost = (s.roll + ROLL_SECONDS * (P.incomeRate or 0)) / goal.share
+                        local cost = (s.roll + ROLL_SECONDS * (P.incomeRate or 0)) / shareOf(rank)
                         local gain = s.power * (goal.mult / DATA.MUTATIONS[s.rank].mult - 1)
                         if cost / gain < ratio then
                             try({ kind = "mutation", cost = s.roll, total = cost, miner = m, goal = rank, coolKey = "mut:" .. m.key }, cost, gain)
@@ -2365,9 +2437,9 @@ local P = (function()
             if o.needPower then
                 local cost, first
                 for stage = 1, 3 do
-                    cost, first = planPower(mg, w, crew, options, o.needPower, stage)
-                    if first then
-                        break
+                    local stageCost, stageFirst = planPower(mg, w, crew, options, o.needPower, stage)
+                    if stageFirst and (not cost or stageCost < cost) then
+                        cost, first = stageCost, stageFirst
                     end
                 end
                 if first then
@@ -2578,6 +2650,15 @@ local P = (function()
     local function rollMutation(o)
         local m = o.miner
         local name = DATA.MUTATIONS[m.rank].name
+        -- A luck potion lasts 5 to 10 minutes: only for a goal that needs many rolls, with the cash for them.
+        local rolls = 1 / shareOf(o.goal)
+        if rolls >= 20 and P.highestZone(S.getMineGame()) >= 7 and S.getMoney() >= o.cost * math.min(rolls, 100) and not S.boost("MutLuck") then
+            for _, potion in ipairs(DATA.MUTATION_POTIONS) do
+                if S.usePotion(potion) then
+                    return true
+                end
+            end
+        end
         for _ = 1, 8 do
             local cash = S.getMoney()
             if cash < o.cost then
@@ -2599,7 +2680,7 @@ local P = (function()
                 return string.format("%s mutation %s->%s (%d roll%s)", m.key, title(e.from), title(e.to), e.count, e.count == 1 and "" or "s")
             end)
             name = now
-            if (MUTATION_RANK[now] or 99) >= o.goal then
+            if (MUTATION_RANK[now] or 99) > m.rank then
                 break
             end
         end
@@ -3916,6 +3997,32 @@ local F = (function()
         end
     end
 
+    -- Rewards bring potions: from Zone 4 on they are used at once, one per effect.
+    function F.usePotions(mg)
+        if not config.UsePotions or mg.TutorialDone ~= true or P.highestZone(mg) < 4 or S.sellTravelActive or S.isCooling("potions") then
+            return
+        end
+        S.setCooldown("potions", 20)
+        for _, effect in ipairs(DATA.POTIONS) do
+            if not S.boost(effect.family) then
+                for _, name in ipairs(effect.names) do
+                    if S.usePotion(name) then
+                        break
+                    end
+                end
+            end
+        end
+        for _, name in ipairs(DATA.HOURGLASSES) do
+            S.usePotion(name)
+        end
+        local eaten = type(mg.FoodEaten) == "table" and mg.FoodEaten or {}
+        for name, most in pairs(DATA.FOOD) do
+            if (tonumber(eaten[name]) or 0) < most then
+                S.usePotion(name)
+            end
+        end
+    end
+
     function F.stepSlow()
         local mg = S.getMineGame()
         local zKey = S.getZoneKey(mg)
@@ -4002,6 +4109,8 @@ local F = (function()
             S.log("Going to the plot")
             F.goToPlot()
         end
+
+        F.usePotions(mg)
 
         -- Zone first, then research / pickaxes / levels / slots by payback time (see planner.lua)
         P.unlockZones()
