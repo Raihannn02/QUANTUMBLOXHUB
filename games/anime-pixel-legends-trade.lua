@@ -1,11 +1,12 @@
 --[[
-    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.2.1)
+    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.3.0)
     Windows & Mobile Executor
 
     Checker   Counts Secret and Divine fighters in the Bag, gear (scythes first) and pets.
     Send      Sends the amounts you choose to one player.
     Receive   Accepts and readies trades from the players you choose. Never gives items.
     Exchange  Sells the amounts you choose for Gems, priced from the live market.
+    Snipe     Buys the Secret and Divine items you choose, never above your maximum price.
     Summon    Standard x50, Limited x10 or both in turn, and never below the Gems you keep.
     Orders    Only with the QuantumBlox Delivery app on the same PC: delivers its orders one by one.
 
@@ -19,11 +20,13 @@
       - Orders: the PC app must allow every batch before Ready, and each result is saved together
         with the batch and reported until the app has it. Amounts per order are also counted here.
 
-    How the Exchange and Summon pages stay safe:
+    How the Exchange, Snipe and Summon pages stay safe:
       - They never work while a trade is open or unconfirmed, and a trade waits until they are done,
         because a trade is confirmed by comparing the inventory.
       - Every offer is written to disk before it is placed. Without an answer from the server the
         offer list decides, and selling stops when that is not certain either.
+      - Snipe counts a purchase only by the server's own fill counter of the offer. Turning it off
+        takes every waiting buy offer back.
 
     Thread rule: requiring game modules lowers the thread identity, so the GUI is only touched
     from RenderStepped and from clicks. Everything else stores plain Lua values.
@@ -36,7 +39,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.2.1"
+local MODULE_VERSION = "v1.3.0"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -104,6 +107,40 @@ function Logic.summon(mode, gems, keep, costs, turn)
     end
     local cost = amount(costs[pick])
     return cost and type(gems) == "number" and gems - cost >= keep and pick or nil
+end
+-- What an item usually costs. The lower of two sources, so a few fake sales cannot raise it
+function Logic.usual(book)
+    local recent, guide = amount(book.Recent), amount(book.Guide)
+    return recent and guide and math.min(recent, guide) or recent or guide
+end
+-- The most that may be paid. Without an own maximum: a little over the usual price to wait in line,
+-- and clearly under it to count as a deal
+function Logic.limit(book, max, mode)
+    local usual = Logic.usual(book)
+    return amount(max) or usual and math.max(1, math.floor(usual * (mode == "deal" and 0.95 or 1.02))) or nil
+end
+-- Price to offer and "take" (the cheapest seller, now) or "bid" (first in line), or nil and the reason
+function Logic.snipe(book, max, mode)
+    local ask, bid, limit = amount(book.Ask), amount(book.Bid), Logic.limit(book, max, mode)
+    if not limit then return nil, "No recent sales yet. Type your own maximum" end
+    if mode == "deal" then
+        if ask and ask <= limit then return ask, "take" end
+        return nil, (ask and "Cheapest is " .. Logic.short(ask) or "No seller now") .. ". Waiting for " .. Logic.short(limit) .. " or less"
+    end
+    local price = bid and bid + math.max(1, math.floor(bid * 0.001)) or math.max(1, math.floor(limit * 0.9))
+    -- The seller is taken only when waiting in line would cost the same or more
+    if ask and ask <= limit and price >= ask then return ask, "take" end
+    if price > limit then
+        return nil, "Others already offer " .. Logic.short(bid) .. ". Your maximum is " .. Logic.short(limit)
+    end
+    return price, "bid"
+end
+-- True when a waiting buy offer { price, how, at } must be taken back and placed again
+function Logic.rebid(offer, book, max, mode, now)
+    if offer.how == "take" then return now - offer.at >= 30 end
+    local bid, limit = amount(book.Bid), Logic.limit(book, max, mode)
+    if mode == "deal" or limit and offer.price > limit then return true end
+    return bid ~= nil and bid > offer.price and now - offer.at >= 45
 end
 -- "250k", "1.5M" and "100,000" as a number
 function Logic.number(text)
@@ -289,6 +326,11 @@ function M.init(ctx)
         placing = nil,        -- offer that was sent and is not seen yet
         summonMode = "standard", -- "standard", "limited" or "mix"
         keepGems = 100000,    -- summons never go below this
+        snipe = {},           -- Snipe: [item id] = { want, max (nil = automatic), grade }
+        snipeMode = "lowest", -- "lowest" or "deal"
+        snipeKeep = 100000,   -- buying never goes below this
+        bids = {},            -- [offer id] = buy offer this script placed
+        bidding = nil,        -- buy offer that was sent and is not seen yet
         pending = nil,        -- batch that was readied and is not confirmed yet
     }
     local anyone = false      -- accept from everyone; never saved
@@ -312,7 +354,7 @@ function M.init(ctx)
             end
             local data = HttpService:JSONDecode(readfile(FILE))
             for key, value in pairs(data) do
-                if (key == "pending" or key == "placing") and type(value) == "table" then
+                if (key == "pending" or key == "placing" or key == "bidding") and type(value) == "table" then
                     cfg[key] = value
                 elseif cfg[key] ~= nil and type(cfg[key]) == type(value) then
                     cfg[key] = value
@@ -420,6 +462,10 @@ function M.init(ctx)
                 local ok, key = safe(Game.Exchange.KeyOfStack, item.key)
                 item.market = ok and key or nil
             end
+            -- Exchange name for buying the plain item. One unknown name makes the server refuse a whole price list
+            local key = item.kind == "egg" and item.market or item.kind ~= "egg" and item.id
+            local ok, info = safe(function() return key and Game.Exchange.Parse(key) end)
+            item.buy = ok and info and key or nil
         end
         -- Icons are decoration: without them the script still works
         local ok, err = pcall(readIcons, client, shared)
@@ -655,6 +701,7 @@ function M.init(ctx)
     local Work = { busy = false }
     local Market = { on = false, token = 0, status = "Off", tone = "muted", prices = {}, held = {}, used = {}, claimed = {}, checked = {}, log = {}, asked = -60, earned = 0, sold = 0, view = "" }
     local Gacha = { on = false, token = 0, status = "Off", tone = "muted", costs = {}, gems = 0, pulls = 0, spent = 0, best = 0, turn = 1, fails = 0, rolledAt = -60, log = {} }
+    local Snipe = { on = false, token = 0, status = "Off", tone = "muted", books = {}, notes = {}, held = {}, claimed = {}, dropped = {}, missing = {}, usual = {}, log = {}, bought = 0, spent = 0, turn = 0 }
     -- What the current trade is filled from: the order being delivered, or the Send page
     local function activePlan()
         return Orders.job and { [Orders.job.item] = Orders.job.amount } or cfg.plan
@@ -1317,6 +1364,26 @@ function M.init(ctx)
         while alive() and os.clock() < limit do task.wait(0.1) end
     end
 
+    -- Checks that selling and buying share. Returns a pause in seconds when it is not the time
+    function Work.gate(owner)
+        local exchange, data = Market.data()
+        if not exchange or type(exchange.Offers) ~= "table" then
+            owner.say("Waiting for the Exchange", "warn")
+            return 3
+        elseif (tonumber(data.level) or 0) < (tonumber(exchange.MinLevel) or 0) then
+            owner.stop("The Exchange opens at level " .. tostring(exchange.MinLevel), "warn")
+            return 0
+        elseif data.tradeOk ~= true then
+            owner.stop("This account cannot trade, so it cannot use the Exchange either", "warn")
+            return 0
+        elseif Work.busy then
+            return 0.3
+        elseif Work.blocked() then
+            owner.say("Waiting for the trade to end", "muted")
+            return 1
+        end
+    end
+
     function Market.say(text, tone)
         Market.status, Market.tone = text, tone or "good"
         ui.dirty = true
@@ -1557,21 +1624,9 @@ function M.init(ctx)
         end
     end
     function Market.step(active)
-        local exchange, data = Market.data()
-        if not exchange or type(exchange.Offers) ~= "table" then
-            Market.say("Waiting for the Exchange", "warn")
-            return 3
-        elseif (tonumber(data.level) or 0) < (tonumber(exchange.MinLevel) or 0) then
-            Market.stop("The Exchange opens at level " .. tostring(exchange.MinLevel), "warn")
-            return 0
-        elseif data.tradeOk ~= true then
-            Market.stop("This account cannot trade, so it cannot sell either", "warn")
-            return 0
-        elseif Work.busy then
-            return 0.3
-        elseif Work.blocked() then
-            Market.say("Waiting for the trade to end", "muted")
-            return 1
+        local pause = Work.gate(Market)
+        if pause then
+            return pause
         elseif not Market.settle(5) then
             -- A saved intent without an offer: the connection was lost before the server took it
             cfg.placing = nil
@@ -1579,7 +1634,7 @@ function M.init(ctx)
         end
         Market.claim()
         if not active() then return 0 end
-        exchange, data = Market.data()
+        local exchange, data = Market.data()
         if exchange.Paused or not exchange.Available then
             Market.say("The Exchange is paused by the game", "warn")
             return 10
@@ -1634,6 +1689,337 @@ function M.init(ctx)
             end
             Market.running = false
         end)
+    end
+
+    -- =========================================================================
+    -- Snipe: buys chosen items for Gems
+    -- =========================================================================
+    -- The Exchange gives a cheap item to the highest waiting buyer before it is ever shown as an
+    -- offer. So the lowest price comes from being that buyer, just above the others and never above
+    -- the owner's maximum. "deal" never waits in line: it only takes an offer that is cheap enough.
+    function Snipe.say(text, tone)
+        Snipe.status, Snipe.tone = text, tone or "good"
+        ui.dirty = true
+    end
+    -- Waiting offers hold Gems, so turning off also takes them back
+    function Snipe.stop(text, tone)
+        Snipe.on = false
+        Snipe.token = Snipe.token + 1
+        Snipe.say(text or "Off", tone or "muted")
+        if next(cfg.bids) then Snipe.clear(text, tone) end
+    end
+    function Snipe.note(id, text, tone)
+        Snipe.notes[id] = { text, tone or "muted" }
+        ui.dirty = true
+    end
+    function Snipe.left()
+        local total = 0
+        for _, target in pairs(cfg.snipe) do total = total + target.want end
+        return total
+    end
+    function Snipe.adopt()
+        local plan, exchange = cfg.bidding, Market.data()
+        for _, offer in pairs(plan and exchange and exchange.Offers or {}) do
+            if offer.Side == "buy" and offer.ItemKey == plan.key and offer.Price == plan.price and not plan.known[offer.OfferId] then
+                cfg.bids[offer.OfferId] = { item = plan.item, key = plan.key, price = plan.price, count = plan.count, grade = plan.grade, how = plan.how, at = os.time(), got = 0 }
+                cfg.bidding = nil
+                save()
+                return true
+            end
+        end
+        return false
+    end
+    function Snipe.settle(seconds)
+        local limit = os.clock() + seconds
+        while cfg.bidding and STATE.alive() do
+            if Snipe.adopt() then return true end
+            if os.clock() > limit then return false end
+            task.wait(0.3)
+        end
+        return cfg.bidding == nil
+    end
+    function Snipe.place(item, target, count, key, price, how)
+        local exchange, known = Market.data(), {}
+        for _, offer in pairs(exchange.Offers) do known[offer.OfferId] = true end
+        cfg.bidding = { item = item.id, key = key, price = price, count = count, grade = target.grade, how = how, known = known }
+        if not save() then
+            cfg.bidding = nil
+            return Snipe.stop("Your executor cannot save files, so buying is off", "bad")
+        end
+        local order = { Side = "buy", ItemKey = key, Qty = count, Price = price }
+        if item.kind ~= "egg" then order.MinGrade, order.MinLevel = target.grade, 0 end
+        local ok, answer = Work.invoke("Exchange/Place", order)
+        if ok == false then
+            cfg.bidding = nil -- a clear no: nothing was placed
+            save()
+            Snipe.held[item.id] = os.clock() + 30
+            return Snipe.note(item.id, tostring(answer), "warn")
+        end
+        if Snipe.settle(20) then
+            Snipe.note(item.id, how == "take" and "Buying at " .. Logic.short(price) or "You are the highest buyer at " .. Logic.short(price), "good")
+        else
+            Snipe.stop("The last buy offer is not certain. Check the Exchange, then turn this on again", "warn")
+        end
+    end
+    -- Bought items leave the wish list here and nowhere else, by the server's own fill counter
+    function Snipe.count(mine, n)
+        local target = cfg.snipe[mine.item]
+        mine.got = mine.got + n
+        if target then
+            target.want = target.want - n
+            if target.want <= 0 then cfg.snipe[mine.item] = nil end
+        end
+        save()
+        Snipe.bought = Snipe.bought + n
+        Snipe.spent = Snipe.spent + mine.price * n
+        Work.list(Snipe.log, { item = mine.item, text = n > 1 and "Bought " .. n .. "x" or "Bought", gems = mine.price * n })
+        notify("Item Bought", n .. "x " .. nameOf(mine.item) .. " for " .. Logic.short(mine.price) .. " Gems" .. (n > 1 and " each." or "."), 6)
+    end
+    -- Counts what was bought, then collects items and Gems of our own offers
+    function Snipe.sync()
+        local exchange, there = Market.data(), {}
+        if not exchange or type(exchange.Offers) ~= "table" or exchange.Loading then return end
+        for _, offer in pairs(table.clone(exchange.Offers)) do
+            local id = offer.OfferId
+            local mine = cfg.bids[id]
+            there[id] = true
+            if mine and offer.Side == "buy" then
+                local filled = tonumber(offer.Filled) or 0
+                local items, gems = tonumber(offer.ItemsBox) or 0, tonumber(offer.GemsBox) or 0
+                if filled > mine.got then Snipe.count(mine, filled - mine.got) end
+                local closed = offer.Status == "closed"
+                if closed and not mine.final then
+                    mine.final = true
+                    save()
+                end
+                if offer.Status ~= "hold" and items + gems > 0 and os.clock() - (Snipe.claimed[id] or -60) > 8 then
+                    Snipe.claimed[id] = os.clock()
+                    Work.run(2, function()
+                        local ok, got = Work.invoke("Exchange/Collect", id)
+                        if ok ~= true or type(got) ~= "table" then return end
+                        -- More Gems than the unfilled part: the seller asked less than we offered
+                        local extra = (tonumber(got.Gems) or 0) - (closed and (mine.count - filled) * mine.price or 0)
+                        if extra > 0 and filled > 0 then
+                            Snipe.spent = Snipe.spent - extra
+                            Work.list(Snipe.log, { item = mine.item, text = "Cheaper than offered", gems = -extra })
+                        end
+                        if closed then
+                            cfg.bids[id] = nil
+                            save()
+                        end
+                    end)
+                elseif closed and items + gems == 0 then
+                    cfg.bids[id] = nil
+                    save()
+                end
+            end
+        end
+        for id, mine in pairs(table.clone(cfg.bids)) do
+            if there[id] then
+                Snipe.missing[id] = nil
+            else
+                Snipe.missing[id] = Snipe.missing[id] or os.clock()
+                if os.clock() - Snipe.missing[id] > 15 then
+                    cfg.bids[id] = nil
+                    local target = cfg.snipe[mine.item]
+                    if not mine.final and target then
+                        -- Closed elsewhere. It may have been bought, and buying twice is worse than buying less
+                        target.want = target.want - (mine.count - mine.got)
+                        if target.want <= 0 then cfg.snipe[mine.item] = nil end
+                        notify("Check Your Inventory", "The buy offer for " .. nameOf(mine.item) .. " was closed outside this script, so it was taken off the list.", 8)
+                    end
+                    save()
+                end
+            end
+        end
+    end
+    function Snipe.cancel(id)
+        if os.clock() - (Snipe.dropped[id] or -60) < 10 then return end
+        Snipe.dropped[id] = os.clock()
+        Work.run(1, function() Work.invoke("Exchange/Cancel", id) end)
+    end
+    -- Takes every waiting offer back
+    function Snipe.clear(text, tone)
+        if Snipe.clearing then return end
+        Snipe.clearing = true
+        STATE.spawn(function()
+            while Snipe.running and STATE.alive() do task.wait(0.1) end
+            local limit = os.clock() + 60
+            while next(cfg.bids) and STATE.alive() and os.clock() < limit do
+                Snipe.say("Taking your Gems back", "warn")
+                local ok, err = pcall(function()
+                    Snipe.sync()
+                    for id, mine in pairs(table.clone(cfg.bids)) do
+                        if not mine.final then Snipe.cancel(id) end
+                    end
+                end)
+                if not ok then warn("[QBX] snipe: " .. tostring(err)) end
+                task.wait(0.5)
+            end
+            Snipe.clearing = false
+            if next(cfg.bids) then
+                Snipe.say("A buy offer is still open. Use Take Gems Back", "bad")
+            else
+                Snipe.say(text or "Off", tone or "muted")
+            end
+        end)
+    end
+    -- Usual prices of up to 50 items at once
+    function Snipe.ask(keys)
+        local ok, guide, more = Market.guide(keys)
+        for _, key in ipairs(ok == true and type(guide) == "table" and keys or {}) do
+            local market = type(more) == "table" and type(more[key]) == "table" and more[key].Market
+            local recent = tonumber(market and market.Item and market.Item.Price)
+            Snipe.usual[key] = Logic.usual({ Recent = recent, Guide = tonumber(guide[key]) })
+        end
+        ui.dirty = true
+    end
+    function Snipe.look(item, target, age)
+        local seen = Snipe.books[item.id]
+        if seen and seen.grade == target.grade and os.clock() - seen.at < age then return seen.book end
+        local book = item.buy and Market.book(item.buy, target.grade, 0)
+        if book then
+            -- Without sales of exactly this grade, the price of the plain item counts
+            if not Logic.usual(book) then
+                if not Snipe.usual[item.buy] then Snipe.ask({ item.buy }) end
+                book.Guide = Snipe.usual[item.buy]
+            end
+            Snipe.books[item.id] = { at = os.clock(), grade = target.grade, book = book }
+            ui.dirty = true
+        end
+        return book
+    end
+    -- Keeps our waiting offers right: first in line, inside the maximum, and still wanted
+    function Snipe.manage(active)
+        for id, mine in pairs(table.clone(cfg.bids)) do
+            local target, item = cfg.snipe[mine.item], Game.byId[mine.item]
+            if not active() then return end
+            if not mine.final then
+                if not target or not item or target.grade ~= mine.grade or target.want < mine.count - mine.got then
+                    Snipe.cancel(id)
+                else
+                    local book = Snipe.look(item, target, 10)
+                    if book and active() and Logic.rebid(mine, book, target.max, cfg.snipeMode, os.time()) then
+                        Snipe.note(mine.item, mine.how == "take" and "Somebody was faster. Looking again" or "The market moved. Changing the offer", "warn")
+                        Snipe.cancel(id)
+                    end
+                end
+            end
+        end
+    end
+    function Snipe.next()
+        local busy, list = {}, {}
+        for _, mine in pairs(cfg.bids) do busy[mine.item] = true end
+        for _, item in ipairs(Game.catalog) do
+            if cfg.snipe[item.id] and not busy[item.id] and os.clock() > (Snipe.held[item.id] or 0) then table.insert(list, item) end
+        end
+        Snipe.turn = Snipe.turn + 1
+        return list[(Snipe.turn - 1) % math.max(1, #list) + 1]
+    end
+    function Snipe.try(active, exchange, data, item)
+        local target, key = cfg.snipe[item.id], item.buy
+        local info = key and Game.Exchange.Parse(key)
+        local function hold(seconds, text, tone)
+            Snipe.held[item.id] = os.clock() + seconds
+            Snipe.note(item.id, text, tone or "warn")
+        end
+        if not info or not Game.Exchange.IsEnabled(info, exchange.Items, data.paidOk == true) then
+            return hold(120, "The Exchange does not take this item")
+        end
+        if (cfg.sell[item.id] or 0) > 0 then return hold(15, "Also on your Items to Sell list. Remove it there first") end
+        for _, offer in pairs(exchange.Offers) do
+            if offer.Side == "sell" and offer.ItemKey == key then return hold(15, "You are selling this item yourself") end
+        end
+        local limit = exchange.Limits and exchange.Limits[info.Group]
+        local room = limit and limit.Limit - limit.Used or exchange.GroupLimits and exchange.GroupLimits[info.Group] or 1
+        if room <= 0 then
+            return hold(15, "The game allows " .. limit.Limit .. " every " .. tostring(exchange.LimitHours) .. " hours. Waiting")
+        end
+        local book = Snipe.look(item, target, 1)
+        if not book then return hold(10, "No price from the server") end
+        local price, how = Logic.snipe(book, target.max, cfg.snipeMode)
+        if not price then return hold(cfg.snipeMode == "deal" and 0 or 8, how, "muted") end
+        local use = (tonumber(data.gems) or 0) - cfg.snipeKeep
+        local count = math.min(how == "take" and 1 or target.want, room, math.floor(use / price))
+        if count < 1 then
+            return hold(8, "Needs " .. Logic.short(price) .. " Gems, " .. Logic.short(math.max(0, use)) .. " can be used")
+        end
+        if active() then
+            Work.run(2.5, function()
+                if active() and cfg.snipe[item.id] == target then Snipe.place(item, target, count, key, price, how) end
+            end)
+        end
+    end
+    function Snipe.step(active)
+        local pause = Work.gate(Snipe)
+        if pause then return pause end
+        if not Snipe.settle(5) then
+            cfg.bidding = nil -- the connection was lost before the server took it
+            save()
+        end
+        Snipe.sync()
+        if not active() then return 0 end
+        local exchange, data = Market.data()
+        if exchange.Paused or not exchange.Available then
+            Snipe.say("The Exchange is paused by the game", "warn")
+            return 10
+        end
+        Snipe.manage(active)
+        if not active() then return 0 end
+        exchange, data = Market.data()
+        local open = 0
+        for _ in pairs(cfg.bids) do open = open + 1 end
+        if Snipe.left() == 0 and open == 0 then
+            notify("All Bought", "Every item on your Snipe list was bought.", 6)
+            Snipe.stop("Done, everything was bought", "good")
+            return 0
+        end
+        local free = (tonumber(exchange.SlotCap) or 0) - (tonumber(exchange.SlotsUsed) or 0)
+        local item = free > 0 and Snipe.next()
+        if open > 0 then
+            Snipe.say(open .. (open == 1 and " buy offer" or " buy offers") .. " waiting for a seller")
+        elseif free <= 0 then
+            Snipe.say("All Exchange slots are in use", "warn")
+        else
+            Snipe.say("Watching the market")
+        end
+        if item then Snipe.try(active, exchange, data, item) end
+        return item and 0.3 or 1.5
+    end
+    function Snipe.start()
+        Snipe.token = Snipe.token + 1
+        Snipe.on = true
+        Snipe.held, Snipe.notes = {}, {}
+        local token = Snipe.token
+        local function active() return Snipe.on and Snipe.token == token and STATE.alive() end
+        Snipe.say("Starting")
+        STATE.spawn(function()
+            while (Snipe.running or Snipe.clearing) and STATE.alive() do task.wait(0.1) end
+            Snipe.running = true
+            while active() do
+                local ok, pause = pcall(Snipe.step, active)
+                if not ok then
+                    warn("[QBX] snipe: " .. tostring(pause))
+                    Snipe.stop("Stopped by an error. Turn it on to try again", "bad")
+                end
+                Work.pause(active, ok and pause or 1)
+            end
+            Snipe.running = false
+            -- Turned off while an offer was on its way
+            if not Snipe.on and next(cfg.bids) then Snipe.clear() end
+        end)
+    end
+    -- Usual prices of every item that can be chosen, 50 per question
+    function Snipe.preview()
+        local keys = {}
+        for index, item in ipairs(Game.catalog) do
+            if item.buy then table.insert(keys, item.buy) end
+            if #keys == 50 or index == #Game.catalog and #keys > 0 then
+                Snipe.ask(keys)
+                keys = {}
+            end
+        end
+        ui.dirty = true
     end
 
     function Gacha.say(text, tone)
@@ -2318,7 +2704,217 @@ function M.init(ctx)
         Shell.navState("exchange", Market.on and "On" or "Off", Market.on)
     end
 
-    -- Page 5: Summon
+    -- Page 5: Snipe
+    Snipe.page = Shell.page("snipe", "Snipe", "eye")
+    Snipe.switch = Kit.feature(Snipe.page, "Auto Snipe", "eye", false, function(on)
+        if not on then return Snipe.stop("Off") end
+        Snipe.switch:Set(false, false)
+        if not Game.Exchange then
+            return notify("Exchange Not Found", "The game was updated. Buying is off until the script is updated.", 6)
+        elseif Snipe.left() == 0 and not next(cfg.bids) then
+            return notify("No Targets", "Add an item under Add a Target first.", 5)
+        end
+        Shell.confirm("Buy " .. Snipe.left() .. (Snipe.left() == 1 and " item" or " items") .. " with your Gems?", "Never above your maximum price, and " .. Logic.short(cfg.snipeKeep) .. " Gems are always kept. A waiting buy offer holds its Gems until it is filled or you turn this off. A bought item cannot be returned.", "Start Sniping", function() Snipe.start() end)
+    end)
+    Snipe.tile = Kit.tiles(Snipe.page, { { "use", "Gems to Use" }, { "bought", "Bought", "good" }, { "spent", "Gems Spent", "warn" } })
+    Snipe.modeCard = Kit.card(Snipe.page, "Strategy", "sliders")
+    Kit.segment(Snipe.modeCard.body, nil, nil, { { value = "lowest", label = "Lowest Price" }, { value = "deal", label = "Deals Only" } }, cfg.snipeMode, function(value)
+        cfg.snipeMode = value
+        save()
+        Snipe.held = {}
+        ui.dirty = true
+    end)
+    Snipe.hint = Kit.paragraph(Snipe.modeCard.body, "", 14, "muted")
+    -- 1,250,000
+    function Snipe.digits(value)
+        return (string.format("%d", value):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+    end
+    Snipe.keep = Kit.input(Snipe.modeCard.body, "Always Keep", "Gems that are never used here. You can type 250k or 1.5m.", "", "100,000", function(text)
+        local value = Logic.number(text)
+        if not value then notify("Not a Number", "Type an amount like 100000, 250k or 1.5m.", 5) end
+        cfg.snipeKeep = value or cfg.snipeKeep
+        save()
+        ui.dirty = true
+    end)
+
+    Snipe.targets = Kit.card(Snipe.page, "Targets", "flag")
+    Snipe.empty = Kit.label(Snipe.targets.body, "Nothing chosen yet. Add an item below.", 14, "muted")
+    Snipe.back = Kit.buttons(Snipe.targets.body, { { "Take Gems Back", "undo", function() if not Snipe.on then Snipe.clear() end end } })
+    function Snipe.want(id, amount)
+        amount = math.clamp(math.floor(tonumber(amount) or 0), 0, 99)
+        local target = cfg.snipe[id]
+        if amount == 0 then
+            cfg.snipe[id] = nil
+        elseif target then
+            target.want = amount
+        else
+            cfg.snipe[id] = { want = amount, grade = 0 }
+        end
+        Snipe.held[id], Snipe.notes[id] = nil, nil
+        save()
+        ui.dirty = true
+    end
+    function Snipe.build(parent, item)
+        local row = { item = item }
+        local box = Kit.box(parent, { BackgroundTransparency = 0, BackgroundColor3 = Kit.color("back") })
+        Kit.corner(box, 12)
+        Kit.stroke(box, TONES[item.rarity], 0.7)
+        Kit.pad(box, 12, 11, 12, 12)
+        Kit.stack(box, 10)
+        local field, head = Kit.stepper(box, item.name, item.rarity, function(step)
+            local target = cfg.snipe[item.id]
+            Snipe.want(item.id, math.max(1, (target and target.want or 0) + step))
+        end, function(text) Snipe.want(item.id, math.max(1, tonumber(text) or 1)) end)
+        row.field = field
+        field.Parent.BackgroundColor3 = Kit.color("panel")
+        local texts = head:FindFirstChildWhichIsA("Frame")
+        texts.Position, texts.Size = UDim2.fromOffset(48, 0), UDim2.new(1, -202, 0, 0)
+        ui.itemIcon(head, item, 38)
+        local cells = Kit.columns(box, 3, 46)
+        row.price = {}
+        for index, info in ipairs({ { "Ask", "Cheapest" }, { "Bid", "Top Buyer" }, { "Usual", "Usual" } }) do
+            local cell = cells[index]
+            cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("panel")
+            Kit.corner(cell, 9)
+            Kit.label(cell, info[2], 13, "muted", nil, { Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -16, 0, 16) })
+            row.price[info[1]] = Kit.label(cell, "-", 16, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -16, 0, 19) })
+        end
+        local line = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1 }, box)
+        Kit.label(line, "Maximum", 14, "muted", nil, { Size = UDim2.new(0, 72, 1, 0) })
+        row.max = Kit.field(line, "", "Automatic", function(text)
+            local target = cfg.snipe[item.id]
+            if not target then return end
+            local value = Logic.number(text)
+            if text:match("%S") and (not value or value < 1) then
+                return notify("Not a Price", "Type a price like 35000000 or 35m. Leave it empty for Automatic.", 5)
+            end
+            target.max = text:match("%S") and value or nil
+            Snipe.held[item.id] = nil
+            save()
+            ui.dirty = true
+        end, { Position = UDim2.fromOffset(76, 0), Size = UDim2.new(1, -176, 1, 0), BackgroundColor3 = Kit.color("panel") })
+        local remove = Kit.button(line, "Remove", nil, function() Snipe.want(item.id, 0) end, "danger")
+        remove.frame.AnchorPoint, remove.frame.Position, remove.frame.Size = Vector2.new(1, 0), UDim2.fromScale(1, 0), UDim2.fromOffset(90, 36)
+        if item.kind ~= "egg" then
+            local grades = {}
+            for index, name in ipairs(item.kind == "gear" and { "Any Grade", "C+", "B+", "A+", "S+", "X" } or { "Any Grade", "C+", "B+", "A+", "S" }) do
+                table.insert(grades, { value = index - 1, label = name })
+            end
+            Kit.chips(box, grades, function(value)
+                return cfg.snipe[item.id] ~= nil and cfg.snipe[item.id].grade == value
+            end, function(value)
+                if not cfg.snipe[item.id] then return end
+                cfg.snipe[item.id].grade = value
+                Snipe.held[item.id], Snipe.notes[item.id], Snipe.books[item.id] = nil, nil, nil
+                save()
+                ui.dirty = true
+            end)
+        end
+        row.note = Kit.paragraph(box, "", 14, "muted")
+        return row
+    end
+
+    Snipe.addCard = Kit.card(Snipe.page, "Add a Target", "plus")
+    Snipe.kind, Snipe.find = "egg", ""
+    Kit.segment(Snipe.addCard.body, nil, nil, { { value = "egg", label = "Fighters" }, { value = "gear", label = "Gear" }, { value = "pet", label = "Pets" } }, "egg", function(value)
+        Snipe.kind = value
+        ui.dirty = true
+    end)
+    Snipe.search = Kit.field(Snipe.addCard.body, "", "Search by name, for example Soul King", function() end)
+    STATE.connect(Snipe.search:GetPropertyChangedSignal("Text"), function()
+        Snipe.find = string.lower(Snipe.search.Text):match("^%s*(.-)%s*$")
+        ui.dirty = true
+    end)
+    Snipe.more = Kit.label(Snipe.addCard.body, "", 14, "muted", nil, { LayoutOrder = 100000 })
+    Snipe.logCard = Kit.card(Snipe.page, "This Session", "clock")
+    Snipe.logEmpty = Kit.label(Snipe.logCard.body, "Nothing bought yet.", 14, "muted")
+    Snipe.logList = { view = "" }
+    -- A search looks through every category
+    function Snipe.paintChoices()
+        local list, view = {}, { Snipe.kind, Snipe.find }
+        for _, item in ipairs(Game.catalog) do
+            local match = Snipe.find ~= "" and string.find(string.lower(item.name), Snipe.find, 1, true) or Snipe.find == "" and item.kind == Snipe.kind
+            if match and item.buy and not cfg.snipe[item.id] then
+                table.insert(list, item)
+                if #list <= 8 then table.insert(view, item.id .. Logic.short(Snipe.usual[item.buy])) end
+            end
+        end
+        view = table.concat(view, "|") .. #list
+        if view == Snipe.view then return end
+        Snipe.view = view
+        if Snipe.holder then Snipe.holder:Destroy() end
+        Snipe.holder = Kit.group(Snipe.addCard.body, 8)
+        for index = 1, math.min(8, #list) do
+            local item = list[index]
+            local usual = Snipe.usual[item.buy]
+            local row = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Kit.color("back") }, Snipe.holder)
+            Kit.corner(row, 11)
+            Kit.pad(row, 10, 7, 10, 7)
+            ui.itemIcon(row, item, 38)
+            Kit.label(row, item.name, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -140, 0, 19) })
+            Kit.label(row, item.rarity .. (usual and "  ·  about " .. Logic.short(usual) or "  ·  no price yet"), 14, "muted", nil, { Position = UDim2.fromOffset(50, 20), Size = UDim2.new(1, -140, 0, 17) })
+            local add = Kit.button(row, "Add", "plus", function() Snipe.want(item.id, 1) end)
+            add.frame.AnchorPoint, add.frame.Position, add.frame.Size = Vector2.new(1, 0.5), UDim2.fromScale(1, 0.5), UDim2.fromOffset(78, 34)
+        end
+        Kit.set(Snipe.more, "Text", #list == 0 and "Nothing found." or #list > 8 and "Showing 8 of " .. #list .. ". Type a name to find the rest." or "")
+        Kit.set(Snipe.more, "Visible", #list == 0 or #list > 8)
+    end
+    function Snipe.paint()
+        Snipe.switch:Set(Snipe.on, false)
+        Snipe.switch.status(Snipe.status, Snipe.tone)
+        Snipe.tile("use", Logic.short(math.max(0, Gacha.gems - cfg.snipeKeep)))
+        Snipe.tile("bought", Snipe.bought)
+        Snipe.tile("spent", Logic.short(Snipe.spent))
+        Shell.navState("snipe", Snipe.on and "On" or "Off", Snipe.on)
+        if ui.page ~= "snipe" then return end
+        Kit.set(Snipe.hint, "Text", cfg.snipeMode == "lowest"
+            and "Waits as the highest buyer, just above the others. A seller who wants Gems now, or asks too little, sells to you first. Follows the market up to your maximum."
+            or "Never waits in line. Watches the cheapest seller and buys the moment the price is at or under your maximum. Gems stay free until then.")
+        if not Snipe.keep:IsFocused() then Kit.set(Snipe.keep, "Text", Snipe.digits(cfg.snipeKeep)) end
+        local ids, count = {}, 0
+        for _, item in ipairs(Game.catalog) do
+            if cfg.snipe[item.id] then
+                table.insert(ids, item)
+                count = count + cfg.snipe[item.id].want
+            end
+        end
+        local parts = {}
+        for _, item in ipairs(ids) do table.insert(parts, item.id) end
+        local view = table.concat(parts, "|")
+        if view ~= Snipe.targetView then
+            Snipe.targetView = view
+            if Snipe.rowsHolder then Snipe.rowsHolder:Destroy() end
+            Snipe.rowsHolder, Snipe.rows = Kit.group(Snipe.targets.body, 10), {}
+            for _, item in ipairs(ids) do table.insert(Snipe.rows, Snipe.build(Snipe.rowsHolder, item)) end
+        end
+        Kit.set(Snipe.empty, "Visible", #ids == 0)
+        Kit.set(Snipe.back, "Visible", not Snipe.on and next(cfg.bids) ~= nil)
+        Kit.set(Snipe.targets.note, "Text", count > 0 and count .. " to buy" or "")
+        for _, row in ipairs(Snipe.rows or {}) do
+            local target, seen, note = cfg.snipe[row.item.id], Snipe.books[row.item.id], Snipe.notes[row.item.id]
+            local book = seen and seen.book or {}
+            local usual = Logic.usual(book)
+            for name, label in pairs(row.price) do
+                local value = name == "Usual" and usual or name ~= "Usual" and tonumber(book[name])
+                Kit.set(label, "Text", value and Logic.short(value) or "-")
+            end
+            if not row.field:IsFocused() then Kit.set(row.field, "Text", tostring(target.want)) end
+            if not row.max:IsFocused() then Kit.set(row.max, "Text", target.max and Snipe.digits(target.max) or "") end
+            local most = Logic.limit(book, nil, cfg.snipeMode)
+            Kit.set(row.max, "PlaceholderText", most and "Automatic, up to " .. Logic.short(most) or "Automatic")
+            Kit.set(row.note, "Text", Snipe.on and note and note[1] or Snipe.on and "Waiting for its turn" or "Ready")
+            Kit.set(row.note, "TextColor3", Kit.color(Snipe.on and note and note[2] or "muted"))
+        end
+        Snipe.paintChoices()
+        local lines = {}
+        for _, entry in ipairs(Snipe.log) do
+            local back = entry.gems < 0
+            table.insert(lines, { item = Game.byId[entry.item], title = nameOf(entry.item), text = entry.text, value = (back and "+" or "-") .. Logic.short(math.abs(entry.gems)), valueTone = back and "good" or "warn", note = entry.time })
+        end
+        Work.rows(Snipe.logList, Snipe.logCard, Snipe.logEmpty, lines)
+    end
+
+    -- Page 6: Summon
     local summonPage = Shell.page("summon", "Summon", "sparkles")
     Gacha.switch = Kit.feature(summonPage, "Auto Summon", "sparkles", false, function(on)
         if not on then return Gacha.stop("Off") end
@@ -2382,7 +2978,7 @@ function M.init(ctx)
         Shell.navState("summon", Gacha.on and "On" or "Off", Gacha.on)
     end
 
-    -- Page 6: Orders, only when the PC app left its key here
+    -- Page 7: Orders, only when the PC app left its key here
     if Orders.key then
         local page = Shell.page("orders", "Orders", "package")
         Orders.switch = Kit.feature(page, "Auto Delivery", "send", false, function(on)
@@ -2457,7 +3053,7 @@ function M.init(ctx)
         Kit.label(line, job.amount .. "x " .. item.name .. (job.amount < job.total and " left of " .. job.total or ""), 15, "text", Enum.FontWeight.SemiBold, { Size = UDim2.new(1, -40, 1, 0) })
     end
 
-    -- Page 7: Activity
+    -- Page 8: Activity
     local activityPage = Shell.page("activity", "Activity", "activity")
     local setDone = Kit.tiles(activityPage, { { "sent", "Items Sent" }, { "got", "Items Received", "good" }, { "trades", "Trades Done" } })
     local logCard = Kit.card(activityPage, "This Session", "clock")
@@ -2588,7 +3184,7 @@ function M.init(ctx)
         local left = planLeft()
         if not Shell.open then
             ui.page = nil
-            local worker = Market.on and { "Exchange: " .. Market.status, "+" .. Logic.short(Market.earned) } or Gacha.on and { "Summon: " .. Gacha.status, tostring(Gacha.pulls) }
+            local worker = Market.on and { "Exchange: " .. Market.status, "+" .. Logic.short(Market.earned) } or Snipe.on and { "Snipe: " .. Snipe.status, Snipe.bought .. " bought" } or Gacha.on and { "Summon: " .. Gacha.status, tostring(Gacha.pulls) }
             if Orders.short and not Orders.job then
                 return Shell.bar("Orders: " .. Orders.short, "warn", Orders.waiting .. " waiting")
             elseif worker and not sending then
@@ -2611,6 +3207,7 @@ function M.init(ctx)
             ui.page = Shell.current()
             Market.paint()
             Gacha.paint()
+            Snipe.paint()
         end
         sendSwitch:Set(sending and not Orders.on, false)
         sendSwitch.status(Orders.on and "Off while Auto Delivery is on" or sendStatus, Orders.on and "muted" or sendTone)
@@ -2686,7 +3283,7 @@ function M.init(ctx)
         -- Gems, offers and prices for the two pages
         if Game.Exchange and Game.Banner then
             STATE.spawn(function()
-                local priced = -600
+                local priced, usual = -600, -600
                 while STATE.alive() do
                     pcall(Gacha.look)
                     Market.seen = Market.data()
@@ -2695,9 +3292,22 @@ function M.init(ctx)
                         priced = os.clock()
                         pcall(Market.preview)
                     end
+                    if ui.page == "snipe" then
+                        if os.clock() - usual > 180 then
+                            usual = os.clock()
+                            pcall(Snipe.preview)
+                        end
+                        -- Live prices of the targets, also while Auto Snipe is off
+                        for id, target in pairs(not Snipe.on and table.clone(cfg.snipe) or {}) do
+                            if Game.byId[id] and ui.page == "snipe" then pcall(Snipe.look, Game.byId[id], target, 20) end
+                        end
+                    end
                     task.wait(1)
                 end
             end)
+        end
+        if next(cfg.bids) then
+            notify("Buy Offer Still Open", "Turn on Auto Snipe to go on, or use Take Gems Back on the Snipe page.", 8)
         end
         while STATE.alive() do
             task.wait(2)
@@ -2707,7 +3317,7 @@ function M.init(ctx)
     STATE.onCleanup(function()
         sending = false
         sendToken = sendToken + 1
-        Market.on, Gacha.on = false, false
+        Market.on, Gacha.on, Snipe.on = false, false, false
         -- An open send trade is cancelled; the saved batch is checked on the next start
         if live() and session.role == "send" and remotes.call then
             task.spawn(function() pcall(function() remotes.call:InvokeServer("cancel") end) end)
