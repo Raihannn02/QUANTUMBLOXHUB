@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.4.0)
+    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.4.1)
     Windows & Mobile Executor
 
     Checker   Counts Secret and Divine fighters in the Bag, gear (scythes first) and pets.
@@ -39,7 +39,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.4.0"
+local MODULE_VERSION = "v1.4.1"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -1409,11 +1409,16 @@ function M.init(ctx)
     end
 
     -- The server loads the offers of this account only when it is asked to, as the game's own Exchange
-    -- window does. Until then the list looks empty, so nothing may be decided from it
-    function Work.ready()
+    -- window does. Until then the list looks empty, so nothing may be decided from it.
+    -- Afterwards it reports a sale only about every five minutes, unless it is asked again: every seconds
+    function Work.ready(every)
         local exchange = Market.data()
         if exchange and exchange.Available then
             Work.asleep = nil
+            if every and (tonumber(exchange.SlotsUsed) or 0) > 0 and os.clock() - (Work.asked or -60) > every then
+                Work.asked = os.clock()
+                Work.invoke("Exchange/Refresh")
+            end
             return true
         elseif exchange and not exchange.Paused and os.clock() - (Work.asked or -60) > 10 then
             Work.asked = os.clock()
@@ -1442,7 +1447,7 @@ function M.init(ctx)
         elseif exchange.Paused then
             owner.say("The Exchange is paused by the game", "warn")
             return 10
-        elseif not Work.ready() then
+        elseif not Work.ready(12) then
             local long = Work.asleep and os.clock() - Work.asleep > 30
             owner.say(long and "The Exchange is not available right now. Trying again" or "Opening the Exchange", long and "warn" or "muted")
             return 1
@@ -2005,7 +2010,7 @@ function M.init(ctx)
             while next(cfg.bids) and STATE.alive() and os.clock() < limit do
                 Snipe.say("Taking your Gems back", "warn")
                 local ok, err = pcall(function()
-                    if not Work.ready() then return end
+                    if not Work.ready(12) then return end
                     Snipe.sync()
                     for id, mine in pairs(table.clone(cfg.bids)) do
                         if not mine.final then Snipe.cancel(id) end
@@ -2786,8 +2791,10 @@ function M.init(ctx)
     Kit.buttons(Market.offersCard.frame, { { "Claim Now", "inbox", function()
         STATE.spawn(function()
             if Work.blocked() then return notify("Please Wait", "A trade or another step is still running.", 4) end
+            Work.ready(1)
+            task.wait(1.5) -- the answer arrives a moment later
             if not Work.ready() then
-                task.wait(2)
+                task.wait(1)
                 if not Work.ready() then return notify("Please Wait", "The Exchange is still loading. Try again in a moment.", 4) end
             end
             Market.claim(true)
@@ -3453,7 +3460,7 @@ function M.init(ctx)
                     pcall(Gacha.look)
                     Market.seen = Market.data()
                     ui.dirty = true
-                    if ui.page == "exchange" or ui.page == "snipe" then pcall(Work.ready) end
+                    if ui.page == "exchange" or ui.page == "snipe" then pcall(Work.ready, 20) end
                     if ui.page == "exchange" and os.clock() - priced > 90 then
                         priced = os.clock()
                         pcall(Market.preview)
