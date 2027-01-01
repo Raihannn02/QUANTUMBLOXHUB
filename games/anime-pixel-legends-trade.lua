@@ -1,5 +1,5 @@
 --[[
-    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.3.0)
+    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.4.0)
     Windows & Mobile Executor
 
     Checker   Counts Secret and Divine fighters in the Bag, gear (scythes first) and pets.
@@ -39,7 +39,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.3.0"
+local MODULE_VERSION = "v1.4.0"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -57,9 +57,9 @@ local function amount(value)
     return type(value) == "number" and value == value and value >= 1 and value < math.huge and math.floor(value) or nil
 end
 -- book: Ask = cheapest seller, Bid = highest buyer, Recent = last sales, Guide = the game's own guide,
--- all for the same grade and level or better. Returns price and "instant" or "listed",
--- or nil and the reason not to sell now.
-function Logic.price(book, speed)
+-- all for the same grade and level or better. know = what earlier sales taught (see Logic.learn).
+-- Returns price and "instant" or "listed", or nil and the reason not to sell now.
+function Logic.price(book, speed, know)
     local ask, bid = amount(book.Ask), amount(book.Bid)
     local usual = amount(book.Recent) or amount(book.Guide)
     if not usual then
@@ -70,18 +70,44 @@ function Logic.price(book, speed)
         if bid < usual * 0.7 then return nil, "The best buyer pays far below recent sales" end
         return bid, "instant"
     end
-    local price = usual
+    local quick = know ~= nil and know.quick == true
+    local price = math.floor(usual * (1 + (know and know.over or Logic.START)))
     if ask then
-        -- A little under the cheapest seller, and not far above what people really paid
-        price = math.min(ask - math.max(1, math.floor(ask * 0.005)), math.floor(usual * 1.05))
+        -- First in line costs only a few Gems. An item that sells within minutes does not have to
+        -- follow one seller below the usual price: that copy is gone soon
+        local under = ask - math.max(1, math.floor(ask * 0.0005))
+        if under < usual * 0.7 and (bid or 0) < usual * 0.7 then
+            return nil, "The market is far below recent sales"
+        end
+        if under < price then
+            local own = math.floor(usual * (1 + math.max(0, know and know.over or 0) * 0.25))
+            price = quick and math.min(price, math.max(under, own)) or under
+        end
     end
     price = math.max(1, price, bid or 1)
     if price < usual * 0.7 then
         return nil, "The market is far below recent sales"
-    elseif bid and bid >= price * 0.97 then
+    elseif bid and bid >= price * (quick and 0.99 or 0.97) then
         return bid, "instant"
     end
     return price, "listed"
+end
+-- What one sale or one wait teaches. over = how far above the usual price the next copy starts,
+-- quick = copies sell within minutes. waited = seconds on the market, sold = false when nobody bought
+Logic.START, Logic.LEAST, Logic.MOST = 0.05, -0.05, 0.15
+Logic.PATIENCE = 600
+function Logic.learn(know, waited, sold)
+    local over, step = know and know.over or Logic.START, 0
+    if not sold then
+        step = -0.02
+    elseif waited <= 45 then
+        step = 0.02
+    elseif waited <= 240 then
+        step = 0.01
+    elseif waited > 900 then
+        step = -0.01
+    end
+    return { over = math.clamp(math.floor((over + step) * 1000 + 0.5) / 1000, Logic.LEAST, Logic.MOST), quick = sold and waited <= 300 }
 end
 -- Gems left after the sale tax and the listing fee
 function Logic.net(price, count, taxBps, fee)
@@ -94,10 +120,27 @@ function Logic.top(kind, grade, shiny)
     if kind == "egg" then return false end
     return shiny == true or (tonumber(grade) or 0) >= (kind == "gear" and 4 or 3)
 end
--- The listing fee is paid again, so an offer follows the market rarely and only when it matters
-function Logic.relist(offer, book, now, fee)
-    local ask = amount(book.Ask)
-    return ask ~= nil and offer.moves < 4 and now - offer.at >= 1800 and ask < offer.price * 0.98 and fee <= offer.price * 0.02
+-- The listing fee is paid again at every move. So a small fee moves after about ten minutes, a fee that
+-- is a larger part of the price later, and one over 2% of the price never
+function Logic.patience(price, fee)
+    return math.clamp(Logic.PATIENCE * fee / (price * 0.01), Logic.PATIENCE, 3600)
+end
+-- A move must bring the price down by clearly more than it costs, else the fee is wasted
+function Logic.drop(price, fee)
+    return math.max(price * 0.01, fee * 3)
+end
+-- What an unsold copy teaches: one step down from the price that did not sell
+function Logic.lower(know, price, usual, fee)
+    local over = know and know.over or Logic.START
+    if not usual then return Logic.learn({ over = over }, 0, false) end
+    local step = math.max(0.02, Logic.drop(price, fee) / usual + 0.001)
+    return { over = math.max(Logic.LEAST, math.floor((math.min(over, price / usual - 1) - step) * 1000) / 1000), quick = false }
+end
+-- With nobody cheaper there is no hurry
+function Logic.relist(offer, price, now, fee, ask)
+    local wait = Logic.patience(offer.price, fee) * ((not ask or ask >= offer.price) and 3 or 1)
+    return offer.moves < 8 and fee <= offer.price * 0.02 and now - offer.at >= wait
+        and price <= offer.price - Logic.drop(offer.price, fee)
 end
 -- costs: { standard =, limited = }, limited is nil when no banner is live. turn counts the summons
 function Logic.summon(mode, gems, keep, costs, turn)
@@ -319,7 +362,8 @@ function M.init(ctx)
         done = {},            -- [order key] = amount sent, a second count next to the PC app's
         sell = {},            -- Exchange: [item id] = amount still to put up
         sellMode = "smart",   -- "smart" or "instant"
-        follow = true,        -- lower the price when others are clearly cheaper
+        follow = true,        -- lower the price step by step while nobody buys
+        learn = {},           -- [item key # grade] = { over, quick, at }: what earlier sales taught
         keepTop = true,       -- never sell S and X gear, A and S pets, shiny pets
         offers = {},          -- [offer id] = what this script placed
         moves = {},           -- [item id] = how often its price was lowered since the last sale
@@ -699,7 +743,7 @@ function M.init(ctx)
     local spent = {} -- unit ids that were delivered; never offered again
     local Orders = { on = false, job = nil, tries = {}, app = "Looking for the PC app", tone = "muted", mode = nil, waiting = 0, sent = 0, count = 0, view = "", rows = {}, known = {}, short = nil, rowView = "" }
     local Work = { busy = false }
-    local Market = { on = false, token = 0, status = "Off", tone = "muted", prices = {}, held = {}, used = {}, claimed = {}, checked = {}, log = {}, asked = -60, earned = 0, sold = 0, view = "" }
+    local Market = { on = false, token = 0, status = "Off", tone = "muted", prices = {}, held = {}, used = {}, claimed = {}, checked = {}, log = {}, asked = -60, earned = 0, sold = 0, paid = 0, worth = 0, open = {}, watched = -600, view = "" }
     local Gacha = { on = false, token = 0, status = "Off", tone = "muted", costs = {}, gems = 0, pulls = 0, spent = 0, best = 0, turn = 1, fails = 0, rolledAt = -60, log = {} }
     local Snipe = { on = false, token = 0, status = "Off", tone = "muted", books = {}, notes = {}, held = {}, claimed = {}, dropped = {}, missing = {}, usual = {}, log = {}, bought = 0, spent = 0, turn = 0 }
     -- What the current trade is filled from: the order being delivered, or the Send page
@@ -1364,6 +1408,20 @@ function M.init(ctx)
         while alive() and os.clock() < limit do task.wait(0.1) end
     end
 
+    -- The server loads the offers of this account only when it is asked to, as the game's own Exchange
+    -- window does. Until then the list looks empty, so nothing may be decided from it
+    function Work.ready()
+        local exchange = Market.data()
+        if exchange and exchange.Available then
+            Work.asleep = nil
+            return true
+        elseif exchange and not exchange.Paused and os.clock() - (Work.asked or -60) > 10 then
+            Work.asked = os.clock()
+            Work.asleep = Work.asleep or os.clock()
+            Work.invoke("Exchange/Refresh")
+        end
+        return false
+    end
     -- Checks that selling and buying share. Returns a pause in seconds when it is not the time
     function Work.gate(owner)
         local exchange, data = Market.data()
@@ -1380,6 +1438,13 @@ function M.init(ctx)
             return 0.3
         elseif Work.blocked() then
             owner.say("Waiting for the trade to end", "muted")
+            return 1
+        elseif exchange.Paused then
+            owner.say("The Exchange is paused by the game", "warn")
+            return 10
+        elseif not Work.ready() then
+            local long = Work.asleep and os.clock() - Work.asleep > 30
+            owner.say(long and "The Exchange is not available right now. Trying again" or "Opening the Exchange", long and "warn" or "muted")
             return 1
         end
     end
@@ -1449,12 +1514,63 @@ function M.init(ctx)
         ui.dirty = true
     end
 
+    -- What is known about one item and grade. After half a day the market is a new one
+    function Market.know(key, grade)
+        local know = cfg.learn[key .. "#" .. tostring(grade or 0)]
+        return know and os.time() - know.at < 43200 and know or nil
+    end
+    -- One lesson per price: copies that were listed before the last lesson say nothing new
+    function Market.teach(mine, waited, sold)
+        if cfg.sellMode ~= "smart" then return end
+        local know = Market.know(mine.key, mine.grade)
+        if know and mine.at < know.at then return end
+        local new = Logic.learn(know, waited, sold)
+        new.at = os.time()
+        cfg.learn[mine.key .. "#" .. tostring(mine.grade or 0)] = new
+        return new.over - (know and know.over or Logic.START)
+    end
+    -- The server keeps the last sales, so the first price does not start from nothing
+    function Market.recall()
+        local ok, page = Work.invoke("Exchange/History")
+        Market.past = {}
+        for _, offer in ipairs(ok == true and type(page) == "table" and type(page.Offers) == "table" and page.Offers or {}) do
+            local from, to, price = tonumber(offer.CreatedAtMs), tonumber(offer.ClosedAtMs), tonumber(offer.Price)
+            if offer.Side == "sell" and offer.CloseReason == "filled" and from and to and price and workspace:GetServerTimeNow() - to / 1000 < 21600 then
+                local past = Market.past[offer.ItemKey] or { count = 0, waited = 0, price = 0 }
+                Market.past[offer.ItemKey] = past
+                past.count, past.waited, past.price = past.count + 1, past.waited + math.max(0, (to - from) / 1000 - 20), past.price + price
+            end
+        end
+    end
+    -- Past sales count only when they were near the price of this grade
+    function Market.first(key, usual)
+        local past = Market.past and Market.past[key]
+        if not past or past.count < 3 or not usual then return nil end
+        local near = past.price / past.count / usual
+        return near > 0.8 and near < 1.25 and { over = Logic.START, quick = past.waited / past.count <= 300 } or nil
+    end
+
+    -- Price for the next copy. When the cheapest offer is an own one it is no competitor:
+    -- a slow item may go below it after a step down, a fast one may go above it
+    function Market.quote(book, key, know)
+        for _, mine in pairs(cfg.offers) do
+            if mine.key == key and mine.price == book.Ask and not mine.moving and cfg.sellMode == "smart" then
+                local alone = table.clone(book)
+                alone.Ask = nil
+                local price, how = Logic.price(alone, "smart", know)
+                if how == "listed" and not (know and know.quick) then price = math.min(price, mine.price) end
+                return price, how
+            end
+        end
+        return Logic.price(book, cfg.sellMode, know)
+    end
+
     -- Finds the offer that belongs to the saved intent. Only a new offer with the same item and price counts
     function Market.adopt()
         local plan, exchange = cfg.placing, Market.data()
         for _, offer in pairs(plan and exchange and exchange.Offers or {}) do
             if offer.Side == "sell" and offer.ItemKey == plan.key and offer.Price == plan.price and not plan.known[offer.OfferId] then
-                cfg.offers[offer.OfferId] = { item = plan.item, key = plan.key, price = plan.price, grade = plan.grade, level = plan.level, fee = plan.fee, at = os.time(), moves = cfg.moves[plan.item] or 0 }
+                cfg.offers[offer.OfferId] = { item = plan.item, key = plan.key, price = plan.price, grade = plan.grade, level = plan.level, fee = plan.fee, how = plan.how, usual = plan.usual, at = os.time(), moves = cfg.moves[plan.item] or 0 }
                 local left = (cfg.sell[plan.item] or 0) - plan.count
                 cfg.sell[plan.item] = left > 0 and left or nil
                 cfg.placing = nil
@@ -1475,12 +1591,12 @@ function M.init(ctx)
         end
         return cfg.placing == nil
     end
-    function Market.place(item, unit, count, key, price, how, fee)
+    function Market.place(item, unit, count, key, price, how, fee, usual)
         local exchange = Market.data()
         local known = {}
         for _, offer in pairs(exchange.Offers) do known[offer.OfferId] = true end
         cfg.placing = {
-            item = item.id, key = key, price = price, count = count, how = how, fee = fee,
+            item = item.id, key = key, price = price, count = count, how = how, fee = fee, usual = usual,
             grade = unit and unit.grade or 0, level = unit and unit.rank or 0, known = known,
         }
         if not save() then
@@ -1509,7 +1625,9 @@ function M.init(ctx)
             local boxes = (tonumber(offer.ItemsBox) or 0) + (tonumber(offer.GemsBox) or 0)
             if offer.Side == "sell" and offer.Status ~= "hold" and boxes > 0 and os.clock() - (Market.claimed[id] or -60) > 8 and (mine or manual) then
                 Market.claimed[id] = os.clock()
-                local filled = tonumber(offer.Filled) or 0
+                -- Read before collecting: the game changes the offer while it is collected
+                local filled, closed, from = tonumber(offer.Filled) or 0, offer.Status == "closed", tonumber(offer.ActiveAtMs)
+                local expired = offer.CloseReason == "expired"
                 Work.run(2, function()
                     local ok, got = Work.invoke("Exchange/Collect", id)
                     if ok ~= true or type(got) ~= "table" then return end
@@ -1521,18 +1639,31 @@ function M.init(ctx)
                     elseif gems > 0 then
                         Market.earned = Market.earned + gems
                         Market.sold = Market.sold + 1
-                        if mine then cfg.moves[mine.item] = nil end
-                        Work.list(Market.log, { item = item, text = "Sold", gems = gems, tone = "good" })
+                        local text = "Sold"
+                        if mine then
+                            cfg.moves[mine.item] = nil
+                            -- Only a sale that happened while the script was watching has a known time
+                            if closed and from and Market.open[id] and os.clock() - Market.watched < 60 then
+                                local waited = math.max(0, Market.open[id] - from / 1000)
+                                local step = Market.teach(mine, waited, true)
+                                text = waited < 5 and "Sold at once" or "Sold in " .. (waited < 90 and math.floor(waited) .. "s" or math.floor(waited / 60 + 0.5) .. " min")
+                                text = text .. (step and step ~= 0 and string.format(", next %+d%%", math.floor(step * 100 + (step > 0 and 0.5 or -0.5))) or "")
+                            end
+                            if mine.usual then
+                                Market.paid, Market.worth = Market.paid + mine.price, Market.worth + mine.usual
+                            end
+                        end
+                        Work.list(Market.log, { item = item, text = text, gems = gems, tone = "good" })
                     end
                     if items > 0 then
-                        if mine and (mine.moving or offer.CloseReason == "expired") then
+                        if mine and (mine.moving or expired) then
                             cfg.sell[mine.item] = (cfg.sell[mine.item] or 0) + items
                             if mine.moving then cfg.moves[mine.item] = mine.moves + 1 end
                         else
                             Work.list(Market.log, { item = item, text = "Returned to your inventory, " .. items .. "x", tone = "muted" })
                         end
                     end
-                    if offer.Status == "closed" then cfg.offers[id] = nil end
+                    if closed then cfg.offers[id] = nil end
                     save()
                 end)
             end
@@ -1545,17 +1676,28 @@ function M.init(ctx)
         local kind, name = tostring(key):match("^(%a+):([%w_]+)")
         return tostring(kind) .. ":" .. tostring(name)
     end
-    -- Moves an offer to a lower price when somebody is clearly cheaper
+    -- Moves an offer to a lower price, one step at a time, while nobody buys it
     function Market.follow(active)
         local exchange = Market.data()
         for _, offer in pairs(exchange.Offers) do
             local mine = cfg.offers[offer.OfferId]
-            if mine and not mine.moving and offer.Status == "open" and active() and os.time() - mine.at >= 1800
-                and os.clock() - (Market.checked[offer.OfferId] or -600) > 120 then
+            local fee = mine and tonumber(mine.fee) or math.huge
+            if mine and not mine.moving and offer.Status == "open" and (tonumber(offer.Filled) or 0) == 0 and active()
+                and os.time() - mine.at >= Logic.patience(mine.price, fee) and os.clock() - (Market.checked[offer.OfferId] or -600) > 120 then
                 Market.checked[offer.OfferId] = os.clock()
                 local book = Market.book(mine.key, mine.grade, mine.level)
-                local price = book and Logic.price(book, "smart")
-                if price and price < mine.price and active() and Logic.relist(mine, book, os.time(), tonumber(mine.fee) or math.huge) then
+                local know = Market.know(mine.key, mine.grade)
+                -- Another copy may have taught the lower price already
+                local lower = know
+                if book and not (know and mine.at < know.at) then
+                    lower = Logic.lower(know, mine.price, amount(book.Recent) or amount(book.Guide), fee)
+                end
+                local price = book and Market.quote(book, mine.key, lower)
+                if price and active() and Logic.relist(mine, price, os.time(), fee, amount(book.Ask)) then
+                    if lower ~= know then
+                        lower.at = os.time()
+                        cfg.learn[mine.key .. "#" .. tostring(mine.grade or 0)] = lower
+                    end
                     mine.moving = true
                     save()
                     Work.run(2, function()
@@ -1564,19 +1706,30 @@ function M.init(ctx)
                             save()
                         end
                     end)
+                    return -- one at a time: the others wait for the new price to show what it does
                 end
             end
         end
     end
-    -- The next thing to sell. Items without an offer go first, so the slots hold different items
+    -- The next thing to sell. Items without an offer go first, so the slots hold different items.
+    -- Within that the most valuable goes first: a slot is the scarce thing
     function Market.next(exchange)
         local open = {}
         for _, offer in pairs(exchange.Offers) do
             local mine = cfg.offers[offer.OfferId]
             if mine then open[mine.item] = true end
         end
+        local order = {}
+        for index, item in ipairs(Game.catalog) do
+            if (cfg.sell[item.id] or 0) > 0 then table.insert(order, { item, Market.prices[item.id] or 0, index }) end
+        end
+        table.sort(order, function(a, b)
+            if a[2] ~= b[2] then return a[2] > b[2] end
+            return a[3] < b[3]
+        end)
         for pass = 1, 2 do
-            for _, item in ipairs(Game.catalog) do
+            for _, entry in ipairs(order) do
+                local item = entry[1]
                 local held = Market.held[item.id]
                 if (cfg.sell[item.id] or 0) > 0 and (open[item.id] == true) == (pass == 2) and not (held and os.clock() < held[1]) then
                     if Market.free(item) > 0 then return item end
@@ -1600,14 +1753,10 @@ function M.init(ctx)
         Market.say("Checking the price of " .. item.name)
         local book = Market.book(key, unit and unit.grade, unit and unit.rank)
         if not book then return hold("No price from the server") end
-        local price, how = Logic.price(book, cfg.sellMode)
+        local usual = amount(book.Recent) or amount(book.Guide)
+        local know = Market.know(key, unit and unit.grade) or Market.first(key, usual)
+        local price, how = Market.quote(book, key, know)
         if not price then return hold(how) end
-        if how == "listed" then
-            for id, mine in pairs(cfg.offers) do
-                -- Never undercut yourself
-                if mine.key == key and mine.price == book.Ask and exchange.Offers and not mine.moving then price = mine.price end
-            end
-        end
         local count = 1
         if not unit then
             count = math.max(1, math.min(cfg.sell[item.id], Market.free(item), tonumber(exchange.GroupLimits and exchange.GroupLimits[info.Group]) or 1))
@@ -1620,7 +1769,7 @@ function M.init(ctx)
             return Market.say("Needs " .. Logic.short(fee) .. " Gems for the listing fee", "warn")
         end
         if active() then
-            Work.run(2.5, function() Market.place(item, unit, count, key, price, how, fee) end)
+            Work.run(2.5, function() Market.place(item, unit, count, key, price, how, fee, usual) end)
         end
     end
     function Market.step(active)
@@ -1632,7 +1781,12 @@ function M.init(ctx)
             cfg.placing = nil
             save()
         end
+        -- When an offer was last seen open tells how long it took to sell
+        for _, offer in pairs(Market.data().Offers) do
+            if offer.Status ~= "closed" then Market.open[offer.OfferId] = workspace:GetServerTimeNow() end
+        end
         Market.claim()
+        Market.watched = os.clock()
         if not active() then return 0 end
         local exchange, data = Market.data()
         if exchange.Paused or not exchange.Available then
@@ -1679,6 +1833,9 @@ function M.init(ctx)
         STATE.spawn(function()
             while Market.running and STATE.alive() do task.wait(0.1) end
             Market.running = true
+            Market.open, Market.watched = {}, -600
+            pcall(Market.recall)
+            if active() and next(Market.prices) == nil then pcall(Market.preview) end
             while active() do
                 local ok, pause = pcall(Market.step, active)
                 if not ok then
@@ -1848,6 +2005,7 @@ function M.init(ctx)
             while next(cfg.bids) and STATE.alive() and os.clock() < limit do
                 Snipe.say("Taking your Gems back", "warn")
                 local ok, err = pcall(function()
+                    if not Work.ready() then return end
                     Snipe.sync()
                     for id, mine in pairs(table.clone(cfg.bids)) do
                         if not mine.final then Snipe.cancel(id) end
@@ -2582,7 +2740,7 @@ function M.init(ctx)
         ui.dirty = true
     end)
     Market.hint = Kit.paragraph(priceCard.body, "", 14, "muted")
-    Kit.toggle(priceCard.body, "Follow the Market", "Lowers the price when others are over 2% cheaper. At most every 30 minutes and 4 times per sale, because the listing fee is paid again", cfg.follow, function(on)
+    Kit.toggle(priceCard.body, "Follow the Market", "Lowers the price step by step when nobody buys for about 10 minutes. The listing fee is paid again each time, so it waits longer when the fee is a larger part of the price", cfg.follow, function(on)
         cfg.follow = on
         save()
     end)
@@ -2628,6 +2786,10 @@ function M.init(ctx)
     Kit.buttons(Market.offersCard.frame, { { "Claim Now", "inbox", function()
         STATE.spawn(function()
             if Work.blocked() then return notify("Please Wait", "A trade or another step is still running.", 4) end
+            if not Work.ready() then
+                task.wait(2)
+                if not Work.ready() then return notify("Please Wait", "The Exchange is still loading. Try again in a moment.", 4) end
+            end
             Market.claim(true)
         end)
     end } })
@@ -2674,7 +2836,7 @@ function M.init(ctx)
         Market.tile("slots", exchange and tostring(exchange.SlotsUsed) .. " / " .. tostring(exchange.SlotCap) or "-")
         Market.tile("earned", Logic.short(Market.earned))
         Kit.set(Market.hint, "Text", cfg.sellMode == "smart"
-            and "Puts your item just under the cheapest seller of the same grade, and close to what people really paid. When a buyer pays nearly the same, it is sold to them at once."
+            and "Learns from your own sales. When a copy sells at once, the next one starts higher. When nobody buys, the price comes down step by step. The most valuable items go first."
             or "Sells to the highest waiting buyer. This is the fastest way, for a little less.")
         local worth, count = 0, 0
         for id, n in pairs(cfg.sell) do
@@ -2701,6 +2863,9 @@ function M.init(ctx)
             table.insert(lines, { item = Game.byId[entry.item], title = nameOf(entry.item), text = entry.text, value = entry.gems and "+" .. Logic.short(entry.gems) or "", valueTone = "good", note = entry.time })
         end
         Work.rows(Market.logList, Market.logCard, Market.logEmpty, lines)
+        if Market.logCard.note then
+            Kit.set(Market.logCard.note, "Text", Market.worth > 0 and string.format("%d sold, %+.1f%% vs recent sales", Market.sold, (Market.paid / Market.worth - 1) * 100) or "")
+        end
         Shell.navState("exchange", Market.on and "On" or "Off", Market.on)
     end
 
@@ -3288,6 +3453,7 @@ function M.init(ctx)
                     pcall(Gacha.look)
                     Market.seen = Market.data()
                     ui.dirty = true
+                    if ui.page == "exchange" or ui.page == "snipe" then pcall(Work.ready) end
                     if ui.page == "exchange" and os.clock() - priced > 90 then
                         priced = os.clock()
                         pcall(Market.preview)
