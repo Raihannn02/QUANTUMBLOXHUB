@@ -1,10 +1,11 @@
 --[[
-    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.0.0)
+    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.1.0)
     Windows & Mobile Executor
 
     Checker   Counts Secret and Divine fighters in the Bag, gear (scythes first) and pets.
     Send      Sends the amounts you choose to one player.
     Receive   Accepts and readies trades from the players you choose. Never gives items.
+    Orders    Only with the QuantumBlox Delivery app on the same PC: delivers its orders one by one.
 
     How a trade is kept from being sent twice:
       - One trade at a time. The partner is checked by UserId, never by display name.
@@ -13,6 +14,8 @@
         confirmed (server "done" event, or trade counter plus inventory), in the same save.
       - After a lost connection or a re-run the saved batch is compared with the inventory first.
         If the result is not certain, sending stops and asks. It never guesses and never retries.
+      - Orders: the PC app must allow every batch before Ready, and each result is saved together
+        with the batch and reported until the app has it. Amounts per order are also counted here.
 
     Thread rule: requiring game modules lowers the thread identity, so the GUI is only touched
     from RenderStepped and from clicks. Everything else stores plain Lua values.
@@ -25,7 +28,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.0.0"
+local MODULE_VERSION = "v1.1.0"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -160,6 +163,8 @@ function M.init(ctx)
         declineOthers = false,
         antiAfk = true,
         ownedOnly = true,
+        outbox = {},          -- results the PC app has not received yet: { batchId, result }
+        done = {},            -- [order key] = amount sent, a second count next to the PC app's
         pending = nil,        -- batch that was readied and is not confirmed yet
     }
     local anyone = false      -- accept from everyone; never saved
@@ -491,6 +496,11 @@ function M.init(ctx)
     -- Send: batch, confirmation and the job itself
     -- =========================================================================
     local spent = {} -- unit ids that were delivered; never offered again
+    local Orders = { on = false, job = nil, tries = {}, app = "Looking for the PC app", tone = "muted", mode = nil, waiting = 0, sent = 0, count = 0, view = "" }
+    -- What the current trade is filled from: the order being delivered, or the Send page
+    local function activePlan()
+        return Orders.job and { [Orders.job.item] = Orders.job.amount } or cfg.plan
+    end
     local function planLeft()
         local total = 0
         for _, n in pairs(cfg.plan) do total = total + n end
@@ -499,7 +509,7 @@ function M.init(ctx)
     local function buildBatch(inv)
         local batch = {}
         for _, item in ipairs(Game.catalog) do
-            local want = cfg.plan[item.id] or 0
+            local want = activePlan()[item.id] or 0
             local slot = inv.items[item.id]
             if want > 0 and slot and #batch < MAX_THINGS then
                 if item.kind == "egg" then
@@ -567,9 +577,16 @@ function M.init(ctx)
             return
         end
         local counts, total = countBatch(pending.items)
-        for id, n in pairs(counts) do
-            local left = (cfg.plan[id] or 0) - n
-            cfg.plan[id] = left > 0 and left or nil
+        if pending.batchId then
+            cfg.done[pending.key] = (cfg.done[pending.key] or 0) + total
+            table.insert(cfg.outbox, { pending.batchId, "sent" })
+            Orders.sent = Orders.sent + total
+            Orders.count = Orders.count + 1
+        else
+            for id, n in pairs(counts) do
+                local left = (cfg.plan[id] or 0) - n
+                cfg.plan[id] = left > 0 and left or nil
+            end
         end
         for _, entry in ipairs(pending.items) do
             if entry.unit then spent[entry.unit] = true end
@@ -579,12 +596,23 @@ function M.init(ctx)
         stats.sent = stats.sent + total
         stats.trades = stats.trades + 1
         ui.lists = true
-        log("sent", pending.userId, pending.name, "Sent " .. itemsText(total) .. ", trade completed", counts)
+        log("sent", pending.userId, pending.name, "Sent " .. itemsText(total) .. ", trade completed" .. (pending.orderId and "  ·  Order " .. pending.orderId or ""), counts)
     end
     local function forgetPending()
+        if cfg.pending and cfg.pending.batchId then
+            table.insert(cfg.outbox, { cfg.pending.batchId, "not" })
+        end
         cfg.pending = nil
         save()
         ui.dirty = true
+    end
+    -- "Not sent" needs an answer from the server. After a lost connection the inventory here stands
+    -- still and looks like nothing was sent, while the trade may have finished on the server.
+    -- An answered cancel also means that no trade is open any more.
+    local function provenNot()
+        if live() or cfg.pending.done or call("cancel") == nil then return false end
+        task.wait(0.5)
+        return cfg.pending ~= nil and verdict(cfg.pending) == "not"
     end
     -- Settles a batch left by a lost connection, a crash or a re-run
     local function settleOld()
@@ -602,6 +630,8 @@ function M.init(ctx)
         if not STATE.alive() or not cfg.pending then
             return cfg.pending == nil
         end
+        if result == "not" and not provenNot() then result = "unsure" end
+        if not cfg.pending then return true end
         setSend("Off", "muted")
         if result == "sent" then
             credit()
@@ -617,6 +647,7 @@ function M.init(ctx)
     end
     local function stopSending(text, tone)
         sending = false
+        Orders.on = false
         sendToken = sendToken + 1
         setSend(text or "Off", tone or "muted")
     end
@@ -630,8 +661,64 @@ function M.init(ctx)
         return nil
     end
 
+    -- -------------------------------------------------------------------------
+    -- PC app: requests to this PC only, with the key the app left in the workspace folder
+    -- -------------------------------------------------------------------------
+    pcall(function()
+        local key = isfile("QBX_Delivery_Key.txt") and readfile("QBX_Delivery_Key.txt"):match("^%s*(%x+)%s*$")
+        local send = request or http_request or (http and http.request)
+        if key and #key == 64 and canSave and type(send) == "function" then
+            Orders.key, Orders.request = key, send
+        end
+    end)
+    -- Returns the answer as a table, or nil when the app did not answer in time
+    function Orders.call(path, body, seconds)
+        local finished, answer = false, nil
+        body.userId = LocalPlayer.UserId
+        task.spawn(function()
+            pcall(function()
+                local reply = Orders.request({
+                    Url = "http://127.0.0.1:47820/bridge/" .. path, Method = "POST",
+                    Headers = { ["Content-Type"] = "application/json", ["X-QBX-Key"] = Orders.key },
+                    Body = HttpService:JSONEncode(body),
+                })
+                if type(reply) ~= "table" then return end
+                if reply.StatusCode == 401 then Orders.refused = true end
+                local decoded = reply.StatusCode == 200 and HttpService:JSONDecode(reply.Body)
+                answer = type(decoded) == "table" and decoded or nil
+            end)
+            finished = true
+        end)
+        local limit = os.clock() + (seconds or 6)
+        while not finished and os.clock() < limit and STATE.alive() do task.wait(0.05) end
+        return answer
+    end
+    function Orders.report(batchId, result)
+        table.insert(cfg.outbox, { batchId, result })
+        save()
+    end
+    -- Delivers saved results in order. True when none is left
+    function Orders.flush()
+        if Orders.flushing then return false end
+        Orders.flushing = true
+        while cfg.outbox[1] and STATE.alive() do
+            local entry = cfg.outbox[1]
+            local reply = Orders.call("result", { batchId = entry[1], result = entry[2] })
+            if not reply then break end
+            if reply.ok ~= true and entry[2] == "sent" then
+                -- Only possible when the app lost its log. cfg.done still stops a second delivery
+                notify("Order Not Counted", "The PC app does not know a finished trade. Check its log before you continue.", 8)
+            end
+            table.remove(cfg.outbox, 1)
+            save()
+        end
+        Orders.flushing = false
+        return cfg.outbox[1] == nil
+    end
+
     -- One trade from open to confirmed result: "sent", "not" or "unsure"
     local function runTrade(token, trade, userId, name)
+        local job = Orders.job
         trade.handled = true
         local function open()
             return trade.ended == nil
@@ -681,6 +768,23 @@ function M.init(ctx)
                 if open() and offerKey(trade.view.you) ~= wanted then
                     wanted = nil
                     cancel("The offer did not match the plan")
+                elseif open() and job then
+                    -- The PC app reads the order again and writes this batch down before it allows Ready
+                    setSend("Checking the order")
+                    local batchId = HttpService:GenerateGUID(false)
+                    local _, total = countBatch(staged)
+                    local reply = Orders.call("open", { orderId = job.orderId, batchId = batchId, amount = total, username = name, item = job.item }, 40)
+                    local allowed = reply and reply.ok == true and open() and active(token) and offerKey(trade.view.you) == wanted
+                    if allowed then
+                        cfg.pending = { name = name, userId = userId, items = staged, trades = inv.trades, at = os.time(), orderId = job.orderId, batchId = batchId, key = job.key }
+                        allowed = save()
+                        if not allowed then cfg.pending = nil end
+                    end
+                    if not allowed then
+                        trade.denied = true
+                        cancel(reply and reply.reason == "closed" and "The order is no longer active" or "The PC app did not allow this trade")
+                        Orders.report(batchId, "not")
+                    end
                 elseif open() then
                     cfg.pending = { name = name, userId = userId, items = staged, trades = inv.trades, at = os.time() }
                     if not save() and not ui.warned then
@@ -734,10 +838,15 @@ function M.init(ctx)
             elseif trade.ended == "done" then
                 -- The server said done: it counts as sent even if the inventory is late
                 if waited > 12 then
+                    if cfg.pending.batchId then -- orders are never counted without proof
+                        cfg.pending.done = true
+                        save()
+                        return "unsure"
+                    end
                     credit()
                     return "late"
                 end
-            elseif result == "not" and waited > 3 then
+            elseif result == "not" and waited > 3 and provenNot() then
                 forgetPending()
                 return "not", trade.message
             elseif waited > 12 then
@@ -746,6 +855,166 @@ function M.init(ctx)
             task.wait(0.4)
         end
         return "unsure"
+    end
+
+    local function askToTrade(token, target)
+        setSend("Asking @" .. target.Name .. " to trade")
+        ask = { id = target.UserId, at = os.clock() }
+        local mine = ask
+        local ok, message = call("ask", target.UserId)
+        if ok then
+            while active(token) and not live() and not mine.declined and os.clock() - mine.at < 32 do
+                setSend(string.format("Waiting for @%s to accept (%ds)", target.Name, math.max(0, 32 - math.floor(os.clock() - mine.at))))
+                task.wait(0.2)
+            end
+            if mine.declined then
+                log("declined", target.UserId, target.Name, "Said no to your request")
+                task.wait(5)
+            end
+        else
+            ask = nil
+            setSend(message, "warn")
+            task.wait(4)
+        end
+    end
+
+    -- Orders: one step at a time, so the PC app decides anew before every request and every trade
+    function Orders.hold(job, reason)
+        Orders.tries[job.orderId] = nil
+        Orders.flush() -- the log keeps its order: first the trade, then the hold
+        Orders.call("hold", { orderId = job.orderId, reason = reason })
+        log("cancelled", job.userId, job.username, "Order " .. job.orderId .. " is on hold. See the PC app.")
+    end
+    -- Settles a batch the script could not confirm. False while only the owner can tell
+    function Orders.settle()
+        if not cfg.pending then return true end
+        if settleOld() then return true end
+        if not cfg.pending.batchId then
+            setSend("Check the last trade on the Send page first", "warn")
+            return false
+        end
+        if not cfg.pending.reported then
+            table.insert(cfg.outbox, { cfg.pending.batchId, "unsure" })
+            cfg.pending.reported = true
+            save()
+            Orders.flush()
+        end
+        local reply = Orders.call("job", { name = LocalPlayer.Name, players = {}, batchId = cfg.pending.batchId })
+        if reply and reply.settled == "sent" then
+            credit()
+            return true
+        elseif reply and reply.settled == "not" then
+            forgetPending()
+            return true
+        end
+        setSend("The last trade is not certain. Decide it in the PC app", "warn")
+        return false
+    end
+    function Orders.step(token)
+        if not Orders.flush() then
+            setSend("Waiting for the PC app", "warn")
+            return 3
+        elseif live() and (cfg.pending or session.role ~= "send" or session.handled) then
+            setSend("Waiting for the open trade to end", "muted")
+            return 0.5
+        elseif not Orders.settle() then
+            return 4
+        end
+        local names = {}
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer then table.insert(names, player.Name) end
+        end
+        local reply = Orders.call("job", { name = LocalPlayer.Name, players = names })
+        Orders.seen(reply)
+        if not reply then
+            setSend("Waiting for the PC app", "warn")
+            return 3
+        elseif not reply.sender then
+            setSend("Choose this account as the sender in the PC app", "warn")
+            return 3
+        elseif reply.mode ~= "on" then
+            setSend("Auto Delivery is off in the PC app", "warn")
+            return 3
+        end
+        local job = type(reply.job) == "table" and reply.job or nil
+        local target = job and findPlayer(job.username)
+        if not target then
+            setSend(Orders.waiting > 0 and "Waiting for buyers to join" or "No orders waiting")
+            return 3
+        end
+        job.userId = target.UserId
+        local item, inv = Game.byId[job.item], refresh()
+        local slot = item and inv and inv.items[job.item]
+        if not inv then
+            return 2
+        elseif (cfg.done[job.key] or 0) + job.amount > job.limit then
+            Orders.hold(job, "count_mismatch")
+            return 1
+        elseif not slot or slot.free < job.amount then
+            Orders.hold(job, "no_stock")
+            return 1
+        end
+        local tries = Orders.tries[job.orderId] or { silent = 0, fails = 0 }
+        Orders.tries[job.orderId] = tries
+        Orders.job = job
+        ui.dirty = true
+        if not live() then
+            if tries.silent >= 10 then
+                Orders.hold(job, "no_answer")
+                return 1
+            end
+            tries.silent = tries.silent + 1
+            askToTrade(token, target)
+            return 0
+        end
+        local trade = session
+        local result, message = runTrade(token, trade, target.UserId, target.Name)
+        tries.silent = 0
+        if result == "sent" then
+            tries.fails = 0
+        elseif result == "not" and not trade.denied and active(token) then
+            tries.fails = tries.fails + 1
+            log("cancelled", target.UserId, target.Name, "Nothing was sent: " .. tostring(message or "the trade was cancelled") .. "  ·  Order " .. job.orderId)
+            if tries.fails >= 3 then Orders.hold(job, "cancelled_3") end
+        end
+        return 2
+    end
+    function Orders.seen(reply)
+        Orders.mode = reply and reply.mode or nil
+        Orders.waiting = reply and tonumber(reply.waiting) or 0
+        Orders.tone = reply and "good" or "warn"
+        Orders.app = reply and (reply.practice and "Connected, practice shop" or "Connected")
+            or Orders.refused and "Wrong key. Run this script again" or "Not running. Start QuantumBlox Delivery on this PC"
+        ui.dirty = true
+    end
+    function Orders.run(token)
+        setSend("Starting")
+        while not Game.ready and active(token) do task.wait(0.2) end
+        while active(token) do
+            local pause = Orders.step(token)
+            -- The job stays visible while the same order goes on; it is read again in the next step
+            if pause ~= 0 then Orders.job = nil end
+            local limit = os.clock() + math.max(pause, 0.1)
+            while active(token) and os.clock() < limit do task.wait(0.1) end
+        end
+    end
+    -- In the background, also while Orders is off: report results and the stock
+    function Orders.background()
+        while STATE.alive() do
+            local inv = Game.inv
+            if Game.ready and inv then
+                local items = {}
+                for _, item in ipairs(Game.catalog) do
+                    local slot = inv.items[item.id]
+                    table.insert(items, { id = item.id, name = item.name, rarity = item.rarity, free = slot.free, total = slot.total })
+                end
+                local reply = Orders.call("hello", { name = LocalPlayer.Name, items = items })
+                if not reply or not Orders.on then Orders.seen(reply and Orders.call("job", { name = LocalPlayer.Name, players = {} })) end
+                if reply then Orders.flush() end
+            end
+            local limit = os.clock() + 8
+            while STATE.alive() and os.clock() < limit do task.wait(0.25) end
+        end
     end
 
     local function sendJob(token)
@@ -796,33 +1065,17 @@ function M.init(ctx)
             elseif silent >= 10 then
                 return stopSending("@" .. target.Name .. " did not answer 10 requests", "warn")
             elseif batch then
-                setSend("Asking @" .. target.Name .. " to trade")
-                ask = { id = target.UserId, at = os.clock() }
-                local mine = ask
-                local ok, message = call("ask", target.UserId)
                 silent = silent + 1
-                if ok then
-                    while active(token) and not live() and not mine.declined and os.clock() - mine.at < 32 do
-                        setSend(string.format("Waiting for @%s to accept (%ds)", target.Name, math.max(0, 32 - math.floor(os.clock() - mine.at))))
-                        task.wait(0.2)
-                    end
-                    if mine.declined then
-                        log("declined", target.UserId, target.Name, "Said no to your request")
-                        task.wait(5)
-                    end
-                else
-                    ask = nil
-                    setSend(message, "warn")
-                    task.wait(4)
-                end
+                askToTrade(token, target)
             else
                 task.wait(1)
             end
         end
     end
-    local function startSending()
+    local function startSending(orders)
         sendToken = sendToken + 1
         sending = true
+        Orders.on = orders == true
         local token = sendToken
         setSend("Starting")
         STATE.spawn(function()
@@ -832,7 +1085,8 @@ function M.init(ctx)
             end
             if not active(token) then return end
             settling = true
-            local ok, err = pcall(sendJob, token)
+            local ok, err = pcall(orders == true and Orders.run or sendJob, token)
+            Orders.job = nil
             settling = false
             if ok and not sending then
                 if sendStatus == "Confirming the trade" then setSend("Off", "muted") end
@@ -1015,12 +1269,14 @@ function M.init(ctx)
             return stopSending("Off")
         end
         sendSwitch:Set(false, false)
-        if cfg.target == "" then
+        if Orders.on then
+            return notify("Orders Are On", "Turn off Auto Delivery on the Orders page first.", 5)
+        elseif cfg.target == "" then
             return notify("No Player Chosen", "Choose the player who receives the items first.", 5)
         elseif planLeft() == 0 then
             return notify("Nothing to Send", "Set the amounts in the Items card first.", 5)
         end
-        Shell.confirm("Send " .. planLeft() .. " items to @" .. cfg.target .. "?", "Check the username. A finished trade cannot be undone.", "Start Sending", startSending)
+        Shell.confirm("Send " .. planLeft() .. " items to @" .. cfg.target .. "?", "Check the username. A finished trade cannot be undone.", "Start Sending", function() startSending() end)
     end)
     local setSendTile = Kit.tiles(sendPage, { { "left", "Left to Send" }, { "sent", "Sent", "good" }, { "trades", "Trades Done" } })
 
@@ -1099,7 +1355,7 @@ function M.init(ctx)
     end
     local function setAmount(id, amount)
         if sending then
-            return notify("Sending Is On", "Turn off Auto Send before you change the amounts.", 5)
+            return notify("Sending Is On", "Turn off Auto Send or Auto Delivery before you change the amounts.", 5)
         end
         amount = math.clamp(math.floor(tonumber(amount) or 0), 0, freeOf(id))
         cfg.plan[id] = amount > 0 and amount or nil
@@ -1219,7 +1475,65 @@ function M.init(ctx)
     end)
     fromSlot.empty = Kit.label(fromCard.body, "No other player is here yet. You can still type the username.", 14, "muted")
 
-    -- Page 4: Activity
+    -- Page 4: Orders, only when the PC app left its key here
+    if Orders.key then
+        local page = Shell.page("orders", "Orders", "package")
+        Orders.switch = Kit.feature(page, "Auto Delivery", "send", false, function(on)
+            if not on then return stopSending("Off") end
+            Orders.switch:Set(false, false)
+            if sending then
+                return notify("Auto Send Is On", "Turn off Auto Send on the Send page first.", 5)
+            end
+            Shell.confirm("Deliver orders from the PC app?", "Each buyer who joins gets a trade request with exactly the items of their order. A finished trade cannot be undone.", "Start Delivery", function()
+                if not sending then startSending(true) end
+            end)
+        end)
+        Orders.tile = Kit.tiles(page, { { "waiting", "Waiting" }, { "sent", "Items Sent", "good" }, { "trades", "Trades Done" } })
+        Orders.card = Kit.card(page, "Current Order", "user")
+        Orders.empty = Kit.label(Orders.card.body, "No buyer is being served now.", 14, "muted")
+        local appCard = Kit.card(page, "PC App", "wifi")
+        Orders.appText = Kit.paragraph(appCard.body, "", 14, "muted")
+        Kit.paragraph(appCard.body, "Orders, messages and decisions are in the QuantumBlox Delivery page on this PC.", 14, "faint")
+    end
+    function Orders.paint()
+        Orders.switch:Set(Orders.on, false)
+        Orders.switch.status(Orders.on and sendStatus or "Off", Orders.on and sendTone or "muted")
+        Orders.tile("waiting", Orders.waiting)
+        Orders.tile("sent", Orders.sent)
+        Orders.tile("trades", Orders.count)
+        Kit.set(Orders.appText, "Text", Orders.app)
+        Kit.set(Orders.appText, "TextColor3", Kit.color(Orders.tone))
+        Shell.navState("orders", Orders.on and "On" or "Off", Orders.on)
+        local job = Orders.job
+        local view = job and job.orderId .. ":" .. job.amount or ""
+        if view == Orders.view then return end
+        Orders.view = view
+        if Orders.row then Orders.row:Destroy() end
+        Orders.row = nil
+        Orders.empty.Visible = job == nil
+        if not job then return end
+        local item, player = Game.byId[job.item], Players:GetPlayerByUserId(job.userId)
+        local row = Kit.box(Orders.card.body, { BackgroundTransparency = 0, BackgroundColor3 = Kit.color("back") })
+        Orders.row = row
+        Kit.corner(row, 11)
+        Kit.pad(row, 12, 11)
+        local face = Kit.make("ImageLabel", {
+            Size = UDim2.fromOffset(42, 42), BackgroundColor3 = Kit.color("raised"), ScaleType = Enum.ScaleType.Crop,
+            Image = "rbxthumb://type=AvatarHeadShot&id=" .. job.userId .. "&w=150&h=150",
+        }, row)
+        Kit.corner(face, 21)
+        Kit.stroke(face, "accent", 0.35)
+        local texts = Kit.box(row, { Position = UDim2.fromOffset(54, 0), Size = UDim2.new(1, -54, 0, 0) })
+        Kit.stack(texts, 3)
+        Kit.label(texts, (player and player.DisplayName or job.username) .. "  @" .. job.username, 15, "text", Enum.FontWeight.Bold)
+        Kit.label(texts, "Order " .. job.orderId, 14, "muted")
+        local line = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1 }, texts)
+        Kit.stack(line, 8, true)
+        ui.itemIcon(line, item, 28)
+        Kit.label(line, job.amount .. "x " .. item.name .. (job.amount < job.total and " left of " .. job.total or ""), 15, "text", Enum.FontWeight.SemiBold, { Size = UDim2.new(1, -40, 1, 0) })
+    end
+
+    -- Page 5: Activity
     local activityPage = Shell.page("activity", "Activity", "activity")
     local setDone = Kit.tiles(activityPage, { { "sent", "Items Sent" }, { "got", "Items Received", "good" }, { "trades", "Trades Done" } })
     local logCard = Kit.card(activityPage, "This Session", "clock")
@@ -1376,8 +1690,8 @@ function M.init(ctx)
         ui.dirty = false
         local left = planLeft()
         if not Shell.open then
-            local text = sending and "Sending: " .. sendStatus or cfg.autoAccept and receiveStatus or "APL Trade off"
-            Shell.bar(text, (sending or cfg.autoAccept) and "good" or nil, sending and left .. " left" or "+" .. stats.got)
+            local text = sending and (Orders.on and "Orders: " or "Sending: ") .. sendStatus or cfg.autoAccept and receiveStatus or "APL Trade off"
+            Shell.bar(text, (sending or cfg.autoAccept) and "good" or nil, Orders.on and Orders.waiting .. " waiting" or sending and left .. " left" or "+" .. stats.got)
             return
         end
         if ui.lists then
@@ -1391,8 +1705,9 @@ function M.init(ctx)
             paintChecker()
             paintSend()
         end
-        sendSwitch:Set(sending, false)
-        sendSwitch.status(sendStatus, sendTone)
+        sendSwitch:Set(sending and not Orders.on, false)
+        sendSwitch.status(Orders.on and "Off while Auto Delivery is on" or sendStatus, Orders.on and "muted" or sendTone)
+        if Orders.key and built then Orders.paint() end
         acceptSwitch.status(cfg.autoAccept and receiveStatus or "Off", cfg.autoAccept and "good" or "muted")
         setSendTile("left", left)
         setSendTile("sent", stats.sent)
@@ -1413,7 +1728,7 @@ function M.init(ctx)
             paintLog()
         end
         Shell.navState("checker", Game.ready and "Live" or "Loading", Game.ready)
-        Shell.navState("send", sending and left .. " left" or "Off", sending)
+        Shell.navState("send", sending and not Orders.on and left .. " left" or "Off", sending and not Orders.on)
         Shell.navState("receive", cfg.autoAccept and "Auto accept on" or "Off", cfg.autoAccept)
         Shell.navState("activity", stats.trades .. (stats.trades == 1 and " trade" or " trades"), stats.trades > 0)
     end)
@@ -1460,6 +1775,7 @@ function M.init(ctx)
                 task.wait(0.2)
             end
         end)
+        if Orders.key then STATE.spawn(Orders.background) end
         while STATE.alive() do
             task.wait(2)
             if not sending then refresh() end
