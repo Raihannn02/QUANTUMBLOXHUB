@@ -17,10 +17,15 @@
             MaxDamageLevel = 70,   -- damage level per miner, 0 = no limit
             UsePotions = true,     -- drink the potions the account gets as rewards; false keeps them
             LightMode = true,      -- light mode on other platforms too; false turns it off everywhere
+            Webhook = "https://discord.com/api/webhooks/...",  -- Track Stats: one Discord card per account
+            WebhookMinutes = 5,    -- how often the card is updated, 1 to 60
         }
+
+    Track Stats: the webhook link belongs in the config only, never in this file. This file is public, and everyone
+    who has the link can post to the channel.
 ]]
 
-local VERSION = "1.2.1"
+local VERSION = "1.3.0"
 local PLACE_IDS = { [79389059854988] = true }
 local GAME_IDS = { [10740316645] = true }
 
@@ -66,6 +71,8 @@ local userConfig = type(SHARED.KaitunConfig) == "table" and SHARED.KaitunConfig
 local config = {
     MaxDamageLevel = math.clamp(math.floor(tonumber(userConfig.MaxDamageLevel) or 70), 0, 1000),
     UsePotions = userConfig.UsePotions ~= false,
+    Webhook = userConfig.Webhook,
+    WebhookMinutes = math.clamp(tonumber(userConfig.WebhookMinutes) or 5, 1, 60),
 }
 
 -- W Service is the only platform with this table.
@@ -2973,29 +2980,40 @@ local F = (function()
 
     local F = {}
 
-    function F.formatZoneProgressStatus(mg)
+    -- Progress to the next zone: half of it is the research of this zone, half the cash for the next one.
+    function F.zoneProgress(mg)
         local g = mg or S.getMineGame()
-        local curZ = P.highestZone(g)
-        local curKey = DATA.ZONE_KEYS[curZ]
-        if P.isLearned(curKey) then
-            return string.format("Z%d · New zone, learning", curZ), "New zone"
+        local zone = P.highestZone(g)
+        local key = DATA.ZONE_KEYS[zone]
+        if P.isLearned(key) then
+            return { zone = zone, learning = true }
         end
-        local _, done, total = P.researchLeft(g, curKey)
-        local ratio = (total > 0) and math.clamp(done / total, 0, 1) or 1
-        local nextKey = DATA.ZONE_KEYS[curZ + 1]
+        local _, done, total = P.researchLeft(g, key)
+        local research = (total > 0) and math.clamp(done / total, 0, 1) or 1
+        local nextKey = DATA.ZONE_KEYS[zone + 1]
         if not nextKey then
-            local pct = math.floor(ratio * 100 + 0.0001)
-            if pct >= 100 then
-                return string.format("Z%d Newest zone complete", curZ), "100%"
-            end
-            return string.format("Z%d Newest zone · PRG %d%%", curZ, pct), string.format("%d%%", pct)
+            return { zone = zone, research = research, percent = math.floor(research * 100 + 0.0001) }
         end
-        local cashRatio = math.clamp(S.getMoney() / DATA.ZONE_COSTS[nextKey], 0, 1)
-        local pct = math.clamp(math.floor(ratio * 50 + cashRatio * 50 + 0.0001), 0, 100)
-        if pct >= 100 and (ratio < 1 or cashRatio < 1) then
-            pct = 99
+        local cash = math.clamp(S.getMoney() / DATA.ZONE_COSTS[nextKey], 0, 1)
+        local percent = math.clamp(math.floor(research * 50 + cash * 50 + 0.0001), 0, 100)
+        if percent >= 100 and (research < 1 or cash < 1) then
+            percent = 99
         end
-        return string.format("Z%d → Z%d · PRG %d%%", curZ, curZ + 1, pct), string.format("%d%%", pct)
+        return { zone = zone, next = zone + 1, research = research, cash = cash, percent = percent }
+    end
+
+    function F.formatZoneProgressStatus(mg)
+        local p = F.zoneProgress(mg)
+        if p.learning then
+            return string.format("Z%d · New zone, learning", p.zone), "New zone"
+        end
+        local percent = string.format("%d%%", p.percent)
+        if p.next then
+            return string.format("Z%d → Z%d · PRG %s", p.zone, p.next, percent), percent
+        elseif p.percent >= 100 then
+            return string.format("Z%d Newest zone complete", p.zone), percent
+        end
+        return string.format("Z%d Newest zone · PRG %s", p.zone, percent), percent
     end
 
     function F.withActivity(text)
@@ -4514,6 +4532,239 @@ local Light = (function()
 end)()
 
 -- ============================================================================
+-- Track Stats: one Discord card per account, updated in place
+-- ============================================================================
+local Track = (function()
+    local T = {}
+
+    local HttpService = game:GetService("HttpService")
+    local HOSTS = { ["discord.com"] = true, ["discordapp.com"] = true, ["ptb.discord.com"] = true, ["canary.discord.com"] = true }
+    local BLUE, GOLD = 3718648, 16096779
+    local BAR_STEPS = 14
+    -- Where a card cannot be edited every update is a new message, so there are fewer of them.
+    local NO_EDIT_MINUTES = 30
+
+    -- Only an official Discord webhook link is accepted. Returns the clean link and the webhook id.
+    function T.parseUrl(raw)
+        local text = type(raw) == "string" and raw:gsub("%s+", ""):gsub("%?.*$", ""):gsub("/+$", "") or ""
+        local host, path = text:match("^https://([%w%.]+)/api/(.+)$")
+        if not host or not HOSTS[host] then
+            return nil
+        end
+        local id, token = path:gsub("^v%d+/", ""):match("^webhooks/(%d+)/([%w_%-]+)$")
+        if not id then
+            return nil
+        end
+        return "https://discord.com/api/webhooks/" .. id .. "/" .. token, id
+    end
+
+    local function findRequest()
+        local places = {
+            function() return request end,
+            function() return http_request end,
+            function() return http.request end,
+            function() return syn.request end,
+            function() return fluxus.request end,
+        }
+        for _, place in ipairs(places) do
+            local ok, fn = pcall(place)
+            if ok and type(fn) == "function" then
+                return fn
+            end
+        end
+        return nil
+    end
+
+    -- Status code (0 = no answer) and the decoded body. Errors are never logged: they can contain the link.
+    local function send(method, url, body)
+        local ok, result = pcall(T.http, {
+            Url = url,
+            Method = method,
+            Headers = body and { ["Content-Type"] = "application/json" } or nil,
+            Body = body and HttpService:JSONEncode(body) or nil,
+        })
+        if not ok or type(result) ~= "table" then
+            return 0, {}
+        end
+        local read, data = pcall(function()
+            return HttpService:JSONDecode(result.Body)
+        end)
+        return tonumber(result.StatusCode) or 0, read and type(data) == "table" and data or {}
+    end
+
+    -- The avatar picture of the account, nil where this cannot be asked. A new picture can take a few seconds.
+    local function findAvatar()
+        for _ = 1, 3 do
+            local _, data = send("GET", string.format(
+                "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=%d&size=420x420&format=Png&isCircular=false", S.userId))
+            local entry = type(data.data) == "table" and data.data[1]
+            local url = type(entry) == "table" and entry.imageUrl
+            if type(url) == "string" and url:match("^https://") then
+                return url
+            end
+            task.wait(3)
+        end
+        return nil
+    end
+
+    local function bar(percent)
+        local full = math.clamp(math.floor(percent / 100 * BAR_STEPS + 0.5), 0, BAR_STEPS)
+        if percent < 100 then
+            full = math.min(full, BAR_STEPS - 1)
+        end
+        return string.rep("▰", full) .. string.rep("▱", BAR_STEPS - full)
+    end
+
+    local function share(value)
+        return math.floor((value or 0) * 100 + 0.0001)
+    end
+
+    local startedAt = os.time()
+
+    function T.card()
+        local mg = S.getMineGame()
+        local p = F.zoneProgress(mg)
+        local title, text = string.format("Zone %d", p.zone), nil
+        if p.learning then
+            text = "New zone, its research is still being learned"
+        elseif p.next then
+            title = string.format("Zone %d  ➜  Zone %d", p.zone, p.next)
+            text = string.format("%s  **%d%%**\nResearch **%d%%**  ·  Zone cash **%d%%**", bar(p.percent), p.percent, share(p.research), share(p.cash))
+        else
+            title = title .. "  ·  Newest zone"
+            text = string.format("%s  **%d%%**\nResearch **%d%%**", bar(p.percent), p.percent, share(p.research))
+        end
+
+        local miners = 0
+        for key, hv in pairs(type(mg.Holders) == "table" and mg.Holders or {}) do
+            if type(key) == "string" and key:sub(1, 1) == "M" and type(hv) == "table" and type(hv.CharName) == "string" and hv.CharName ~= "" then
+                miners = miners + 1
+            end
+        end
+        local income = P.incomeRate and P.incomeRate > 0 and string.format("$%s / min", S.formatNumber(P.incomeRate * 60)) or "Measuring"
+        local function field(name, value, wide)
+            return { name = name, value = value, inline = not wide }
+        end
+        return {
+            author = { name = S.lp.Name, url = string.format("https://www.roblox.com/users/%d/profile", S.userId) },
+            title = title,
+            description = text,
+            color = p.next and BLUE or GOLD,
+            thumbnail = T.avatar and { url = T.avatar } or nil,
+            fields = {
+                field("💎 Gems", "**" .. S.formatNumber(mg.Gems) .. "**"),
+                field("🎲 Enchant Dice", "**" .. S.formatNumber(mg.EnchantDice) .. "**"),
+                field("📜 Summon Scrolls", "**" .. S.formatNumber(mg.SummonScrolls) .. "**"),
+                field("💰 Cash", "$" .. S.formatNumber(S.getMoney())),
+                field("📈 Income", income),
+                field("⛏️ Miners", string.format("%d / %d", miners, math.max(miners, tonumber(mg.MinerSlots) or 5))),
+                field("🎯 Working On", S.activity ~= "" and S.activity or string.format("Mining Zone %d", p.zone), true),
+                -- Discord counts these times itself, so an account that stopped shows an old update.
+                field("🕒 Last Update", string.format("<t:%d:R>", os.time())),
+                field("🟢 Session Started", string.format("<t:%d:R>", startedAt)),
+            },
+            footer = { text = "QUANTUMBLOXHUB  ·  My Anime Mine  ·  Universal Kaitun v" .. VERSION },
+        }
+    end
+
+    local plainName = false
+    local messageId, editFails, editDoubt, canEdit, sentOnce = nil, 0, false, true, false
+
+    -- Sends or updates the card. Returns "ok", "invalid", "failed", or "wait" and the seconds Discord asks for.
+    function T.push()
+        local body = { allowed_mentions = { parse = {} }, embeds = { T.card() } }
+        if messageId and canEdit then
+            local code, data = send("PATCH", T.url .. "/messages/" .. messageId, body)
+            if code >= 200 and code < 300 then
+                editFails, editDoubt = 0, false
+                return "ok"
+            elseif code == 429 then
+                return "wait", tonumber(data.retry_after) or 5
+            elseif code == 401 or code == 403 or (code == 404 and tonumber(data.code) ~= 10008) then
+                return "invalid"
+            elseif code ~= 404 then
+                -- Three failed edits in a row: try a new message. When that works but editing still does not, this
+                -- platform cannot edit at all.
+                editFails = editFails + 1
+                if editFails < 3 then
+                    return "failed"
+                end
+            end
+        end
+        -- The account is the sender, so every account is recognised at a glance. Discord refuses a few names.
+        body.username = plainName and ("Roblox " .. tostring(S.userId)) or S.lp.Name
+        body.avatar_url = T.avatar
+        local code, data = send("POST", T.url .. "?wait=true", body)
+        if code == 429 then
+            return "wait", tonumber(data.retry_after) or 5
+        elseif code == 401 or code == 403 or code == 404 then
+            return "invalid"
+        elseif code == 400 and not plainName then
+            plainName = true
+            return "wait", 2
+        elseif code < 200 or code >= 300 then
+            return "failed"
+        end
+        messageId = type(data.id) == "string" and data.id:match("^%d+$") or nil
+        canEdit = canEdit and messageId ~= nil and not (editFails >= 3 and editDoubt)
+        editDoubt = editFails >= 3
+        editFails = 0
+        S.remember("track_stats_card", messageId and (T.hookId .. ":" .. messageId) or "")
+        return "ok"
+    end
+
+    function T.start()
+        if config.Webhook == nil or config.Webhook == "" then
+            return
+        end
+        T.url, T.hookId = T.parseUrl(config.Webhook)
+        if not T.url then
+            S.log("Track Stats is off: Webhook is not a Discord webhook link")
+            return
+        end
+        T.http = findRequest()
+        if not T.http then
+            S.log("Track Stats is off: this platform cannot send web requests")
+            return
+        end
+        -- The card of the last session is used again, so a rejoin does not add a second one.
+        local hook, id = tostring(S.recall("track_stats_card") or ""):match("^(%d+):(%d+)$")
+        messageId = hook == T.hookId and id or nil
+        task.spawn(function()
+            -- Accounts that start together do not all write to Discord at once.
+            task.wait(20 + math.floor(S.userId) % 120)
+            if not running then
+                return
+            end
+            while running do
+                -- The sender picture can only be set on a new message, so the avatar is looked up before it.
+                T.avatar = T.avatar or findAvatar()
+                local ok, outcome, seconds = pcall(T.push)
+                outcome = ok and outcome or "failed"
+                local pause = (canEdit and config.WebhookMinutes or math.max(NO_EDIT_MINUTES, config.WebhookMinutes)) * 60
+                if outcome == "ok" then
+                    if not sentOnce then
+                        sentOnce = true
+                        S.log("Track Stats sent to Discord")
+                    end
+                elseif outcome == "wait" then
+                    pause = math.clamp(seconds, 1, 300) + math.random() * 5
+                elseif outcome == "invalid" then
+                    S.log("Track Stats is off: Discord does not accept this webhook any more")
+                    return
+                else
+                    S.log("Track Stats could not be sent, trying again later")
+                    pause = math.min(pause, 60)
+                end
+                task.wait(pause)
+            end
+        end)
+    end
+
+    return T
+end)()
+
+-- ============================================================================
 -- Start
 -- ============================================================================
 S.log("Universal Kaitun v" .. VERSION .. " started")
@@ -4595,6 +4846,7 @@ pcall(function()
 end)
 
 Light.start()
+Track.start()
 loop("Status", 20, updateStats)
 -- Tapping is the whole income until the five miner spots of Zone 1 are filled, so it is twice as fast there.
 loop("Tap", DATA.KAITUN.TAP_EVERY / 2, function()
