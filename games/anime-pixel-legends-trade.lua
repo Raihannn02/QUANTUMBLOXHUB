@@ -1,13 +1,14 @@
 --[[
-    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.5.0)
+    QUANTUMBLOXHUB - Anime Pixel Legends: Checker & Trade (v1.7.0)
     Windows & Mobile Executor
 
     Checker   Counts Secret and Divine fighters in the Bag, gear (scythes first) and pets.
     Send      Sends the amounts you choose to one player.
     Receive   Accepts and readies trades from the players you choose. Never gives items.
     Exchange  Sells the amounts you choose for Gems, priced from the live market.
-    Snipe     Buys the Secret and Divine items you choose at the lowest price the market gives.
+    Snipe     Buys what you choose at the lowest price the market gives: passes, items, fighters, gear, pets, skins.
     Summon    Standard x50, Limited x10 or both in turn, and never below the Gems you keep.
+    Elem Rush Fights the chosen Elemental Rush bosses with the best line-up, until it is turned off.
     Orders    Only with the QuantumBlox Delivery app on the same PC: delivers its orders one by one.
 
     How a trade is kept from being sent twice:
@@ -29,6 +30,16 @@
         takes every waiting buy offer back.
       - Snipe and Summon always leave at least 1M Gems (Logic.KEEP).
 
+    How the Elemental Rush line-up stays safe:
+      - Its gear, pet and Bag copies are written to disk before anything else (cfg.rushKeep).
+        readInventory leaves them out, so Exchange, Send and Orders can only use spare copies.
+      - Gear and the pet also get the game's own lock. Only locks set here are taken off again.
+      - Bag fighters are used only as shown in the start question, never more on a later plan.
+      - Gear past +5 uses up other copies. That is off at first, and only spare plain copies are taken.
+      - Smart Improve shows all Gems and copies first and starts only after a yes. It never spends more
+        than what was shown.
+      - The own team is never changed: the line-up sits in a team slot that is not in use.
+
     Thread rule: requiring game modules lowers the thread identity, so the GUI is only touched
     from RenderStepped and from clicks. Everything else stores plain Lua values.
 ]]
@@ -40,7 +51,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.6.0"
+local MODULE_VERSION = "v1.7.0"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -173,9 +184,16 @@ function Logic.summon(mode, gems, keep, costs, turn)
     local cost = amount(costs[pick])
     return cost and type(gems) == "number" and gems - cost >= keep and pick or nil
 end
+-- Small items with many sellers, where buyers and sellers ask nearly the same: that price is real.
+-- The guide price of the game can be days old there
+function Logic.deep(book)
+    local ask, bid = amount(book.Ask), amount(book.Bid)
+    return book.bulk == true and ask ~= nil and bid ~= nil and ask <= bid * 1.05 and (amount(book.ForSale) or 0) >= 100
+end
 -- What an item usually costs. The lower of two sources, so a few fake sales cannot raise it
 function Logic.usual(book)
     local recent, guide = amount(book.Recent), amount(book.Guide)
+    if recent and Logic.deep(book) then return math.min(math.floor(recent * 1.1), amount(book.Ask)) end
     return recent and guide and math.min(recent, guide) or recent or guide
 end
 -- Smart Snipe. A buy offer goes on the Exchange at once. It starts low and gives more only while nobody
@@ -203,7 +221,7 @@ function Logic.snipe(book, waited)
     if not usual then return nil, "No recent sales yet. Waiting for a price to compare with" end
     local price = offerPrice(amount(book.Bid), usual, waited)
     -- A seller is taken when the price is far under usual, or when waiting would cost the same or more
-    if ask and (ask <= usual * Logic.DEAL or price >= ask) then return ask, "take" end
+    if ask and (ask <= usual * Logic.DEAL or price >= ask or Logic.deep(book) and ask <= usual * Logic.HIGH) then return ask, "take" end
     return price, "bid"
 end
 -- True when a waiting buy offer { price, how, at } must be taken back and placed again
@@ -261,6 +279,341 @@ function Logic.attention(reply, on)
     end
     local short = count > 0 and (count == 1 and "1 order needs you" or count .. " orders need you") or rows[1] and rows[1].title .. ", delivery is off" or nil
     return rows, short
+end
+
+-- =============================================================================
+-- Elemental Rush: how strong a fighter and a team are. Plain numbers in, plain numbers out
+-- =============================================================================
+Logic.FRONT = { tank = 1, fighter = 2, ranged = 3, support = 4, healer = 5 }
+
+-- stats: Meta.FighterStats, kit: Equip.UnitPv. Returns { hit, life, ... }
+function Logic.fighter(stats, kit, class)
+    kit = kit or {}
+    local hit = stats.atk * (1 + stats.crit * (stats.critMult - 1)) / math.max(0.2, stats.interval)
+    -- Specials: their damage, and how fast the energy for them comes back
+    hit = hit * (1 + ((stats.sp or 1) - 1) * 0.4 + ((stats.gain or 25) / 25 - 1) * 0.3)
+    local more = (kit.vsBoss or 0) + (kit.ramp and (kit.ramp.max or 0) * 0.7 or 0) + (kit.lowHp and (kit.lowHp.atk or 0) * 0.3 or 0)
+    for _, entry in ipairs(kit.vsStatuses or { kit.vsStatus }) do more = more + (entry.bonus or 0) * 0.5 end
+    hit = hit * (1 + more) * (class == "healer" and 0.5 or 1) -- healers spend their turns on healing
+    -- The abilities of the gear: all of them strike at once after 25 seconds, often for half of the boss
+    local burst, rescue = 0, 0
+    for _, ability in ipairs(kit.abilities or {}) do
+        -- Once per fight nobody of the team can fall for some seconds
+        for _, effect in ipairs(ability.once and ability.once.team or {}) do
+            if effect[1] == "undying" then rescue = math.max(rescue, tonumber(effect[3]) or 3) end
+        end
+        local times = type(ability.hit) == "table" and tonumber(ability.hit[1]) or 0
+        burst = burst + stats.atk * (1 + stats.crit * (stats.critMult - 1)) * (stats.sp or 1) * (1 + more) * times * 3
+    end
+    -- Measured in real fights: damage reduction and dodge help a little less than the numbers say
+    local life = stats.hp / math.max(0.1, (1 - (stats.dr or 0)) * (1 - (stats.dodge or 0) * 0.8)) ^ 0.8
+    life = life * (1 + (stats.ls or 0) * 3)
+    if kit.undying then life = life * (1 + (kit.undying.heal or 0.3) * 0.8) end
+    local start, after = kit.start or {}, kit.onSp or {}
+    life = life * (1 + (tonumber(start.shield) or 0))
+    return {
+        hit = hit, life = life, burst = burst, rescue = rescue, class = class, aura = kit.aura and (kit.aura.atk or 0) or 0, taunt = kit.taunt == true,
+        shield = (tonumber(start.teamShield) or 0) * 0.8 + (tonumber(after.teamShield) or 0) * 2, -- a special comes back several times
+        revive = kit.revive ~= nil, cleanse = kit.cleanse == true or after.cleanse == true,
+    }
+end
+
+-- What each effect on the boss is worth: the part of its damage that is stopped, and the extra damage it takes.
+-- true = the strength of the effect itself
+Logic.EFFECTS = {
+    stun = { 1, 0, cc = true }, freeze = { 1, 0, cc = true }, timestop = { 1, true, cc = true },
+    slow = { true, 0 }, weaken = { true, 0 }, blind = { true, 0 }, seal = { 0.35, 0 }, despair = { 0.5, 0 },
+    flat = { true, true }, armorbreak = { 0, true }, moonless = { 0, true },
+}
+-- Effects that a fighter puts on a boss: { [effect] = { share of the time, strength } }.
+-- form: its attack and special, defs: Status.Defs, immune: what does nothing to this boss
+function Logic.control(stats, kit, form, defs, immune)
+    local effects = {}
+    local pace = math.max(0.2, stats.interval or 1.5)
+    local cycle = 100 / math.max(5, stats.gain or 25) * pace + 2
+    local function add(name, share, strength, lasts)
+        local def, worth = defs[name], Logic.EFFECTS[name]
+        if not def or not worth or immune and immune[name] then return end
+        -- Bosses shake off a stop after half the time and cannot be stopped again for a moment
+        if worth.cc then
+            local stop = lasts * 0.5
+            share = math.min(share * 0.5, stop / (stop + 2.5))
+        end
+        local entry = effects[name] or { 0, 0 }
+        effects[name] = { 1 - (1 - entry[1]) * (1 - math.clamp(share, 0, 0.95)), math.max(entry[2], tonumber(strength) or def.v or 0) }
+    end
+    local function hit(st, chance)
+        if type(st) == "table" and st.k then
+            local lasts = tonumber(st.dur) or defs[st.k] and defs[st.k].dur or 0
+            add(st.k, (st.chance or chance or 1) * lasts / pace, st.v, lasts)
+        end
+    end
+    form, kit = form or {}, kit or {}
+    hit(form.attack and form.attack.st)
+    for _, proc in ipairs(kit.procs or {}) do
+        hit({ k = proc.st, chance = proc.chance, dur = proc.dur, v = proc.v })
+    end
+    for _, part in ipairs(form.special and form.special.steps or {}) do
+        if type(part.st) == "string" then
+            local lasts = tonumber(part.sd) or defs[part.st] and defs[part.st].dur or 0
+            add(part.st, lasts / cycle, part.sv, lasts)
+        end
+    end
+    for _, part in ipairs(form.special and form.special.steps or {}) do
+        if tonumber(part.freeze) then add("freeze", part.freeze / cycle, nil, part.freeze) end
+    end
+    for _, ability in ipairs(kit.abilities or {}) do
+        local st = type(ability.hit) == "table" and ability.hit.st
+        if type(st) == "table" then add(st[1], (tonumber(st[3]) or 2) / math.max(5, ability.cd or 25), st[2], tonumber(st[3]) or 2) end
+    end
+    for _, foe in ipairs(kit.start and kit.start.foes or {}) do
+        local lasts = tonumber(foe[3]) or 5
+        add(foe[1], lasts / 40, foe[2], lasts)
+    end
+    return effects
+end
+-- All effects of a team together: how much longer it lives, and how much more it deals
+function Logic.press(list)
+    local all, calm, open = {}, 1, 1
+    for _, unit in ipairs(list) do
+        for name, entry in pairs(unit.control or {}) do
+            local old = all[name] or { 0, 0 }
+            all[name] = { 1 - (1 - old[1]) * (1 - entry[1]), math.max(old[2], entry[2]) }
+        end
+    end
+    for name, entry in pairs(all) do
+        local worth = Logic.EFFECTS[name]
+        calm = calm * (1 - entry[1] * math.min(1, worth[1] == true and entry[2] or worth[1]))
+        open = open * (1 + entry[1] * (worth[2] == true and entry[2] or worth[2]))
+    end
+    return 1 / math.max(0.3, calm), open
+end
+
+-- How much longer the fighters of a team live together, and how much more they deal.
+-- Healers, shields and a tank in front keep everybody alive longer
+function Logic.bond(list)
+    local aura, healers, extra, taunt, revive, cleanse = 0, 0, 1, false, false, false
+    for _, unit in ipairs(list) do
+        aura, extra = aura + unit.aura, extra + unit.shield
+        if unit.class == "healer" then healers = healers + 1 end
+        taunt, revive, cleanse = taunt or unit.taunt, revive or unit.revive, cleanse or unit.cleanse
+    end
+    extra = extra + (healers > 0 and 0.15 or 0) + (healers > 1 and 0.04 or 0) + (taunt and 0.06 or 0) + (revive and 0.06 or 0) + (cleanse and 0.04 or 0)
+    local longer, more = Logic.press(list)
+    -- In real fights this adds up to less than the numbers say
+    return (longer * extra) ^ 0.75, more * (1 + aura * 0.5)
+end
+-- The fighter that stands in front takes the single hits too
+function Logic.front(list)
+    local first = nil
+    for _, unit in ipairs(list) do
+        local rank, best = Logic.FRONT[unit.class] or 3, first and Logic.FRONT[first.class] or 3
+        if not first or rank < best or rank == best and unit.life > first.life then first = unit end
+    end
+    return first
+end
+-- What a team does to a boss { hp, guard, skill, drain }: part of its HP, and how much of its gear strike comes through.
+-- Everybody is hit by the big attacks, so each fighter has to reach the strike itself: a tank cannot do it for the others.
+-- skill and drain are learned from the fights, the values here are where they start. The right element hits for 1.5
+Logic.DRAIN, Logic.STRIKE, Logic.LEAD = 2400, 25, 1.8
+function Logic.forecast(list, foe)
+    local longer, more = Logic.bond(list)
+    local front, done, strike, came = Logic.front(list), 0, 0, 0
+    local stands, rescue = {}, 0
+    for index, unit in ipairs(list) do
+        stands[index] = math.min(100, unit.life * longer / (foe.drain or Logic.DRAIN) / (foe.frail and foe.frail[unit.key] or unit == front and Logic.LEAD or 1))
+        -- The rescue comes together with the strike, so the fighter that brings it has to stand until then
+        if (unit.rescue or 0) > 0 then rescue = math.max(rescue, unit.rescue / (1 + math.exp((Logic.STRIKE + 1 - stands[index]) / 2))) end
+    end
+    for index, unit in ipairs(list) do
+        local lasts = stands[index]
+        local burst = (unit.burst or 0) * more
+        local reach = 1 / (1 + math.exp((Logic.STRIKE + 2 - lasts) / 2.5))
+        lasts = lasts + rescue * reach
+        done = done + unit.hit * more * 1.5 * (1 - (foe.guard or 0)) * (foe.skill or 1) * math.min(lasts, 70)
+            + burst * (reach + 1 / (1 + math.exp((Logic.STRIKE * 2 + 2 - lasts) / 2.5)))
+        strike, came = strike + burst, came + burst * reach
+    end
+    return done / math.max(1, foe.hp), strike > 0 and came / strike or 0
+end
+function Logic.team(list, foe)
+    return (Logic.forecast(list, foe))
+end
+
+-- What a fight teaches. rows: { key, hit, life, burst, dealt, time, fell, front } of each fighter, hit without what was learned before
+-- learn: { fighter = { [key] = real / expected damage }, hit = { [boss] }, drain = { [boss] = damage per second on each fighter } }
+function Logic.study(learn, boss, rows, guard, time)
+    local function blend(old, new, low, high)
+        new = math.clamp(new, low, high)
+        return old and old * 0.6 + new * 0.4 or new
+    end
+    local dealt, expected, drain, fallen = 0, 0, 0, 0
+    learn.frail = learn.frail or {}
+    for _, row in ipairs(rows) do
+        local plain = row.hit * 1.5 * (1 - (guard or 0)) * row.time
+        local own = math.max(0, row.dealt - (row.burst or 0) * math.floor(row.time / Logic.STRIKE))
+        dealt, expected = dealt + own, expected + plain
+        if plain > 0 and row.time >= 8 and row.time < Logic.STRIKE then
+            learn.fighter[row.key] = blend(learn.fighter[row.key], own / plain, 0.3, 4)
+        end
+        if row.fell then
+            drain, fallen = drain + row.life / math.max(4, row.time) / (learn.frail[row.key] or row.front and Logic.LEAD or 1), fallen + 1
+        end
+    end
+    -- Who draws more or less of the damage than the others: healers stand longer, fighters that get reflected fall sooner
+    for _, row in ipairs(rows) do
+        if row.fell and fallen >= 3 then
+            local share = row.life / math.max(4, row.time) / (drain / fallen)
+            learn.frail[row.key] = blend(learn.frail[row.key], share, 0.5, 2.5)
+        end
+    end
+    if expected <= 0 or time < 8 then return end
+    learn.hit[boss] = blend(learn.hit[boss], dealt / expected, 0.3, 4)
+    if fallen > 0 then learn.drain[boss] = blend(learn.drain[boss], drain / fallen, 600, 9000) end
+end
+-- How much more or less than the others a fighter really deals against its boss
+function Logic.skill(learn, boss, key)
+    local own, all = learn.fighter[key], learn.hit[boss]
+    return own and all and math.clamp(own / all, 0.4, 2.5) or 1
+end
+
+-- Value of one fighter alone: damage until its gear strikes, the strike, and endurance
+function Logic.solo(unit)
+    return (unit.hit * 20 + (unit.burst or 0)) * unit.life
+end
+
+-- Who comes first for a place, for gear and for upgrades: Divine (2), Secret (1), then strength
+function Logic.ahead(a, b)
+    local left, right = a.tier or 0, b.tier or 0
+    if left ~= right then return left > right end
+    left, right = Logic.solo(a), Logic.solo(b)
+    if left ~= right then return left > right end
+    return a.key < b.key
+end
+-- Best four of a list of units { key, hit, life, tier, ... }, the front fighters first.
+-- Divine and Secret fighters always have a place. The others are chosen to fit around them
+-- teamed: gives the same fighters back with the bonuses they give each other (auras, Team-Ups)
+-- judge: what the fights say about a team, a factor for its value
+function Logic.best(units, size, foe, teamed, judge)
+    table.sort(units, function(a, b)
+        local left, right = Logic.solo(a) * (a.class == "tank" and 1e-2 or 1), Logic.solo(b) * (b.class == "tank" and 1e-2 or 1)
+        if left ~= right then return left > right end
+        return a.key < b.key
+    end)
+    -- The strongest by damage and endurance, and the best of every helping class
+    local pool, seen, class = {}, {}, {}
+    local order = table.clone(units)
+    table.sort(order, function(a, b)
+        local left, right = Logic.solo(a), Logic.solo(b)
+        if left ~= right then return left > right end
+        return a.key < b.key
+    end)
+    for index, unit in ipairs(order) do
+        class[unit.class] = (class[unit.class] or 0) + 1
+        if index <= 9 or class[unit.class] <= 2 or unit.helps or unit.paired then
+            if not seen[unit.key] then
+                seen[unit.key] = true
+                table.insert(pool, unit)
+            end
+        end
+    end
+    local best, score, pick = {}, -1, {}
+    local stars = {}
+    for _, unit in ipairs(units) do if (unit.tier or 0) > 0 then table.insert(stars, unit) end end
+    table.sort(stars, Logic.ahead)
+    for index, unit in ipairs(stars) do
+        if index > size then break end
+        pick[index] = unit
+        seen[unit.key] = "star"
+    end
+    local first = #pick
+    for index = #pool, 1, -1 do if seen[pool[index].key] == "star" then table.remove(pool, index) end end
+    local function walk(from, count)
+        if count == math.min(size, first + #pool) then
+            local value = Logic.team(teamed and teamed(pick) or pick, foe) * (judge and judge(pick) or 1)
+            if value > score then best, score = table.clone(pick), value end
+            return
+        end
+        for index = from, #pool do
+            pick[count + 1] = pool[index]
+            walk(index + 1, count + 1)
+            pick[count + 1] = nil
+        end
+    end
+    walk(1, first)
+    table.sort(best, function(a, b)
+        local left, right = Logic.FRONT[a.class] or 3, Logic.FRONT[b.class] or 3
+        if left ~= right then return left < right end
+        return a.life > b.life
+    end)
+    return best, score
+end
+
+-- Experience with whole teams. known: { ["a,b,c,d"] = { n = fights, won = wins, left = average boss HP left } }
+function Logic.teamKey(keys)
+    local list = table.clone(keys)
+    table.sort(list)
+    return table.concat(list, ",")
+end
+-- gear: { [fighter] = { piece type, piece type } } worn in that fight. The gear of the best result is kept
+function Logic.record(known, keys, won, left, gear)
+    local id = Logic.teamKey(keys)
+    local old = known[id] or { n = 0, won = 0, left = 1 }
+    old.left = old.n == 0 and left or old.left * 0.6 + left * 0.4
+    -- The losses before the first win were the search for the right gear, they say nothing about the team now
+    if won and old.won == 0 then old.n, old.left = 0, 0 end
+    old.n, old.won = old.n + 1, old.won + (won and 1 or 0)
+    if gear and left <= (old.best or 1) then old.best, old.gear = left, gear end
+    known[id] = old
+    return old
+end
+-- Losing is free, so one win in five fights is still a team worth keeping
+function Logic.proven(entry) return entry ~= nil and entry.won > 0 and entry.won / entry.n >= 0.2 end
+-- How a team divides its gear next: the gear of its best fight, or nil and how hard the boss is taken to hit.
+-- The first fight follows the calculation, the next ones try more attack and more endurance
+function Logic.outfit(entry)
+    if not entry then return nil, 1 end
+    if (entry.won > 0 or entry.n == 0) and entry.gear then return entry.gear, 1 end
+    if entry.gear and (entry.best or 1) < 0.3 then return entry.gear, 1 end -- that close, only luck is missing
+    local turn = entry.n % 4
+    if turn == 3 and entry.gear then return entry.gear, 1 end
+    return nil, turn == 1 and 0.65 or turn == 2 and 1.5 or 1
+end
+-- How many different teams have lost, up to the point where looking further is worth little
+Logic.SEARCH = 14
+function Logic.searched(known)
+    local count = 0
+    for _, entry in pairs(known) do if not Logic.proven(entry) then count = count + 1 end end
+    return count
+end
+-- Turns the calculated value of a team into the order in which teams are tried: a team that wins comes
+-- first, then new teams, far from those that failed badly. After the search the best of all is used
+function Logic.trust(known, keys, count)
+    local own = known[Logic.teamKey(keys)]
+    if Logic.proven(own) then return 1e6 * (1 + own.won / own.n) end
+    if count >= Logic.SEARCH then return own and 1e3 * math.max(0.01, 1 - own.left) ^ 6 or 1e-3 end
+    -- Luck moves a result a lot: a team that came close gets a few more tries, a weak one makes room
+    if own and (own.best or 1) < 0.1 and own.left < 0.3 and own.n < 60 then return 3 - own.left end -- a win is only a matter of time
+    if own then return own.left < 0.4 and own.n < 12 and 1.5 - own.left or (1 - own.left) * 0.5 ^ own.n end
+    local trust = 1
+    for id, entry in pairs(known) do
+        local shared = 0
+        for _, key in ipairs(keys) do if string.find("," .. id .. ",", "," .. key .. ",", 1, true) then shared = shared + 1 end end
+        if shared >= #keys - 1 then trust = trust * (0.6 + 0.8 * (1 - entry.left)) end
+    end
+    return trust
+end
+
+-- The scroll to use for the experience that is still missing, without wasting a big one: id, count
+function Logic.scroll(need, have)
+    local function held(id) return tonumber(have[id]) or 0 end
+    if need <= 0 then return nil end
+    if need >= 60000 and held("l") >= 110 then return "l", 10 end
+    if need >= 15000 and held("m") >= 10 then return "m", 10 end
+    if need >= 3000 and held("s") >= 10 then return "s", 10 end
+    if held("s") > 0 then return "s", 1 end
+    if held("m") > 0 then return "m", 1 end
+    if held("l") > 0 then return "l", 1 end
 end
 
 function M.init(ctx)
@@ -409,6 +762,23 @@ function M.init(ctx)
         snipeKeep = 1000000,  -- buying never goes below this, at least Logic.KEEP
         bids = {},            -- [offer id] = buy offer this script placed
         bidding = nil,        -- buy offer that was sent and is not seen yet
+        rushBosses = { er_puck = true }, -- Elemental Rush: [boss id] = true
+        rushUpgrade = true,   -- levels, awakening and gear before the first fight. Always on since v1.7.0
+        rushLearn = {},       -- what the fights taught, see Logic.study
+        rushBreak = false,    -- gear past +5, uses up spare copies
+        rushForge = true,     -- line-up gear to grade A with ore
+        rushFood = true,      -- keeps a meal active
+        rushCrests = true,    -- roll Crests for the line-up
+        rushBag = "join",     -- fighters from the Bag: "off", "join" (one copy) or "max" (also grades)
+        rushKeys = true,      -- use Elemental Keys after the free wins
+        rushGems = 1000000,   -- upgrades never go below this, at least Logic.KEEP
+        rushGoal = 0.9,       -- Smart Improve: the win rate it aims for
+        rushMost = 25000000,  -- Smart Improve: most Gems for all purchases together
+        rushBuy = true,       -- Smart Improve: may buy gear on the Exchange
+        rushKeep = {},        -- units of the line-up: { gear = { [id] = true }, pet = { [id] = true }, egg = { [key] = copies } }
+        rushLocks = {},       -- locks that were set here: { gear = { [id] = true }, pet = { [id] = true } }
+        rushSlot = {},        -- borrowed team slot: { n, team, er = { [boss id] = slot before } }
+        rushAuto = false,     -- the game's Auto was turned on here
         pending = nil,        -- batch that was readied and is not confirmed yet
     }
     local anyone = false      -- accept from everyone; never saved
@@ -441,13 +811,15 @@ function M.init(ctx)
         end)
     end
     cfg.keepGems, cfg.snipeKeep = math.max(Logic.KEEP, cfg.keepGems), math.max(Logic.KEEP, cfg.snipeKeep)
+    cfg.rushGems = math.max(Logic.KEEP, cfg.rushGems)
+    cfg.rushUpgrade, cfg.rushCrests, cfg.rushForge, cfg.rushFood = true, true, true, true -- the line-up takes care of itself
     if cfg.learnRule ~= 2 then cfg.learnRule, cfg.learn = 2, {} end -- rule 1 also learned from waiting buyers
     for _, target in pairs(cfg.snipe) do target.max = nil end -- older versions had an own maximum
 
     -- =========================================================================
     -- Game data (official modules, read only)
     -- =========================================================================
-    local Game = { ready = false, catalog = {}, byId = {}, names = {}, inv = nil }
+    local Game = { ready = false, catalog = {}, goods = {}, shop = {}, byId = {}, names = {}, inv = nil }
     local GROUPS = {
         { id = "egg", title = "Bag Fighters", short = "Fighters", icon = "users" },
         { id = "gear", title = "Heroes Gear", short = "Gear", icon = "swords" },
@@ -476,12 +848,11 @@ function M.init(ctx)
     local function readIcons(client, shared)
         local assets = require(client:WaitForChild("Assets", 60))
         local faces = require(shared:WaitForChild("Faces", 60))
-        for _, item in ipairs(Game.catalog) do
-            local art = item.kind == "egg" and item.char or item.key
+        function Game.picture(item, art, person)
             local ok, image = pcall(assets.Id, art)
             if ok and type(image) == "string" and image ~= "" then
                 item.icon = image
-                local face = item.kind == "egg" and faces[art]
+                local face = person and faces[art]
                 local fine, sprite = pcall(assets.Sprite, art)
                 if type(face) == "table" and fine and type(sprite) == "table" and sprite.iw and sprite.ih then
                     -- { x, y, size } in image pixels, kept inside the image
@@ -490,8 +861,28 @@ function M.init(ctx)
                     if size > 0 then item.face = { x, y, size } end
                 end
             end
+            return item
+        end
+        for _, item in ipairs(Game.catalog) do
+            Game.picture(item, item.kind == "egg" and item.char or item.key, item.kind == "egg")
+        end
+        -- Passes and keys use the game's small icons, which are cut out of one large picture
+        local kit = require(client:WaitForChild("UIKit", 10))
+        for _, item in ipairs(Game.goods) do
+            if item.art then
+                Game.picture(item, item.art)
+            elseif item.mark then
+                local probe = Instance.new("ImageLabel")
+                if pcall(kit.setIcon, probe, item.mark) and probe.Image ~= "" then
+                    local at, size = probe.ImageRectOffset, probe.ImageRectSize
+                    item.icon, item.cut = probe.Image, size.X > 0 and { at.X, at.Y, size.X, size.Y } or nil
+                end
+                probe:Destroy()
+            end
+            item.mark = nil
         end
     end
+    function Game.picture(item) return item end
     local function loadGame()
         local shared = ReplicatedStorage:WaitForChild("Shared", 60)
         local client = ReplicatedStorage:WaitForChild("Client", 60)
@@ -506,6 +897,16 @@ function M.init(ctx)
             Game.Exchange = require(shared:WaitForChild("ExchangeItems", 10))
             Game.Auction = require(shared:WaitForChild("Auction", 10))
             Game.Banner = require(client:WaitForChild("Screens", 10):WaitForChild("BannerUI", 10))
+        end)
+        safe(function()
+            Game.Elements = require(shared:WaitForChild("Elements", 10))
+            Game.Balance = require(shared:WaitForChild("Balance", 10))
+            Game.Status = require(shared:WaitForChild("Status", 10))
+            Game.Tavern = require(shared:WaitForChild("Tavern", 10))
+            Game.Passives = require(shared:WaitForChild("Passives", 10))
+            Game.Ramen = require(shared:WaitForChild("Ramen", 10))
+            Game.Crests = require(shared:WaitForChild("Crests", 10))
+            Game.Elem = require(shared:WaitForChild("ElemRush", 10))
         end)
         while STATE.alive() and not Game.PlayerData.IsLoaded() do
             task.wait(0.25)
@@ -548,6 +949,34 @@ function M.init(ctx)
             local ok, info = safe(function() return key and Game.Exchange.Parse(key) end)
             item.buy = ok and info and key or nil
         end
+        -- All other things that the Exchange takes. They can only be bought here, so they stay out of the catalog
+        safe(function()
+            local KINDS = { voucher = "pass", stack = "item", pskin = "charm", fskin = "skin" }
+            local RARE = { egg = "Rare", beast = "Mythic", winter_egg = "Mythic", mtoken = "Mythic" }
+            local ORDER = { Secret = 1, Mythic = 2, Legendary = 3, Epic = 4, Rare = 5 }
+            for _, info in ipairs(Game.Exchange.All()) do
+                local kind, stack = KINDS[info.Type], info.StackKey and Game.Pets.Stack[info.StackKey]
+                if kind and stack then
+                    local skin = kind == "charm" and Game.Pets.Skins[info.Id]
+                    local rarity = skin and Game.Pets.Rarities[skin.r]
+                    local item = {
+                        id = info.Key, buy = info.Key, kind = kind, key = info.StackKey, group = info.Group, pass = stack.pass, art = stack.img, mark = stack.icon,
+                        name = nice((tostring(info.Name):gsub(" VOUCHER$", ""):gsub(" CHARM$", ""):gsub(" SKIN$", ""))):gsub("^Vip$", "VIP"),
+                        rarity = rarity and nice(rarity.name) or kind == "pass" and "Mythic" or kind == "skin" and "Skin" or RARE[info.Id] or "Legendary",
+                    }
+                    Game.byId[item.id] = item
+                    table.insert(Game.goods, item)
+                end
+            end
+            table.sort(Game.goods, function(a, b)
+                local one, two = ORDER[a.rarity] or 9, ORDER[b.rarity] or 9
+                if one ~= two then return one < two end
+                return a.name < b.name
+            end)
+        end)
+        for _, list in ipairs({ Game.catalog, Game.goods }) do
+            for _, item in ipairs(list) do table.insert(Game.shop, item) end
+        end
         -- Icons are decoration: without them the script still works
         local ok, err = pcall(readIcons, client, shared)
         if not ok then
@@ -579,6 +1008,11 @@ function M.init(ctx)
         local mark = marks[name] or { grade = 0, shiny = false }
         return { id = id, rank = rank, grade = mark.grade, shiny = mark.shiny, market = mark.market, locked = copy.lk and true or false }
     end
+    -- Units of the Elemental Rush line-up: they never leave this account
+    local function reserved(kind, id)
+        local list = cfg.rushKeep[kind]
+        return type(list) == "table" and list[id] or nil
+    end
     -- Plain snapshot: total, tradeable amount and tradeable unit ids for each item
     local function readInventory()
         local data = rawData()
@@ -591,7 +1025,7 @@ function M.init(ctx)
                 local slot = inv.items[item.id]
                 slot.total = tonumber(Game.Pets.Eggs(data, item.key)) or 0
                 local ok, blocked = safe(Game.Blocked.IsStackBlocked, item.key)
-                slot.free = open and ok and not blocked and slot.total or 0
+                slot.free = open and ok and not blocked and math.max(0, slot.total - (tonumber(reserved("egg", item.key)) or 0)) or 0
             end
         end
         for id, piece in pairs(data.gear or {}) do
@@ -605,7 +1039,7 @@ function M.init(ctx)
                 local okW, wearer = safe(Game.Meta.Wearer, data, id)
                 local okB, blocked = safe(Game.Blocked.IsGearBlocked, piece)
                 local smith = type(data.smithPending) == "table" and data.smithPending.id == id
-                if open and okT and tradeable and okW and not wearer and okB and not blocked and not smith then
+                if open and okT and tradeable and okW and not wearer and okB and not blocked and not smith and not piece.lk and not reserved("gear", id) then
                     table.insert(slot.units, markOf(data, "gear", id, piece, tonumber(piece.l) or 0))
                 end
             end
@@ -618,7 +1052,7 @@ function M.init(ctx)
                 slot.total = slot.total + 1
                 local okD, def = safe(Game.Pets.Def, pet.k)
                 local okB, blocked = safe(Game.Blocked.IsPetBlocked, pet)
-                if open and okD and def and not def.bound and okB and not blocked and id ~= data.petId then
+                if open and okD and def and not def.bound and okB and not blocked and id ~= data.petId and not pet.lk and not reserved("pet", id) then
                     table.insert(slot.units, markOf(data, "pet", id, pet, tonumber(pet.st) or 0))
                 end
             end
@@ -782,7 +1216,8 @@ function M.init(ctx)
     local Work = { busy = false }
     local Market = { on = false, token = 0, status = "Off", tone = "muted", prices = {}, held = {}, used = {}, claimed = {}, checked = {}, log = {}, asked = -60, earned = 0, sold = 0, paid = 0, worth = 0, open = {}, watched = -600, view = "" }
     local Gacha = { on = false, token = 0, status = "Off", tone = "muted", costs = {}, gems = 0, pulls = 0, spent = 0, best = 0, turn = 1, fails = 0, log = {} }
-    local Snipe = { on = false, token = 0, status = "Off", tone = "muted", books = {}, notes = {}, held = {}, claimed = {}, dropped = {}, missing = {}, usual = {}, since = {}, stuck = {}, log = {}, bought = 0, spent = 0, turn = 0 }
+    local Snipe = { on = false, token = 0, status = "Off", tone = "muted", books = {}, notes = {}, held = {}, claimed = {}, dropped = {}, missing = {}, usual = {}, last = {}, passes = {}, since = {}, stuck = {}, log = {}, bought = 0, spent = 0, turn = 0 }
+    local Rush = { on = false, token = 0, status = "Off", tone = "muted", won_ = 0, lost_ = 0, spent = 0, rolls = 0, turn = 0, fails = 0, steps = {}, streak = {}, rest = {}, fell = {}, allowed = {}, log = {}, planned = -60, guards = {} }
     -- What the current trade is filled from: the order being delivered, or the Send page
     local function activePlan()
         return Orders.job and { [Orders.job.item] = Orders.job.amount } or cfg.plan
@@ -2053,7 +2488,7 @@ function M.init(ctx)
             return Snipe.stop("Your executor cannot save files, so buying is off", "bad")
         end
         local order = { Side = "buy", ItemKey = key, Qty = count, Price = price }
-        if item.kind ~= "egg" then order.MinGrade, order.MinLevel = target.grade, 0 end
+        if item.kind == "gear" or item.kind == "pet" then order.MinGrade, order.MinLevel = target.grade, 0 end
         local before = Work.gems()
         local ok, answer = Work.invoke("Exchange/Place", order)
         if ok ~= false then Work.left, Work.spentAt = before - price * count, os.clock() end
@@ -2107,12 +2542,16 @@ function M.init(ctx)
                         local ok, got = Work.invoke("Exchange/Collect", id)
                         if ok ~= true or type(got) ~= "table" then return end
                         -- More Gems than the unfilled part: the seller asked less than we offered
-                        local extra = (tonumber(got.Gems) or 0) - (closed and (mine.count - filled) * mine.price or 0)
-                        if extra > 0 and filled > 0 then
+                        -- More may have been sold between the last look and this answer. Done: the offer is gone now
+                        mine.taken = (mine.taken or 0) + (tonumber(got.Items) or 0)
+                        if mine.taken > mine.got then Snipe.count(mine, mine.taken - mine.got) end
+                        local over = closed or got.Done == true
+                        local extra = (tonumber(got.Gems) or 0) - (over and (mine.count - mine.got) * mine.price or 0)
+                        if extra > 0 and mine.got > 0 then
                             Snipe.spent = Snipe.spent - extra
                             Work.list(Snipe.log, { item = mine.item, text = "Cheaper than offered", gems = -extra })
                         end
-                        if closed then
+                        if over then
                             cfg.bids[id] = nil
                             save()
                         end
@@ -2181,6 +2620,7 @@ function M.init(ctx)
             local market = type(more) == "table" and type(more[key]) == "table" and more[key].Market
             local recent = tonumber(market and market.Item and market.Item.Price)
             Snipe.usual[key] = Logic.usual({ Recent = recent, Guide = tonumber(guide[key]) })
+            Snipe.last[key] = recent or tonumber(guide[key]) -- what it was sold for last, only to look at
         end
         ui.dirty = true
     end
@@ -2194,6 +2634,7 @@ function M.init(ctx)
                 if not Snipe.usual[item.buy] then Snipe.ask({ item.buy }) end
                 book.Guide = Snipe.usual[item.buy]
             end
+            book.bulk = item.kind == "item"
             Snipe.books[item.id] = { at = os.clock(), grade = target.grade, book = book }
             ui.dirty = true
         end
@@ -2227,8 +2668,8 @@ function M.init(ctx)
     function Snipe.next()
         local busy, list = {}, {}
         for _, mine in pairs(cfg.bids) do busy[mine.item] = true end
-        for _, item in ipairs(Game.catalog) do
-            if cfg.snipe[item.id] and not busy[item.id] and os.clock() > (Snipe.held[item.id] or 0) then table.insert(list, item) end
+        for _, item in ipairs(Game.shop) do
+            if cfg.snipe[item.id] and (not Snipe.only or Snipe.only == item.id) and not busy[item.id] and os.clock() > (Snipe.held[item.id] or 0) then table.insert(list, item) end
         end
         Snipe.turn = Snipe.turn + 1
         return list[(Snipe.turn - 1) % math.max(1, #list) + 1]
@@ -2244,6 +2685,8 @@ function M.init(ctx)
         if not info or not Game.Exchange.IsEnabled(info, exchange.Items, data.paidOk == true) then
             return hold(120, "The Exchange does not take this item")
         end
+        Snipe.passes = type(data.passOwn) == "table" and table.clone(data.passOwn) or {}
+        if Snipe.owned(item) then return hold(120, "You already own this pass. Nothing is bought") end
         if (cfg.sell[item.id] or 0) > 0 then return hold(15, "Also on your Items to Sell list. Remove it there first") end
         for _, offer in pairs(exchange.Offers) do
             if offer.Side == "sell" and offer.ItemKey == key then return hold(15, "You are selling this item yourself") end
@@ -2259,7 +2702,7 @@ function M.init(ctx)
         local price, how = Logic.snipe(book, Snipe.waited(item.id))
         if not price then return hold(2, how, "muted") end
         local use = Work.gems() - cfg.snipeKeep
-        local count = math.min(how == "take" and 1 or target.want, room, math.floor(use / price))
+        local count = math.min(how == "take" and item.kind ~= "item" and 1 or target.want, room, math.floor(use / price))
         if count < 1 then
             return hold(15, "Needs " .. Logic.short(price) .. " Gems, " .. Logic.short(math.max(0, use)) .. " can be used")
         end
@@ -2334,12 +2777,25 @@ function M.init(ctx)
             if not Snipe.on and next(cfg.bids) then Snipe.clear() end
         end)
     end
+    -- A pass that already works on this account
+    function Snipe.owned(item) return item.pass ~= nil and Snipe.passes[item.pass] == true end
     -- Usual prices of every item that can be chosen, 50 per question
     function Snipe.preview()
-        local keys = {}
-        for index, item in ipairs(Game.catalog) do
-            if item.buy then table.insert(keys, item.buy) end
-            if #keys == 50 or index == #Game.catalog and #keys > 0 then
+        local data, exchange = rawData(), Market.data()
+        Snipe.passes = type(data.passOwn) == "table" and table.clone(data.passOwn) or {}
+        for _, item in ipairs(Game.goods) do
+            -- Closed by the game, or not allowed in the country of this account
+            local ok, open = safe(function() return Game.Exchange.IsEnabled(Game.Exchange.Parse(item.buy), exchange.Items, data.paidOk == true) end)
+            item.closed = ok and open == false or nil
+        end
+        -- The page opens on the passes, so their prices come first
+        local keys, list = {}, {}
+        for _, from in ipairs({ Game.goods, Game.catalog }) do
+            for _, item in ipairs(from) do if item.buy then table.insert(list, item.buy) end end
+        end
+        for index, key in ipairs(list) do
+            table.insert(keys, key)
+            if #keys == 50 or index == #list then
                 Snipe.ask(keys)
                 keys = {}
             end
@@ -2468,6 +2924,2098 @@ function M.init(ctx)
     end
 
     -- =========================================================================
+    -- Elemental Rush: plan the line-up, prepare it, then fight until it is turned off
+    -- =========================================================================
+    Rush.STEPS = {
+        { "join", "Fighters from the Bag" }, { "lock", "Units protected" }, { "level", "Fighter levels" }, { "awaken", "Awakening" },
+        { "grade", "Grades" }, { "crest", "Crests" }, { "wear", "Gear equipped" }, { "gear", "Gear upgrades" }, { "forge", "Gear reforged to A" }, { "limit", "Limit breaks" }, { "pet", "Pet" }, { "food", "Meal" },
+    }
+    function Rush.say(text, tone)
+        Rush.status, Rush.tone = text, tone or "good"
+        ui.dirty = true
+    end
+    function Rush.stop(text, tone)
+        Rush.on = false
+        Rush.token = Rush.token + 1
+        Rush.phase = nil
+        Rush.final = { text or "Off", tone or "muted" }
+        Rush.say(Rush.final[1], Rush.final[2])
+    end
+    function Rush.boss(id) return Game.Elem.Bosses[id] end
+    function Rush.chosen()
+        local list = {}
+        for _, id in ipairs(Game.Elem and Game.Elem.List or {}) do
+            if cfg.rushBosses[id] then table.insert(list, id) end
+        end
+        return list
+    end
+    function Rush.keyCount(data)
+        local ok, count = safe(Game.Pets.Eggs, data, "ekey")
+        return ok and tonumber(count) or 0
+    end
+    -- Free wins left today, and whether this boss can still give a win
+    function Rush.wins(id, data)
+        local ok, left = safe(Game.Elem.WinsLeft, data, id, data.day)
+        left = ok and tonumber(left) or 0
+        return left, left > 0 or cfg.rushKeys and Rush.keyCount(data) > 0
+    end
+    -- Waits until the data shows what the server answered
+    function Rush.settle(check, seconds)
+        local limit = os.clock() + (seconds or 3)
+        while os.clock() < limit do
+            local ok, done = pcall(check)
+            if ok and done then return true end
+            task.wait(0.05)
+        end
+        return false
+    end
+    -- Gives the game a frame now and then, so planning is never felt
+    function Rush.breathe()
+        if os.clock() - (Rush.frame or 0) > 0.006 then
+            task.wait()
+            Rush.frame = os.clock()
+        end
+    end
+
+    -- ---------------------------------------------------------------- planning
+    -- The only boss that lets this fighter in
+    function Rush.foe(key)
+        for _, id in ipairs(Game.Elem.List) do
+            if Game.Elem.Allowed(id, key, Game.Elements) then return id end
+        end
+    end
+    function Rush.learned()
+        local learn = cfg.rushLearn
+        if learn.v ~= 4 then -- measured in another way before
+            table.clear(learn)
+            learn.v = 4
+        end
+        for _, name in ipairs({ "fighter", "hit", "drain", "frail" }) do
+            if type(learn[name]) ~= "table" then learn[name] = {} end
+        end
+        return learn
+    end
+    -- What every team did against this boss. A lost fight counts for a day, or until its fighters get stronger
+    function Rush.teams(id)
+        local learn = Rush.learned()
+        if type(learn.teams) ~= "table" then learn.teams = {} end
+        if type(learn.teams[id]) ~= "table" then learn.teams[id] = {} end
+        for key, entry in pairs(learn.teams[id]) do
+            if type(entry) ~= "table" or type(entry.n) ~= "number" or type(entry.won) ~= "number" or type(entry.left) ~= "number" or not Logic.proven(entry) and os.time() - (tonumber(entry.at) or 0) > 86400 then learn.teams[id][key] = nil end
+        end
+        return learn.teams[id]
+    end
+    function Rush.against(id)
+        local learn = Rush.learned()
+        return { hp = (Game.Elem.Stats(id)), guard = Rush.guard(id), skill = learn.hit[id], drain = learn.drain[id], frail = learn.frail }
+    end
+    -- Win rate of the last 20 fights against a boss. 1 is a win, 0 a loss, the newest at the end
+    function Rush.history(id)
+        local learn = Rush.learned()
+        if type(learn.recent) ~= "table" then learn.recent = {} end
+        if type(learn.recent[id]) ~= "string" then
+            -- Fights from before this was counted
+            local best = nil
+            for _, entry in pairs(Rush.teams(id)) do if entry.won > 0 and (not best or entry.won > best.won) then best = entry end end
+            learn.recent[id] = best and string.sub(string.rep("0", best.n - best.won) .. string.rep("1", best.won), -20) or ""
+        end
+        return learn.recent[id]
+    end
+    function Rush.score(id, won)
+        Rush.learned().recent[id] = string.sub(Rush.history(id) .. (won and "1" or "0"), -20)
+    end
+    function Rush.rate(id)
+        local text = Rush.history(id)
+        local _, won = string.gsub(text, "1", "")
+        return { won = won, n = #text, value = #text > 0 and won / #text or nil }
+    end
+    function Rush.stronger(key)
+        local id = Rush.foe(key)
+        for team, entry in pairs(id and Rush.teams(id) or {}) do
+            -- Only teams with this fighter get a fresh start, and they keep the gear that worked best
+            if not Logic.proven(entry) and table.find(string.split(team, ","), key) then
+                entry.n, entry.won, entry.best = 0, 0, nil
+            end
+        end
+        if id then Rush.streak[id], Rush.rest[id] = nil, nil end
+    end
+    -- bonus: what the team gives this fighter, see Rush.bonuses
+    function Rush.unit(sim, key, bonus)
+        local evo = Game.Defs.KitEvo(sim, key)
+        local stats = Game.Meta.FighterStats(sim, key, nil, nil, bonus)
+        local char, kit = Game.Defs.Chars[key], Game.Equip.UnitPv(sim, key, evo)
+        local unit = Logic.fighter(stats, kit, char.class)
+        unit.key, unit.power, unit.plain = key, Game.Meta.Power(stats), unit.hit
+        if bonus then unit.aura = 0 end -- already in the stats
+        local foe = Rush.foe(key)
+        if foe then
+            local trait = Rush.boss(foe).trait
+            unit.hit = unit.hit * Logic.skill(Rush.learned(), foe, key)
+            unit.control = Logic.control(stats, kit, evo and char.evolved or char.base, Game.Status.Defs, trait and trait.immune)
+            unit.helps = Logic.press({ unit }) > 1.15
+        end
+        return unit
+    end
+    -- Auras and Team-Ups of these fighters together: { [key] = bonus stats }
+    function Rush.bonuses(sim, keys)
+        local list, map = {}, {}
+        for _, key in ipairs(keys) do
+            local evo = Game.Defs.KitEvo(sim, key)
+            local kit = Game.Equip.UnitPv(sim, key, evo)
+            table.insert(list, { key = key, evo = evo, aura = kit and kit.aura })
+        end
+        local bonuses = Game.Meta.TeamBonuses(list)
+        for index, item in ipairs(list) do map[item.key] = bonuses[index] end
+        return map
+    end
+    -- 2 Divine, 1 Secret, 0 all others
+    function Rush.tier(key)
+        local rarity = Game.Defs.RarityOf(key)
+        return rarity and (rarity.name == "Divine" and 2 or rarity.name == "Secret" and 1) or 0
+    end
+    -- Rarity of the Crest a fighter has: 0 none, 3 Legendary, 4 Mythic, 5 Secret
+    function Rush.crestOf(data, key)
+        local def = Game.Crests and type(data.crests) == "table" and Game.Crests.Defs[data.crests[key] or ""]
+        return def and def.r or 0
+    end
+    -- How far a fighter can be raised with what is left: level, awaken, cost
+    function Rush.growth(data, key, left, owned)
+        local level, cap = 1, 80
+        if data.owned[key] ~= nil then level, cap = Game.Defs.LevelOf(data, key) end
+        local goal = { level = level, from = level, xp = 0, gems = 0, stones = 0 }
+        if not cfg.rushUpgrade then return goal end
+        if data.owned[key] ~= nil and cap < 80 and not (data.evo and data.evo[key]) then
+            local need = Game.Defs.AwakenReq(key)
+            local okWait, wait = safe(function() return Game.Defs.AwakenWait and Game.Defs.AwakenWait(key) end)
+            local medal = not need.medal or (data.medals and tonumber(data.medals[key]) or 0) >= need.medal
+            local gems, stones = not need.medal and not need.stones and tonumber(need.gems) or 0, tonumber(need.stones) or 0
+            if medal and okWait and not wait and gems <= left.gems and stones <= left.stones then
+                goal.awaken, goal.gems, goal.stones = need.level, gems, stones
+                cap = 80
+            end
+        end
+        for now = level, cap - 1 do
+            local cost = Game.Balance.XpToNext(now)
+            if goal.xp + cost > left.xp then break end
+            goal.xp, goal.level = goal.xp + cost, now + 1
+        end
+        if goal.awaken and goal.level < goal.awaken then goal.awaken, goal.gems, goal.stones = nil, 0, 0 end
+        return goal
+    end
+    -- Fighters that are away on tavern jobs cannot fight. A finished job sets them free, collected or not
+    function Rush.away(data)
+        local away = {}
+        for _, run in pairs(type(data.tav) == "table" and type(data.tav.run) == "table" and data.tav.run or {}) do
+            for _, key in ipairs(type(run) == "table" and type(run.f) == "table" and run.f or {}) do
+                away[key] = not Game.Tavern or Game.Tavern.IsAway(data, key) or nil
+            end
+        end
+        return away
+    end
+    -- The whole line-up for the chosen bosses. Changes nothing in the game.
+    -- Each boss lets only one element in, so the teams never share a fighter or a piece of gear
+    function Rush.think(bosses)
+        local data, began = rawData(), os.clock()
+        local sim = table.clone(data)
+        for _, name in ipairs({ "owned", "lv", "evo", "equip", "gear", "baseForm", "crests" }) do
+            sim[name] = table.clone(type(data[name]) == "table" and data[name] or {})
+        end
+        local scrolls = type(data.scrolls) == "table" and data.scrolls or {}
+        local left = { gems = math.max(0, Work.gems() - cfg.rushGems), stones = tonumber(data.awakenStones) or 0, xp = 0 }
+        for id, info in pairs(Game.Balance.ScrollById) do left.xp = left.xp + (tonumber(scrolls[id]) or 0) * info.xp end
+        local plan = { teams = {}, goal = {}, order = {}, power = {}, odds = {}, reach = {}, gems = 0, stones = 0, at = os.time(), now = {} }
+        local crests = cfg.rushCrests and (tonumber(data.crestTokens) or 0) >= 500
+        local away, startGems = Rush.away(data), left.gems
+
+        -- Fighters are compared with the best gear on, not with what they happen to wear now:
+        -- otherwise a strong new fighter without gear looks weak
+        local models = {}
+        for id, piece in pairs(data.gear) do
+            local def = Game.Equip.Defs[piece.t]
+            if def then
+                local rank = (tonumber(piece.r) or 0) * 10 + (table.find(Game.Equip.Grades, Game.Equip.Grade(piece)) or 0)
+                local model = models[piece.t]
+                if not model or rank > model.rank or rank == model.rank and id < model.id then
+                    models[piece.t] = { id = id, rank = rank, name = Game.Meta.GearName(piece) }
+                end
+            end
+        end
+        local samples = {}
+        for _, model in pairs(models) do table.insert(samples, model) end
+        table.sort(samples, function(a, b) return a.rank > b.rank or a.rank == b.rank and a.id < b.id end)
+        for index = #samples, 9, -1 do samples[index] = nil end
+        for _, model in ipairs(samples) do
+            sim.gear[model.id] = table.clone(data.gear[model.id])
+            if cfg.rushUpgrade then sim.gear[model.id].l = math.max(tonumber(data.gear[model.id].l) or 0, Game.Meta.GearMaxLevel) end
+        end
+        local function fitted(key)
+            local wearing, unit, first = { "", "" }, nil, nil
+            sim.equip[key] = wearing
+            unit = Rush.unit(sim, key)
+            for slot = 1, Game.Meta.GearSlots do
+                local best = nil
+                for _, model in ipairs(samples) do
+                    if model.name ~= first then
+                        local try = table.clone(wearing)
+                        try[slot] = model.id
+                        sim.equip[key] = try
+                        local other = Rush.unit(sim, key)
+                        if Logic.solo(other) > Logic.solo(unit) then unit, best = other, model end
+                    end
+                end
+                if not best then break end
+                wearing[slot], first = best.id, best.name
+                Rush.breathe()
+            end
+            return unit
+        end
+
+        local ranks = {}
+        for _, id in ipairs(bosses) do
+            local units = {}
+            local function offer(key, copies)
+                if away[key] or not Game.Defs.Chars[key] or not Game.Elem.Allowed(id, key, Game.Elements) then return end
+                local goal = Rush.growth(data, key, left)
+                local grade = tonumber(data.owned[key])
+                -- Copies in the Bag: the first one joins, every further one is +1 grade
+                goal.use = not grade and 1 or 0
+                if cfg.rushBag == "max" and copies > 0 then
+                    goal.use = math.min(copies, (grade and 0 or 1) + Game.Balance.MaxGrade - (grade or 0))
+                end
+                -- While it runs, only what the start question named
+                if Rush.on then goal.use = math.min(goal.use, Rush.allowed[key] or 0) end
+                if not grade and goal.use < 1 then return end
+                goal.grade = (grade or -1) + goal.use
+                local dupes = data.dupes and tonumber(data.dupes[key]) or 0
+                if grade and cfg.rushUpgrade and dupes > 0 then
+                    goal.dupes = math.min(dupes, math.max(0, Game.Balance.MaxGrade - goal.grade))
+                    goal.grade = goal.grade + goal.dupes
+                end
+                sim.owned[key], sim.lv[key] = goal.grade, goal.level
+                if goal.awaken then sim.evo[key] = true end
+                -- A Legendary Crest is rolled for everybody, so nobody is ahead only for having one
+                if crests and Rush.crestOf(data, key) < 3 then sim.crests[key] = "crest_susanoo" end
+                local unit = fitted(key)
+                unit.goal, unit.wears = goal, sim.equip[key]
+                -- A star that cannot be raised now would only take the place of a stronger fighter
+                unit.tier = goal.level >= 40 and Rush.tier(key) or 0
+                table.insert(units, unit)
+                Rush.breathe()
+            end
+            local bag = {}
+            for _, item in ipairs(Game.catalog) do
+                if item.kind == "egg" and item.char then
+                    bag[item.char] = (bag[item.char] or 0) + (tonumber(Game.Pets.Eggs(data, item.key)) or 0)
+                end
+            end
+            for key in pairs(data.owned) do offer(key, bag[key] or 0) end
+            if cfg.rushBag ~= "off" then
+                for key, copies in pairs(bag) do
+                    if copies > 0 and data.owned[key] == nil then offer(key, copies) end
+                end
+            end
+            -- Partners of a Team-Up are compared too, even when each of them alone is not strong enough
+            local here = {}
+            for _, unit in ipairs(units) do here[unit.key] = unit end
+            for _, duo in ipairs(Game.Passives.TeamUps) do
+                local all = true
+                for _, key in ipairs(duo.keys) do all = all and here[key] ~= nil end
+                if all then for _, key in ipairs(duo.keys) do here[key].paired = true end end
+            end
+            local known, past = {}, Rush.teams(id)
+            local searched = Logic.searched(past)
+            local function teamed(pick)
+                local keys, list = {}, {}
+                for _, unit in ipairs(pick) do table.insert(keys, unit.key) end
+                for key, bonus in pairs(Rush.bonuses(sim, keys)) do
+                    local parts = {}
+                    for name, value in pairs(bonus) do table.insert(parts, name .. value) end
+                    table.sort(parts)
+                    local mark = key .. table.concat(parts, " ")
+                    if not known[mark] then
+                        known[mark] = #parts == 0 and here[key] or Rush.unit(sim, key, bonus)
+                        Rush.breathe()
+                    end
+                    table.insert(list, known[mark])
+                end
+                return list
+            end
+            local team = Logic.best(units, Game.Elem.TeamSize, Rush.against(id), teamed, function(pick)
+                local keys = {}
+                for _, unit in ipairs(pick) do table.insert(keys, unit.key) end
+                return Logic.trust(past, keys, searched)
+            end)
+            local keys, inTeam = {}, {}
+            for _, unit in ipairs(team) do
+                table.insert(keys, unit.key)
+                inTeam[unit.key] = true
+            end
+            -- Back to the truth for everybody, then raise the team in order of strength
+            for _, unit in ipairs(units) do
+                sim.crests[unit.key] = data.crests and data.crests[unit.key]
+                sim.equip[unit.key] = data.equip and data.equip[unit.key]
+                sim.owned[unit.key], sim.lv[unit.key], sim.evo[unit.key] = data.owned[unit.key], data.lv and data.lv[unit.key], data.evo and data.evo[unit.key]
+            end
+            local strong = table.clone(team)
+            table.sort(strong, Logic.ahead)
+            for _, unit in ipairs(strong) do
+                table.insert(ranks, unit)
+                local key, old = unit.key, unit.goal
+                local goal = Rush.growth(data, key, left)
+                goal.use, goal.grade, goal.dupes = old.use, old.grade, old.dupes
+                left.gems, left.stones, left.xp = left.gems - goal.gems, left.stones - goal.stones, left.xp - goal.xp
+                plan.stones = plan.stones + goal.stones
+                plan.goal[key], goal.wears = goal, unit.wears
+                sim.owned[key], sim.lv[key] = goal.grade, goal.level
+                if goal.awaken then sim.evo[key] = true end
+                if crests and Rush.crestOf(data, key) < 3 then sim.crests[key] = "crest_susanoo" end
+            end
+            plan.teams[id] = keys
+        end
+        -- One order for everything that follows: gear, Crests and upgrades go to Divine and Secret first
+        table.sort(ranks, Logic.ahead)
+        for _, unit in ipairs(ranks) do table.insert(plan.order, unit.key) end
+
+        -- Gear. Pieces of the own active team stay there, unless that fighter is in a line-up too
+        local kept, smith = {}, type(data.smithPending) == "table" and data.smithPending.id or nil
+        for _, key in ipairs(type(data.team) == "table" and data.team or {}) do
+            if not plan.goal[key] then
+                for _, id in ipairs(data.equip and data.equip[key] or {}) do kept[id] = true end
+            end
+        end
+        local pieces = {}
+        for id, piece in pairs(data.gear) do
+            if id ~= smith and not kept[id] and Game.Equip.Defs[piece.t] then
+                local raised = piece
+                if cfg.rushUpgrade and (tonumber(piece.l) or 0) < Game.Meta.GearMaxLevel then
+                    raised = table.clone(piece)
+                    raised.l = Game.Meta.GearMaxLevel
+                end
+                sim.gear[id] = raised
+                table.insert(pieces, { id = id, name = Game.Meta.GearName(piece) })
+            end
+        end
+        table.sort(pieces, function(a, b) return a.id < b.id end)
+        -- Two bosses are never fought at the same time, so every team gets the best pieces. They change hands before a fight
+        for _, key in ipairs(plan.order) do sim.equip[key] = plan.goal[key].wears or { "", "" } end
+        local taken, mine, paid, turns = {}, {}, {}, {}
+        for id, keys in pairs(plan.teams) do
+            for _, key in ipairs(plan.order) do if table.find(keys, key) then table.insert(turns, { id, key, keys }) end end
+        end
+        for _, turn in ipairs(turns) do
+            local boss, key, keys = turn[1], turn[2], turn[3]
+            mine[boss] = mine[boss] or {}
+            local taken, foe, list, place = mine[boss], Rush.against(boss), {}, 0
+            local same, harder = Logic.outfit(Rush.teams(boss)[Logic.teamKey(keys)])
+            same = same and same[key]
+            foe.drain = (foe.drain or Logic.DRAIN) * harder
+            local bonus = Rush.bonuses(sim, keys)
+            for index, other in ipairs(keys) do
+                list[index] = Rush.unit(sim, other, bonus[other])
+                if other == key then place = index end
+            end
+            local function value()
+                list[place] = Rush.unit(sim, key, bonus[key])
+                return Logic.team(list, foe)
+            end
+            sim.equip[key] = { "", "" }
+            local worn, wearing, first = {}, { "", "" }, nil
+            for _, id in ipairs(data.equip and data.equip[key] or {}) do worn[id] = true end
+            for slot = 1, Game.Meta.GearSlots do
+                local best, score = nil, value()
+                local kind, there = same and same[slot], false
+                for _, piece in ipairs(kind and pieces or {}) do
+                    there = there or not taken[piece.id] and piece.name ~= first and data.gear[piece.id].t == kind
+                end
+                if not there then kind = nil end
+                if kind then score = -1 end
+                for _, piece in ipairs(pieces) do
+                    if not taken[piece.id] and piece.name ~= first and (not kind or data.gear[piece.id].t == kind) then
+                        wearing[slot] = piece.id
+                        sim.equip[key] = table.clone(wearing)
+                        local value = value() * (worn[piece.id] and 1.01 or 1)
+                        if value > score then best, score = piece, value end
+                        Rush.breathe()
+                    end
+                end
+                wearing[slot] = best and best.id or ""
+                sim.equip[key] = table.clone(wearing)
+                if best then
+                    taken[best.id] = key
+                    first = best.name
+                end
+            end
+            plan.goal[key].gear = {}
+            for _, id in ipairs(wearing) do
+                if id ~= "" then
+                    table.insert(plan.goal[key].gear, id)
+                    -- What the upgrades cost. Without enough Gems the piece stays as it is
+                    local piece, cost = data.gear[id], 0
+                    for level = tonumber(piece.l) or 0, Game.Meta.GearMaxLevel - 1 do
+                        cost = cost + Game.Meta.UpgradeCost({ t = piece.t, r = piece.r, s = piece.s, l = level })
+                    end
+                    if paid[id] then cost = 0 end
+                    if cfg.rushUpgrade and cost <= left.gems then
+                        left.gems, paid[id] = left.gems - cost, true
+                    else
+                        sim.gear[id] = piece
+                    end
+                end
+            end
+        end
+
+        for _, ids in pairs(mine) do for id, key in pairs(ids) do taken[id] = key end end
+        -- Limit breaks use up other copies of the same piece: only spare ones, the plainest first,
+        -- never locked, worn or high grade, and never more than the start question named
+        plan.breaks = 0
+        if cfg.rushBreak and cfg.rushUpgrade and Game.inv then
+            local most, used = Rush.on and (Rush.allowed.breaks or 0) or math.huge, {}
+            for _, key in ipairs(plan.order) do
+                plan.goal[key].limit = {}
+                for _, id in ipairs(plan.goal[key].gear) do
+                    local piece, copies = data.gear[id], {}
+                    local item, level = Game.byId["gear:" .. piece.t], tonumber(sim.gear[id].l) or 0
+                    for _, unit in ipairs(item and Game.inv.items[item.id].units or {}) do
+                        if level + #copies < Game.Meta.GearBreakMax and level >= Game.Meta.GearMaxLevel and plan.breaks < most
+                            and not taken[unit.id] and not used[unit.id] and not Logic.top("gear", unit.grade, unit.shiny) then
+                            used[unit.id] = true
+                            table.insert(copies, unit.id)
+                            plan.breaks = plan.breaks + 1
+                        end
+                    end
+                    if #copies > 0 then
+                        plan.goal[key].limit[id] = copies
+                        sim.gear[id] = table.clone(sim.gear[id])
+                        sim.gear[id].l = level + #copies
+                    end
+                end
+            end
+        end
+
+        -- The pet helps every team, so one pet is chosen for all of them
+        local function total()
+            local sum = 0
+            for id, keys in pairs(plan.teams) do
+                local units = {}
+                local bonus = Rush.bonuses(sim, keys)
+                for _, key in ipairs(keys) do table.insert(units, Rush.unit(sim, key, bonus[key])) end
+                sum = sum + math.sqrt(math.max(0, Logic.team(units, Rush.against(id))))
+                Rush.breathe()
+            end
+            return sum
+        end
+        if next(plan.goal) then
+            local function rarity(id)
+                local pet = data.petBag and data.petBag[id]
+                local def = pet and Game.Pets.Def(pet.k)
+                return def and tonumber(def.rarity) or 0
+            end
+            local best, score = data.petId, data.petId and total() * (1.01 + rarity(data.petId) * 0.02) or 0
+            for id, pet in pairs(data.petBag or {}) do
+                if id ~= data.petId and Game.Pets.Def(pet.k) then
+                    sim.petId = id
+                    local value = total() * (1 + rarity(id) * 0.02)
+                    if value > score or value == score and best ~= data.petId and id < best then best, score = id, value end
+                end
+            end
+            sim.petId, plan.pet = best, best
+        end
+        for id, keys in pairs(plan.teams) do
+            local units = {}
+            sim.team, plan.now[id] = keys, {}
+            plan.power[id] = Game.Meta.TeamPower(sim)
+            local bonus = Rush.bonuses(sim, keys)
+            for _, key in ipairs(keys) do
+                local unit = Rush.unit(sim, key, bonus[key])
+                plan.now[id][key] = unit.power
+                table.insert(units, unit)
+            end
+            plan.odds[id], plan.reach[id] = Logic.forecast(units, Rush.against(id))
+        end
+        plan.gems, plan.took = startGems - left.gems, os.clock() - began
+        return plan
+    end
+    -- Everything the plan depends on, as text: a change makes a new plan
+    function Rush.wish()
+        local parts = { cfg.rushBag, tostring(cfg.rushUpgrade), tostring(cfg.rushGems), tostring(cfg.rushCrests), tostring(cfg.rushBreak), tostring(cfg.rushForge) }
+        for _, id in ipairs(Rush.chosen()) do table.insert(parts, id) end
+        return table.concat(parts, "|")
+    end
+    -- The line-up that is shown before the switch is turned on
+    function Rush.preview(force)
+        if Rush.on or Rush.running or Rush.thinking or not Game.Elem then return end
+        local wish = Rush.wish()
+        if not force and Rush.plan and Rush.wished == wish and os.clock() - Rush.planned < 45 then return end
+        Rush.thinking = true
+        local ok, plan = pcall(Rush.think, Rush.chosen())
+        Rush.thinking = false
+        if ok and not Rush.on then
+            Rush.plan, Rush.wished, Rush.planned = plan, wish, os.clock()
+            Rush.dress(plan)
+        elseif not ok then
+            warn("[QBX] line-up: " .. tostring(plan))
+            Rush.planned = os.clock()
+        end
+        ui.dirty = true
+    end
+    -- Names and pictures of everything in a plan, as plain values for the painter
+    function Rush.dress(plan)
+        local data, view = rawData(), {}
+        local pet, meal = plan.pet and data.petBag and data.petBag[plan.pet], nil
+        pet = pet and (Game.byId["pet:" .. pet.k] or Game.picture({ name = Game.Pets.Def(pet.k).name }, pet.k))
+        local eaten, left = Game.Ramen.Meal(data)
+        local eating = eaten ~= nil and (tonumber(left) or 0) > 60
+        for _, food in ipairs(Rush.MEALS) do
+            meal = meal or (Game.Ramen.Food(data, food) > 0 or Game.Ramen.MaxCook(data, food) > 0) and nice(Game.Ramen.MealById[food].name) or nil
+        end
+        if eating then meal = type(eaten) == "table" and eaten.name and nice(eaten.name) or "Active meal" end
+        for id, keys in pairs(plan.teams) do
+            local team = { pet = pet, meal = meal, power = plan.power[id] or 0, past = Rush.teams(id)[Logic.teamKey(keys)], units = {} }
+            for _, key in ipairs(keys) do
+                local goal, char = plan.goal[key], Game.Defs.Chars[key]
+                local rarity = Game.Defs.RarityOf(key)
+                local unit = {
+                    key = key, name = nice(char.name or key), level = goal.level, from = goal.from, use = goal.use, grade = goal.grade, class = char.class, tier = Rush.tier(key),
+                    power = plan.now[id][key], item = Game.picture({ rarity = rarity and rarity.name }, key, true), gear = {},
+                }
+                local crest = Game.Crests.Defs[type(data.crests) == "table" and data.crests[key] or ""]
+                unit.crest = crest and nice(crest.name) or nil
+                for _, gid in ipairs(goal.gear or {}) do
+                    local piece = data.gear[gid]
+                    if piece then
+                        local item = Game.byId["gear:" .. piece.t] or Game.picture({ name = Game.Meta.GearName(piece) }, piece.t)
+                        table.insert(unit.gear, item)
+                    end
+                end
+                table.insert(team.units, unit)
+            end
+            view[id] = team
+        end
+        plan.view = view
+        -- What the preparation still has to do, in words. Nothing for a group means it is ready
+        local todo, levels, wakes, joins, ups, crests, reforge, seenGear = {}, 0, 0, 0, 0, 0, 0, {}
+        for _, key in ipairs(plan.order) do
+            local goal = plan.goal[key]
+            levels, wakes, joins = levels + math.max(0, goal.level - goal.from), wakes + (goal.awaken and 1 or 0), joins + goal.use + (goal.dupes or 0)
+            if data.owned[key] == nil or Rush.crestOf(data, key) < 3 then crests = crests + 1 end
+            for _, gid in ipairs(goal.gear or {}) do
+                local piece = data.gear[gid]
+                if piece and not seenGear[gid] then
+                    seenGear[gid] = true
+                    ups = ups + math.max(0, Game.Meta.GearMaxLevel - (tonumber(piece.l) or 0))
+                    local grade = Game.Equip.Grade(piece)
+                    if grade and not Game.Equip.GradeReached(grade, { id = "A" }) then reforge = reforge + 1 end
+                end
+            end
+        end
+        local function add(name, count, one, many) if count > 0 and not todo[name] then todo[name] = count .. " " .. (count == 1 and one or many) end end
+        add("Fighters", joins, "copy from Bag", "copies from Bag")
+        add("Fighters", levels, "level", "levels")
+        add("Fighters", wakes, "awakening", "awakenings")
+        add("Gear", ups + plan.breaks, "upgrade", "upgrades")
+        add("Reforge", reforge, "piece to grade A", "pieces to grade A")
+        add("Crests", crests, "to roll", "to roll")
+        if plan.pet and plan.pet ~= data.petId then todo.Pet = "Will be equipped" end
+        if not eating then todo.Meal = meal and "Will be eaten" or "No ingredients" end
+        plan.todo = todo
+    end
+
+    -- ------------------------------------------------------------- preparation
+    -- One request that changes units. Waits for trades, because those compare the inventory
+    function Rush.act(active, name, ...)
+        local args, reply = table.pack(...), nil
+        while active() and Work.blocked() do
+            Rush.say("Waiting for the trade to end", "muted")
+            task.wait(0.3)
+        end
+        if not active() then return nil end
+        Work.run(0.12, function()
+            if active() then reply = Work.invoke(name, table.unpack(args, 1, args.n)) end
+        end)
+        if type(reply) == "table" and reply.ok then return reply end
+        Rush.refused = type(reply) == "table" and tostring(reply.msg or "The server said no") or "No answer from the server"
+        return nil
+    end
+    function Rush.mark(name, done, total, tone)
+        Rush.steps[name] = { done = done, total = total, tone = tone }
+        ui.dirty = true
+    end
+    -- Writes down which units must stay. readInventory leaves them out, so neither the Exchange,
+    -- nor Send, nor Orders can use them, even after a restart
+    function Rush.protect(plan)
+        local keep = { gear = {}, pet = {}, egg = {} }
+        for key, goal in pairs(plan.goal) do
+            for _, id in ipairs(goal.gear or {}) do keep.gear[id] = true end
+            if goal.use > 0 then
+                for _, item in ipairs(Game.catalog) do
+                    if item.kind == "egg" and item.char == key then keep.egg[item.key] = goal.use end
+                end
+            end
+        end
+        if plan.pet then keep.pet[plan.pet] = true end
+        cfg.rushKeep = keep
+        save()
+        refresh()
+    end
+    -- The game's own lock on gear and pets. Only locks that were set here are ever taken off again
+    function Rush.lock(active, keep)
+        local data, jobs = rawData(), {}
+        for _, kind in ipairs({ "gear", "pet" }) do
+            local held = kind == "gear" and data.gear or data.petBag or {}
+            cfg.rushLocks[kind] = cfg.rushLocks[kind] or {}
+            for id in pairs(table.clone(cfg.rushLocks[kind])) do
+                if not held[id] then
+                    cfg.rushLocks[kind][id] = nil
+                elseif not (keep[kind] or {})[id] then
+                    table.insert(jobs, { kind, id, false })
+                end
+            end
+            for id in pairs(keep[kind] or {}) do
+                if held[id] and not held[id].lk then table.insert(jobs, { kind, id, true }) end
+            end
+        end
+        local failed = 0
+        for index, job in ipairs(jobs) do
+            if not active() then return end
+            Rush.mark("lock", index - 1, #jobs)
+            if Rush.act(active, job[1] == "gear" and "Gear" or "Pet", "lock", job[2], job[3]) then
+                cfg.rushLocks[job[1]][job[2]] = job[3] or nil
+                save()
+            else
+                failed = failed + 1
+            end
+        end
+        Rush.mark("lock", #jobs - failed, #jobs, failed > 0 and "warn")
+    end
+    function Rush.levels(active, plan, upto)
+        local total, done = 0, 0
+        for _, key in ipairs(plan.order) do total = total + math.max(0, plan.goal[key].level - plan.goal[key].from) end
+        for _, key in ipairs(plan.order) do
+            local goal, stuck = plan.goal[key], 0
+            local name = nice(Game.Defs.Chars[key].name or key)
+            while active() and stuck < 2 do
+                local data = rawData()
+                local level = Game.Defs.LevelOf(data, key)
+                local target = math.min(goal.level, upto and goal.awaken and upto or 80)
+                Rush.mark("level", done + math.max(0, level - goal.from), total)
+                if data.owned[key] == nil or level >= target then break end
+                local need = -(data.cxp and tonumber(data.cxp[key]) or 0)
+                for now = level, target - 1 do need = need + Game.Balance.XpToNext(now) end
+                local id, count = Logic.scroll(math.max(1, need), data.scrolls or {})
+                if not id then break end
+                Rush.say("Preparing line-up: " .. name .. " level " .. level .. " of " .. target)
+                local held = tonumber(data.scrolls[id]) or 0
+                if Rush.act(active, "Level", "scroll", key, id, count) then
+                    stuck = 0
+                    Rush.settle(function() return (tonumber(rawData().scrolls[id]) or 0) ~= held end, 2)
+                else
+                    stuck = stuck + 1
+                    task.wait(0.5)
+                end
+            end
+            done = done + math.max(0, Game.Defs.LevelOf(rawData(), key) - goal.from)
+        end
+        Rush.mark("level", done, total, done < total and not upto and "warn")
+    end
+    function Rush.prepare(active, plan)
+        Rush.phase, Rush.steps = "prepare", {}
+        Rush.say("Preparing line-up: protecting its units")
+        Rush.protect(plan)
+
+        local joins, joined = 0, 0
+        for _, key in ipairs(plan.order) do joins = joins + plan.goal[key].use end
+        Rush.mark("join", 0, joins)
+        for _, key in ipairs(plan.order) do
+            for _ = 1, plan.goal[key].use do
+                if not active() then return end
+                Rush.say("Preparing line-up: " .. nice(Game.Defs.Chars[key].name or key) .. " joins")
+                local before = tonumber(rawData().owned[key])
+                if not Rush.act(active, "Level", "secret", key) then
+                    notify("Fighter Not Used", nice(Game.Defs.Chars[key].name or key) .. ": " .. tostring(Rush.refused), 6)
+                    break
+                end
+                Rush.settle(function() return tonumber(rawData().owned[key]) ~= before end, 4)
+                joined = joined + 1
+                Rush.stronger(key)
+                Rush.allowed[key] = math.max(0, (Rush.allowed[key] or 0) - 1)
+                -- This copy is a fighter now, so one less has to stay in the Bag
+                for _, item in ipairs(Game.catalog) do
+                    if item.kind == "egg" and item.char == key and cfg.rushKeep.egg[item.key] then
+                        local rest = cfg.rushKeep.egg[item.key] - 1
+                        cfg.rushKeep.egg[item.key] = rest > 0 and rest or nil
+                    end
+                end
+                plan.goal[key].use = plan.goal[key].use - 1
+                save()
+                Rush.mark("join", joined, joins)
+            end
+        end
+        Rush.mark("join", joined, joins, joined < joins and "warn")
+        refresh()
+
+        Rush.lock(active, cfg.rushKeep)
+        -- Up to the awakening first, then the rest of the way
+        Rush.levels(active, plan, 60)
+        local wakes, woke = 0, 0
+        for _, key in ipairs(plan.order) do if plan.goal[key].awaken then wakes = wakes + 1 end end
+        Rush.mark("awaken", 0, wakes)
+        for _, key in ipairs(plan.order) do
+            if not active() then return end
+            local goal = plan.goal[key]
+            if goal.awaken and Work.gems() - goal.gems >= cfg.rushGems then
+                local ok, can = safe(Game.Defs.CanAwaken, rawData(), key)
+                if ok and can then
+                    Rush.say("Preparing line-up: awakening " .. nice(Game.Defs.Chars[key].name or key))
+                    if Rush.act(active, "Evolve", key) then
+                        if goal.gems > 0 then Work.spend(goal.gems) end
+                        Rush.settle(function() return rawData().evo[key] == true end, 4)
+                        woke = woke + 1
+                        Rush.stronger(key)
+                        Rush.mark("awaken", woke, wakes)
+                    end
+                end
+            end
+        end
+        Rush.mark("awaken", woke, wakes, woke < wakes and "warn")
+        if woke > 0 then Rush.levels(active, plan) end
+
+        local grades, graded = 0, 0
+        for _, key in ipairs(plan.order) do grades = grades + (plan.goal[key].dupes or 0) end
+        for _, key in ipairs(plan.order) do
+            for _ = 1, plan.goal[key].dupes or 0 do
+                if not active() then return end
+                local before = tonumber(rawData().owned[key])
+                if not Rush.act(active, "Level", "dupe", key) then break end
+                Rush.settle(function() return tonumber(rawData().owned[key]) ~= before end, 3)
+                graded = graded + 1
+            end
+        end
+        Rush.mark("grade", graded, grades, graded < grades and "warn")
+
+        if cfg.rushCrests then Rush.crest(active, plan) else Rush.mark("crest", 0, 0) end
+        -- The gear is put on right before each fight, because the teams share it
+        if cfg.rushUpgrade then Rush.raise(active, plan) end
+        Rush.limits(active, plan)
+        Rush.forge(active, plan)
+        Rush.feed(active)
+        if not active() then return end
+        local wanted = plan.pet and rawData().petId ~= plan.pet
+        if wanted then
+            Rush.say("Preparing line-up: choosing the pet")
+            Rush.mark("pet", 0, 1)
+            local done = Rush.act(active, "Pet", "equip", plan.pet)
+            if done then Rush.settle(function() return rawData().petId == plan.pet end, 3) end
+            Rush.mark("pet", done and 1 or 0, 1, not done and "warn")
+        else
+            Rush.mark("pet", 0, 0)
+        end
+        refresh()
+        return active()
+    end
+    -- One Crest roll: "hit" (the better Crest is on), "out" (no more rolls), "rolled", or nil when refused.
+    -- The game keeps the old Crest until the new one is taken, so nothing good is ever lost
+    function Rush.roll(key, goal)
+        local data = rawData()
+        if (tonumber(data.crestTokens) or 0) < 1 or data.crestPending then return "out" end
+        local reply = Work.invoke("Crest", "auto", { key, goal })
+        local res = type(reply) == "table" and reply.ok and reply.res
+        if type(res) ~= "table" then return nil end
+        Rush.rolls = Rush.rolls + 1
+        if res.hit then
+            if res.pending and res.old then
+                -- Fighters that hold the line want endurance, so of the Mythic Crests only Moonlight Miracle helps them
+                local class = Game.Defs.Chars[key].class
+                local fits = goal ~= 4 or res.crest == "crest_moon" or class == "fighter" or class == "ranged"
+                Work.invoke("Crest", fits and "replace" or "keep")
+                if not fits then
+                    Rush.settle(function() return not rawData().crestPending end, 3)
+                    return "rolled"
+                end
+            end
+            Rush.settle(function() return Rush.crestOf(rawData(), key) >= goal end, 3)
+            return "hit"
+        end
+        return res.out and "out" or "rolled"
+    end
+    -- After a loss the search for Mythic goes on during the fights, so it costs no time
+    function Rush.hunt()
+        if not cfg.rushCrests or not Rush.crestGoal or os.clock() < (Rush.huntAt or 0) then return end
+        -- The game guarantees a Secret Crest after many rolls. Just before that the best fighter gets its turn
+        local sure = Game.Crests.Pity - Game.Crests.PityOf(rawData()) <= 10
+        for _, key in ipairs(Rush.plan.order) do
+            local now = Rush.crestOf(rawData(), key)
+            if now == 3 or sure and now < 5 then
+                local result = Rush.roll(key, sure and 5 or 4)
+                if result == "hit" then
+                    Rush.stronger(key)
+                    Rush.note(Rush.foe(key), (sure and "Secret" or "Mythic") .. " Crest for " .. nice(Game.Defs.Chars[key].name or key), "good", "Crest")
+                elseif result ~= "rolled" then
+                    Rush.huntAt = os.clock() + 30
+                end
+                return
+            end
+        end
+    end
+    -- Legendary for everybody before the first fight
+    function Rush.crest(active, plan)
+        local jobs, done = {}, 0
+        for _, key in ipairs(plan.order) do
+            local now = Rush.crestOf(rawData(), key)
+            if now < 3 then table.insert(jobs, { key, 3, 1500 }) end
+        end
+        Rush.mark("crest", 0, #jobs)
+        if rawData().crestPending then -- a choice of the player is still open
+            return Rush.mark("crest", 0, #jobs, #jobs > 0 and "warn")
+        end
+        for _, job in ipairs(jobs) do
+            local key, goal, rolls, fails = job[1], job[2], 0, 0
+            local name = nice(Game.Defs.Chars[key].name or key)
+            while active() and rolls < job[3] and fails < 3 do
+                if rolls % 10 == 0 then Rush.say("Preparing line-up: Legendary Crest for " .. name .. ", roll " .. rolls + 1) end
+                local result = Rush.roll(key, goal)
+                if result == "hit" or result == "out" then break end
+                if result then rolls, fails = rolls + 1, 0 else fails = fails + 1 task.wait(1) end
+                task.wait(0.05)
+            end
+            if Rush.crestOf(rawData(), key) >= goal then done = done + 1 end
+            Rush.mark("crest", done, #jobs)
+            if not active() then return end
+        end
+        Rush.mark("crest", done, #jobs, done < #jobs and "warn")
+    end
+    -- Puts the planned gear on. Checks the data first, so nothing is moved twice
+    function Rush.wear(active, plan, keys)
+        keys = keys or plan.order
+        local jobs, done = 0, 0
+        local function missing(key)
+            local worn, rest = {}, {}
+            for _, id in ipairs(rawData().equip and rawData().equip[key] or {}) do worn[id] = true end
+            for _, id in ipairs(plan.goal[key].gear or {}) do if not worn[id] then table.insert(rest, id) end end
+            return rest
+        end
+        for _, key in ipairs(keys) do jobs = jobs + #missing(key) end
+        if jobs == 0 then return Rush.mark("wear", 0, 0) end
+        Rush.mark("wear", 0, jobs)
+        for _, key in ipairs(keys) do
+            local goal = plan.goal[key]
+            local rest = missing(key)
+            if #rest > 0 and rawData().owned[key] ~= nil then
+                Rush.say("Preparing line-up: gear for " .. nice(Game.Defs.Chars[key].name or key))
+                -- Free the slots that hold something else
+                for slot = 1, Game.Meta.GearSlots do
+                    local id = rawData().equip and rawData().equip[key] and rawData().equip[key][slot]
+                    if id and id ~= "" and not table.find(goal.gear, id) then
+                        if not Rush.act(active, "Gear", "unequip", key, slot) then break end
+                        Rush.settle(function() return rawData().equip[key][slot] ~= id end, 2)
+                    end
+                end
+                for _, id in ipairs(rest) do
+                    if not active() then return end
+                    local other, place = Game.Meta.Wearer(rawData(), id)
+                    if other and other ~= key then
+                        Rush.act(active, "Gear", "unequip", other, place)
+                        Rush.settle(function() return Game.Meta.Wearer(rawData(), id) == nil end, 2)
+                    end
+                    local slots, free = rawData().equip and rawData().equip[key] or {}, nil
+                    for slot = 1, Game.Meta.GearSlots do
+                        if not free and (slots[slot] == nil or slots[slot] == "") then free = slot end
+                    end
+                    if free and Rush.act(active, "Gear", "equip", key, free, id) then
+                        Rush.settle(function() return Game.Meta.Wearer(rawData(), id) == key end, 2)
+                        done = done + 1
+                        Rush.mark("wear", done, jobs)
+                    end
+                end
+            end
+        end
+        Rush.mark("wear", done, jobs, done < jobs and "warn")
+    end
+    -- Gear to +5 with Gems. Higher levels would use up other copies, so that is never done here
+    function Rush.raise(active, plan)
+        local total, done, poor, seen = 0, 0, false, {}
+        local function level(id) return rawData().gear[id] and tonumber(rawData().gear[id].l) or 99 end
+        for _, key in ipairs(plan.order) do
+            for _, id in ipairs(plan.goal[key].gear or {}) do
+                total, seen[id] = total + (seen[id] and 0 or math.max(0, Game.Meta.GearMaxLevel - level(id))), true
+            end
+        end
+        Rush.mark("gear", 0, total)
+        for _, key in ipairs(plan.order) do
+            for _, id in ipairs(plan.goal[key].gear or {}) do
+                local fails = 0
+                while active() and fails < 5 and level(id) < Game.Meta.GearMaxLevel do
+                    local piece, before = rawData().gear[id], level(id)
+                    local cost = Game.Meta.UpgradeCost(piece)
+                    if Work.gems() - cost < cfg.rushGems then
+                        poor = true
+                        break
+                    end
+                    Rush.say("Preparing line-up: " .. Game.Meta.GearName(piece) .. " to +" .. before + 1)
+                    if Rush.act(active, "Gear", "upgrade", id) then
+                        Work.spend(cost)
+                        Rush.spent = Rush.spent + cost
+                        Rush.settle(function() return level(id) ~= before end, 2)
+                        done = done + 1
+                        Rush.mark("gear", done, total)
+                    else
+                        -- "One level at a time": the server wants a short break between levels
+                        fails = fails + 1
+                        task.wait(1)
+                    end
+                end
+            end
+        end
+        Rush.mark("gear", done, total, (poor or done < total) and "warn")
+    end
+    -- Reforges the gear to grade A with ore. The game only keeps a roll that is better, so nothing gets worse
+    function Rush.forge(active, plan)
+        local jobs, done, listed = {}, 0, {}
+        local function short(id)
+            local piece = rawData().gear[id]
+            local grade = piece and Game.Equip.Grade(piece)
+            return grade ~= nil and not Game.Equip.GradeReached(grade, { id = "A" })
+        end
+        if cfg.rushForge and cfg.rushUpgrade then
+            for _, key in ipairs(plan.order) do
+                for _, id in ipairs(plan.goal[key].gear or {}) do
+                    if short(id) and not listed[id] then listed[id] = true table.insert(jobs, { id, Rush.tier(key) > 0 and 80 or 40 }) end
+                end
+            end
+        end
+        Rush.mark("forge", 0, #jobs)
+        -- An open choice at the Blacksmith belongs to the player, and the server refuses new rolls until it is made
+        if #jobs > 0 and type(rawData().smithPending) == "table" then
+            Rush.mark("forge", 0, #jobs, "warn")
+            if not Rush.smithTold then
+                Rush.smithTold = true
+                notify("Reforge Is Waiting", "Choose the old or the new roll at the Blacksmith. Reforging starts at the next preparation.", 8)
+            end
+            return
+        end
+        Rush.smithTold = nil
+        for _, job in ipairs(jobs) do
+            local id, rolls, fails = job[1], 0, 0
+            while active() and rolls < job[2] and fails < 3 and short(id) do
+                local data = rawData()
+                local piece = data.gear[id]
+                -- A guaranteed S roll belongs to the player: stop before it is used up
+                if (tonumber(data.ore) or 0) < Game.Meta.ReforgeCostOf(piece).ore or Game.Meta.PityOf(data, piece.r) >= Game.Meta.ReforgePity - 2 then break end
+                if rolls % 5 == 0 then Rush.say("Preparing line-up: reforging " .. Game.Meta.GearName(piece) .. ", roll " .. rolls + 1) end
+                local reply = Rush.act(active, "Gear", "autoreforge", { id, "A" })
+                local extra = reply and reply.extra
+                if type(extra) ~= "table" then
+                    fails = fails + 1
+                    task.wait(0.6)
+                else
+                    rolls, fails = rolls + 1, 0
+                    if extra.hit then Rush.settle(function() return not short(id) end, 3) end
+                    if extra.hit or extra.out then break end
+                end
+            end
+            if not short(id) then done = done + 1 end
+            Rush.mark("forge", done, #jobs)
+            if not active() then return end
+            if fails >= 3 then break end
+        end
+        Rush.mark("forge", done, #jobs, done < #jobs and "warn")
+    end
+    -- One meal is active for an hour. A meal that the player ate is left alone
+    Rush.MEALS = { "parfait", "dragonbun", "shavedice", "sushi", "firecurry", "meatbone", "dango", "onigiri" }
+    function Rush.feed(active)
+        if not cfg.rushFood then return Rush.mark("food", 0, 0) end
+        local _, left = Game.Ramen.Meal(rawData())
+        if left > 60 then return Rush.mark("food", 1, 1) end
+        if os.clock() < (Rush.feedAt or 0) then return end
+        Rush.mark("food", 0, 1)
+        for _, id in ipairs(Rush.MEALS) do
+            local data = rawData()
+            if Game.Ramen.Food(data, id) > 0 or Game.Ramen.MaxCook(data, id) > 0 then
+                Rush.say("Preparing line-up: " .. nice(Game.Ramen.MealById[id].name:lower()))
+                if Game.Ramen.Food(data, id) < 1 and Rush.act(active, "Ramen", "cook", id, 1) then
+                    Rush.settle(function() return Game.Ramen.Food(rawData(), id) > 0 end, 3)
+                end
+                if Game.Ramen.Food(rawData(), id) > 0 and Rush.act(active, "Ramen", "eat", id, false) then
+                    Rush.settle(function() return Game.Ramen.Meal(rawData()) ~= nil end, 3)
+                    return Rush.mark("food", 1, 1)
+                end
+                break
+            end
+        end
+        Rush.feedAt = os.clock() + 300
+        Rush.mark("food", 0, 1, "warn")
+    end
+    -- Plain values for the painter: wins, keys, and every protected unit
+    function Rush.look()
+        local data = rawData()
+        local seen, rows = { keys = Rush.keyCount(data), rates = {} }, {}
+        for _, id in ipairs(Game.Elem.List) do seen[id], seen.rates[id] = Rush.wins(id, data), Rush.rate(id) end
+        for id in pairs(cfg.rushKeep.pet or {}) do
+            local pet = data.petBag and data.petBag[id]
+            local item = pet and (Game.byId["pet:" .. pet.k] or Game.picture({ name = Game.Pets.Def(pet.k).name }, pet.k))
+            if item then table.insert(rows, { item = item, title = item.name, text = id == data.petId and "Equipped pet" or "Pet", value = pet.lk and "Locked" or "Kept", valueTone = "good", order = 1 }) end
+        end
+        for key, count in pairs(cfg.rushKeep.egg or {}) do
+            local item = Game.byId["egg:" .. key]
+            if item then table.insert(rows, { item = item, title = item.name, text = count .. (count == 1 and " copy" or " copies") .. " in the Bag", value = "Kept", valueTone = "good", order = 2 }) end
+        end
+        for id in pairs(cfg.rushKeep.gear or {}) do
+            local piece = data.gear[id]
+            if piece then
+                local name = Game.Meta.GearName(piece)
+                local wearer = Game.Meta.Wearer(data, id)
+                table.insert(rows, {
+                    item = Game.byId["gear:" .. piece.t] or Game.picture({ name = name }, piece.t), title = name .. ((tonumber(piece.l) or 0) > 0 and " +" .. piece.l or ""),
+                    text = wearer and "Worn by " .. nice(Game.Defs.Chars[wearer].name or wearer) or "Gear", value = piece.lk and "Locked" or "Kept", valueTone = "good", order = 3, id = id,
+                })
+            end
+        end
+        table.sort(rows, function(a, b)
+            if a.order ~= b.order then return a.order < b.order end
+            if a.text ~= b.text then return a.text < b.text end
+            return a.title .. (a.id or "") < b.title .. (b.id or "")
+        end)
+        Rush.seen, Rush.guards = seen, rows
+    end
+    -- Past +5: each level uses up the copies that the plan picked
+    function Rush.limits(active, plan)
+        local total, done = plan.breaks or 0, 0
+        Rush.mark("limit", 0, total)
+        for _, key in ipairs(plan.order) do
+            for id, copies in pairs(plan.goal[key].limit or {}) do
+                for _, copy in ipairs(copies) do
+                    if not active() then return end
+                    local data = rawData()
+                    local piece, other = data.gear[id], data.gear[copy]
+                    local level = piece and tonumber(piece.l) or 0
+                    -- Looked at again right before: a copy may have been sold, worn or locked meanwhile
+                    if piece and other and other.t == piece.t and not other.lk and not Game.Meta.Wearer(data, copy)
+                        and not cfg.rushKeep.gear[copy] and (Rush.allowed.breaks or 0) > 0 and level >= Game.Meta.GearMaxLevel and level < Game.Meta.GearBreakMax then
+                        Rush.say("Preparing line-up: " .. Game.Meta.GearName(piece) .. " to +" .. level + 1)
+                        local reply = nil
+                        for _ = 1, 3 do
+                            reply = reply or active() and Rush.act(active, "Gear", "limit", id, { copy })
+                            if reply then break end
+                            task.wait(1)
+                        end
+                        if reply then
+                            Rush.allowed.breaks = Rush.allowed.breaks - 1
+                            Rush.settle(function() return rawData().gear[copy] == nil end, 3)
+                            done = done + 1
+                            Rush.mark("limit", done, total)
+                        end
+                    end
+                end
+            end
+        end
+        Rush.mark("limit", done, total, done < total and "warn")
+    end
+    -- Takes the protection off, only what was locked here
+    function Rush.release()
+        if Rush.on or Rush.running or Rush.up.running then return notify("Still Running", "Turn off Auto Elemental Rush first.", 5) end
+        Rush.running = true
+        cfg.rushKeep = {}
+        save()
+        Rush.lock(function() return STATE.alive() end, {})
+        Rush.steps = {}
+        Rush.running = false
+        refresh()
+        notify("Units Released", "The line-up can be sold and sent again.", 5)
+    end
+
+    -- ------------------------------------------------------------- Smart Improve
+    -- Finds what would make the line-up win more often, shows what it costs, and does it after a yes.
+    -- It uses spare copies of gear you own (+5 to +10), copies of fighters in the Bag, and a few purchases
+    Rush.up = { on = false, token = 0, status = "Off", tone = "muted", planned = -60, jobs = nil, plan = nil }
+    do
+        local Up = Rush.up
+        -- How fast a stronger line-up wins more often. Fights of the same team end about 20% apart
+        Up.SLOPE, Up.MIDDLE = 5, 1.05
+        function Up.say(text, tone)
+            Up.status, Up.tone = text, tone or "good"
+            ui.dirty = true
+        end
+        local function curve(x) return 1 / (1 + math.exp(-x)) end
+        -- Win chance now and with a line-up that is `ratio` times as strong. Real fights count most
+        function Up.chance(id, odds, ratio)
+            local learn, rate = Rush.learned(), Rush.rate(id)
+            local sure = type(learn.sure) == "table" and tonumber(learn.sure[id])
+            local guess = sure or curve(Up.SLOPE * math.log(math.max(0.05, odds) / Up.MIDDLE))
+            local now = math.clamp((rate.won + 3 * guess) / (rate.n + 3), 0.02, 0.98)
+            return now, math.min(0.99, curve(math.log(now / (1 - now)) + Up.SLOPE * math.log(ratio)))
+        end
+        function Up.priceOf(t)
+            local item = Game.byId["gear:" .. t]
+            return item and item.buy and Snipe.last[item.buy] or nil, item
+        end
+        -- Copies that may be used up: not worn by a fighter of any own team, not locked by the player, not S or X. The plainest first.
+        -- What an older line-up protected is free again, unless it is in `keep`
+        function Up.spares(data, t, keep)
+            local list, item = {}, Game.byId["gear:" .. t]
+            local smith = type(data.smithPending) == "table" and data.smithPending.id or nil
+            local mine, teams = cfg.rushLocks.gear or {}, {}
+            for slot, team in pairs(type(data.teams) == "table" and data.teams or {}) do
+                if tonumber(slot) ~= cfg.rushSlot.n then for _, key in pairs(type(team) == "table" and team or {}) do teams[key] = true end end
+            end
+            for _, key in ipairs(type(data.team) == "table" and data.team or {}) do teams[key] = true end
+            -- Fighters in no team may still wear gear of an older line-up. Gear changes hands before every fight anyway
+            local function busy(id)
+                local wearer = Game.Meta.Wearer(data, id)
+                return wearer ~= nil and teams[wearer] == true
+            end
+            for id, piece in pairs(data.gear) do
+                if piece.t == t and id ~= smith and not keep[id] and (not piece.lk or mine[id]) and not busy(id) then
+                    local grade = Game.Equip.Grade(piece)
+                    if not grade or grade.id ~= "S" and grade.id ~= "X" then table.insert(list, { id, tonumber(piece.l) or 0, Game.Equip.Quality(piece) }) end
+                end
+            end
+            table.sort(list, function(a, b)
+                if a[2] ~= b[2] then return a[2] < b[2] end
+                if a[3] ~= b[3] then return a[3] < b[3] end
+                return a[1] < b[1]
+            end)
+            -- What is waiting to be sold or sent stays
+            local wait = item and (cfg.sell[item.id] or 0) + (cfg.plan[item.id] or 0) or 0
+            for _ = 1, math.min(wait, #list) do table.remove(list) end
+            for index, info in ipairs(list) do list[index] = info[1] end
+            return list
+        end
+        -- How many of this group the game still lets this account buy now
+        function Up.room(item)
+            local exchange = Market.seen or {}
+            local info = item.buy and Game.Exchange and Game.Exchange.Parse(item.buy)
+            if not info then return 0, "" end
+            local limit = exchange.Limits and exchange.Limits[info.Group]
+            return limit and limit.Limit - limit.Used or exchange.GroupLimits and exchange.GroupLimits[info.Group] or 0, info.Group
+        end
+
+        function Up.think(base)
+            local data = rawData()
+            local sim = table.clone(data)
+            for _, name in ipairs({ "owned", "lv", "evo", "equip", "gear" }) do sim[name] = table.clone(type(data[name]) == "table" and data[name] or {}) end
+            sim.petId = base.pet
+            local inUse = {}
+            for key, goal in pairs(base.goal) do
+                sim.owned[key], sim.lv[key] = goal.grade, goal.level
+                if goal.awaken then sim.evo[key] = true end
+                sim.equip[key] = { goal.gear[1] or "", goal.gear[2] or "" }
+                for _, id in ipairs(goal.gear) do inUse[id] = true end
+            end
+            local five = Game.Meta.GearMaxLevel
+            local function leveled(piece, level)
+                local copy = table.clone(piece)
+                copy.l = level
+                return copy
+            end
+
+            -- Pieces that can be worn: the best four of every kind
+            local kinds, order = {}, {}
+            local active = {}
+            for _, key in ipairs(type(data.team) == "table" and data.team or {}) do
+                if not base.goal[key] then for _, id in ipairs(data.equip and data.equip[key] or {}) do active[id] = true end end
+            end
+            for id, piece in pairs(data.gear) do
+                if Game.Equip.Defs[piece.t] and not active[id] and (tonumber(piece.r) or 0) >= 4 then
+                    local kind = kinds[piece.t]
+                    if not kind then
+                        kind = { t = piece.t, name = Game.Meta.GearName(piece), list = {} }
+                        kinds[piece.t] = kind
+                        table.insert(order, kind)
+                    end
+                    table.insert(kind.list, { id = id, kind = kind, from = math.max(five, tonumber(piece.l) or 0), real = tonumber(piece.l) or 0, quality = Game.Equip.Quality(piece) })
+                end
+            end
+            table.sort(order, function(a, b) return a.t < b.t end)
+            local pieces = {}
+            for _, kind in ipairs(order) do
+                table.sort(kind.list, function(a, b)
+                    if a.from ~= b.from then return a.from > b.from end
+                    if inUse[a.id] ~= inUse[b.id] then return inUse[a.id] == true end
+                    if a.quality ~= b.quality then return a.quality > b.quality end
+                    return a.id < b.id
+                end)
+                kind.spare, kind.price = {}, nil
+                for _, id in ipairs(Up.spares(data, kind.t, {})) do kind.spare[id] = true end
+                kind.price, kind.item = Up.priceOf(kind.t)
+                while #kind.list > 4 do table.remove(kind.list) end
+                for _, piece in ipairs(kind.list) do
+                    piece.to = piece.from
+                    sim.gear[piece.id] = leveled(data.gear[piece.id], piece.from)
+                    table.insert(pieces, piece)
+                end
+            end
+
+            local bosses = {}
+            for _, id in ipairs(Game.Elem.List) do
+                if base.teams[id] and #base.teams[id] > 0 then table.insert(bosses, { id = id, keys = base.teams[id], foe = Rush.against(id) }) end
+            end
+            local function forecast(boss)
+                local bonus, units = Rush.bonuses(sim, boss.keys), {}
+                for index, key in ipairs(boss.keys) do units[index] = Rush.unit(sim, key, bonus[key]) end
+                Rush.breathe()
+                return (Logic.forecast(units, boss.foe))
+            end
+            -- The best way to share the pieces in one team. It starts from what is worn now
+            local function fit(boss, start)
+                local bonus, units, taken = Rush.bonuses(sim, boss.keys), {}, {}
+                for index, key in ipairs(boss.keys) do
+                    sim.equip[key] = table.clone(start and start[key] or sim.equip[key])
+                    for _, id in ipairs(sim.equip[key]) do if id ~= "" then taken[id] = key end end
+                end
+                for index, key in ipairs(boss.keys) do units[index] = Rush.unit(sim, key, bonus[key]) end
+                local score = Logic.forecast(units, boss.foe)
+                for _ = 1, 2 do
+                    local moved = false
+                    for index, key in ipairs(boss.keys) do
+                        for slot = 1, Game.Meta.GearSlots do
+                            local old = sim.equip[key]
+                            local best, unit, tried = nil, units[index], {}
+                            local other = old[3 - slot]
+                            local twin = other ~= "" and sim.gear[other] and sim.gear[other].t or nil
+                            for _, piece in ipairs(pieces) do
+                                -- Equal kinds on the same level: the first free one is the best of them
+                                local mark = piece.kind.t .. piece.to
+                                if not taken[piece.id] and piece.kind.t ~= twin and not tried[mark] then
+                                    tried[mark] = true
+                                    local try = table.clone(old)
+                                    try[slot] = piece.id
+                                    sim.equip[key] = try
+                                    units[index] = Rush.unit(sim, key, bonus[key])
+                                    local value = Logic.forecast(units, boss.foe)
+                                    -- A change has to be worth it: what is worn now has proven itself
+                                    if value > score * 1.01 then score, best, unit = value, try, units[index] end
+                                    Rush.breathe()
+                                end
+                            end
+                            units[index], sim.equip[key] = unit, best or old
+                            if best then
+                                moved = true
+                                if old[slot] ~= "" then taken[old[slot]] = nil end
+                                taken[best[slot]] = key
+                            end
+                        end
+                    end
+                    if not moved then break end
+                end
+                return forecast(boss)
+            end
+            local function worn()
+                local count, used = {}, {}
+                for _, boss in ipairs(bosses) do
+                    local here = {}
+                    for _, key in ipairs(boss.keys) do
+                        for _, id in ipairs(sim.equip[key]) do
+                            if id ~= "" and sim.gear[id] then
+                                local t = sim.gear[id].t
+                                used[id], here[t] = true, (here[t] or 0) + 1
+                            end
+                        end
+                    end
+                    for t, n in pairs(here) do count[t] = math.max(count[t] or 0, n) end
+                end
+                return used, count
+            end
+
+            local goal = cfg.rushGoal
+            for _, boss in ipairs(bosses) do
+                boss.now = forecast(boss)
+                boss.fitted = math.max(boss.now, fit(boss))
+            end
+            -- New gear places alone are only calculated, so they count half
+            local function measure(boss, value)
+                boss.after = value
+                local ratio = value / boss.fitted * math.sqrt(boss.fitted / boss.now)
+                boss.before, boss.chance = Up.chance(boss.id, boss.now, math.max(1, ratio))
+                return boss.chance
+            end
+
+            -- Every spare copy of the worn kinds goes into the best pieces first
+            local function share(counts)
+                for _, kind in ipairs(order) do
+                    local want, left = math.min(#kind.list, counts[kind.t] or 0), 0
+                    for _ in pairs(kind.spare) do left = left + 1 end
+                    for index, piece in ipairs(kind.list) do
+                        if index <= want and kind.spare[piece.id] then left = left - 1 end
+                    end
+                    for index, piece in ipairs(kind.list) do
+                        local add = index <= want and math.clamp(Game.Meta.GearBreakMax - piece.from, 0, math.max(0, left)) or 0
+                        left, piece.to = left - add, piece.from + add
+                        sim.gear[piece.id].l = piece.to
+                    end
+                end
+            end
+            -- Copies of fighters in the Bag raise their grade, +8% each
+            local grades = {}
+            for _, boss in ipairs(bosses) do
+                for _, key in ipairs(boss.keys) do
+                    local own = tonumber(data.owned[key])
+                    for _, item in ipairs(own and own < Game.Balance.MaxGrade and Game.catalog or {}) do
+                        if item.kind == "egg" and item.char == key then
+                            local free = Game.inv.items[item.id].free - (cfg.sell[item.id] or 0) - (cfg.plan[item.id] or 0)
+                            local add = math.clamp(free, 0, Game.Balance.MaxGrade - base.goal[key].grade)
+                            if add > 0 then
+                                table.insert(grades, { key = key, item = item, from = base.goal[key].grade, add = add, price = item.buy and Snipe.last[item.buy] })
+                                sim.owned[key] = base.goal[key].grade + add
+                            end
+                        end
+                    end
+                end
+            end
+            local _, counts = worn()
+            -- Kinds with many spare copies deserve a place even when they are not worn yet
+            for _, kind in ipairs(order) do
+                local many = 0
+                for _ in pairs(kind.spare) do many = many + 1 end
+                if many > 0 then counts[kind.t] = math.max(counts[kind.t] or 0, 1) end
+            end
+            for _ = 1, 3 do
+                share(counts)
+                for _, boss in ipairs(bosses) do measure(boss, fit(boss)) end
+                local _, now = worn()
+                local same = true
+                for t, n in pairs(now) do if n > (counts[t] or 0) then same = false end end
+                if same then
+                    counts = now
+                    break
+                end
+                for t, n in pairs(now) do counts[t] = math.max(counts[t] or 0, n) end
+            end
+            share(counts)
+            for _, boss in ipairs(bosses) do measure(boss, fit(boss)) end
+
+            -- A few purchases. The Exchange sells only a small number of each group in some hours
+            local buys, spent, bought = {}, 0, {}
+            local purse = math.max(0, math.min(cfg.rushMost, Work.gems() - math.max(cfg.rushGems, cfg.snipeKeep)))
+            local function missing()
+                for _, boss in ipairs(bosses) do if boss.chance < goal then return true end end
+            end
+            for _ = 1, cfg.rushBuy and 3 or 0 do
+                if not missing() then break end
+                local offers = {}
+                for _, item in ipairs(Game.catalog) do
+                    local def = item.kind == "gear" and Game.Equip.Defs[item.key]
+                    local price = def and item.buy and Snipe.last[item.buy]
+                    local room, group = 0, ""
+                    if price then room, group = Up.room(item) end
+                    if price and room - (bought[group] or 0) > 0 then
+                        local piece = { t = item.key, r = def.r, l = five, s = {} }
+                        for _, stat in ipairs(def.stats) do
+                            local low, high = Game.Equip.Range(item.key, stat)
+                            piece.s[stat] = (low + (high - low) * 0.4) / Game.Equip.Power(item.key, stat) -- what is bought is rarely a good copy
+                        end
+                        -- At most 2% over the usual price, and the upgrades to +5
+                        local cost = math.ceil(price * Logic.HIGH)
+                        for level = 0, five - 1 do cost = cost + Game.Meta.UpgradeCost({ t = piece.t, r = piece.r, s = piece.s, l = level }) end
+                        if spent + cost <= purse then
+                            local id, gain = "buy:" .. item.key .. #buys, 0
+                            sim.gear[id] = piece
+                            for _, boss in ipairs(bosses) do
+                                if boss.chance < goal then
+                                    local best, bonus = boss.after, Rush.bonuses(sim, boss.keys)
+                                    local units = {}
+                                    for index, key in ipairs(boss.keys) do units[index] = Rush.unit(sim, key, bonus[key]) end
+                                    for index, key in ipairs(boss.keys) do
+                                        local old, unit = sim.equip[key], units[index]
+                                        for slot = 1, Game.Meta.GearSlots do
+                                            local other = old[3 - slot]
+                                            if other == "" or not sim.gear[other] or sim.gear[other].t ~= item.key then
+                                                local try = table.clone(old)
+                                                try[slot] = id
+                                                sim.equip[key] = try
+                                                units[index] = Rush.unit(sim, key, bonus[key])
+                                                best = math.max(best, (Logic.forecast(units, boss.foe)))
+                                                Rush.breathe()
+                                            end
+                                        end
+                                        sim.equip[key], units[index] = old, unit
+                                    end
+                                    local was = boss.after
+                                    gain = gain + math.min(goal, measure(boss, best)) - math.min(goal, measure(boss, was))
+                                end
+                            end
+                            sim.gear[id] = nil
+                            if gain >= 0.02 then table.insert(offers, { id = id, item = item, piece = piece, cost = cost, price = price, gain = gain, group = group }) end
+                        end
+                    end
+                end
+                -- Of everything that helps nearly as much as the best one, the cheapest
+                local top, pick = 0, nil
+                for _, offer in ipairs(offers) do top = math.max(top, offer.gain) end
+                for _, offer in ipairs(offers) do
+                    if offer.gain >= top * 0.7 and (not pick or offer.cost < pick.cost) then pick = offer end
+                end
+                if not pick then break end
+                sim.gear[pick.id] = pick.piece
+                local piece = { id = pick.id, kind = { t = pick.item.key, name = pick.item.name, list = {}, spare = {} }, from = five, to = five, quality = 0.4, buy = true }
+                table.insert(pieces, piece)
+                table.insert(buys, pick)
+                spent, bought[pick.group] = spent + pick.cost, (bought[pick.group] or 0) + 1
+                for _, boss in ipairs(bosses) do measure(boss, fit(boss)) end
+            end
+
+            -- Take back everything that is not needed for the goal
+            local used = worn()
+            for _, piece in ipairs(pieces) do
+                if not used[piece.id] and piece.to > piece.from then
+                    piece.to = piece.from
+                    sim.gear[piece.id].l = piece.from
+                end
+            end
+            for index = #buys, 1, -1 do
+                if not used[buys[index].id] then spent = spent - buys[index].cost table.remove(buys, index) end
+            end
+            -- Never more copies than there are beside the pieces that are worn
+            for _, kind in ipairs(order) do
+                local have, want = 0, 0
+                for id in pairs(kind.spare) do if not used[id] then have = have + 1 end end
+                for _, piece in ipairs(kind.list) do want = want + piece.to - piece.from end
+                for index = #kind.list, 1, -1 do
+                    local piece = kind.list[index]
+                    local cut = math.clamp(want - have, 0, piece.to - piece.from)
+                    want, piece.to = want - cut, piece.to - cut
+                    sim.gear[piece.id].l = piece.to
+                end
+            end
+            for _, boss in ipairs(bosses) do
+                measure(boss, forecast(boss))
+                boss.floor = math.min(goal, boss.chance - 0.004)
+            end
+            local function enough()
+                for _, boss in ipairs(bosses) do if measure(boss, forecast(boss)) < boss.floor then return false end end
+                return true
+            end
+            local costly = {}
+            for _, piece in ipairs(pieces) do if piece.to > piece.from then table.insert(costly, piece) end end
+            table.sort(costly, function(a, b)
+                local left, right = a.kind.price or 0, b.kind.price or 0
+                if left ~= right then return left > right end
+                return a.id < b.id
+            end)
+            for _, piece in ipairs(costly) do
+                while piece.to > piece.from do
+                    sim.gear[piece.id].l = piece.to - 1
+                    if not enough() then
+                        sim.gear[piece.id].l = piece.to
+                        break
+                    end
+                    piece.to = piece.to - 1
+                end
+            end
+            for _, grade in ipairs(grades) do
+                while grade.add > 0 do
+                    sim.owned[grade.key] = grade.from + grade.add - 1
+                    if not enough() then
+                        sim.owned[grade.key] = grade.from + grade.add
+                        break
+                    end
+                    grade.add = grade.add - 1
+                end
+            end
+            enough()
+
+            -- What is left is the plan: jobs in the order in which they are done
+            local plan = { jobs = {}, bosses = {}, outfit = {}, gems = spent, copies = 0, worth = 0, at = os.clock(), teams = base.teams, purse = purse, keep = {} }
+            used = worn()
+            for id in pairs(used) do if data.gear[id] then table.insert(plan.keep, id) end end
+            for _, piece in ipairs(pieces) do
+                local kind = piece.kind
+                if used[piece.id] and not piece.buy then
+                    for level = piece.real, five - 1 do
+                        local raw = data.gear[piece.id]
+                        plan.gems = plan.gems + Game.Meta.UpgradeCost({ t = raw.t, r = raw.r, s = raw.s, l = level })
+                    end
+                    if piece.to > piece.from then
+                        local count, have = piece.to - piece.from, 0
+                        for id in pairs(kind.spare) do if not used[id] then have = have + 1 end end
+                        plan.copies, plan.worth = plan.copies + count, plan.worth + (kind.price or 0) * count
+                        table.insert(plan.jobs, {
+                            kind = "break", id = piece.id, t = kind.t, name = kind.name, from = piece.from, to = piece.to, total = count, done = 0, worth = (kind.price or 0) * count,
+                            have = have, item = kind.item or Game.picture({ name = kind.name }, kind.t),
+                        })
+                    end
+                end
+            end
+            for _, grade in ipairs(grades) do
+                if grade.add > 0 then
+                    plan.copies, plan.worth = plan.copies + grade.add, plan.worth + (grade.price or 0) * grade.add
+                    table.insert(plan.jobs, {
+                        kind = "grade", key = grade.key, name = grade.item.name, from = grade.from, to = grade.from + grade.add, total = grade.add, done = 0, item = grade.item,
+                        worth = (grade.price or 0) * grade.add, have = Game.inv.items[grade.item.id].free,
+                    })
+                end
+            end
+            for _, buy in ipairs(buys) do
+                table.insert(plan.jobs, { kind = "buy", t = buy.item.key, name = buy.item.name, item = buy.item, total = 1, done = 0, cost = buy.cost, usual = buy.price })
+            end
+            for _, boss in ipairs(bosses) do
+                plan.bosses[boss.id] = { before = boss.before, after = math.max(boss.before, boss.chance), now = boss.now, odds = boss.after }
+                plan.outfit[boss.id] = {}
+                for _, key in ipairs(boss.keys) do
+                    plan.outfit[boss.id][key] = {}
+                    for _, id in ipairs(sim.equip[key]) do
+                        if id ~= "" and sim.gear[id] then table.insert(plan.outfit[boss.id][key], sim.gear[id].t) end
+                    end
+                end
+            end
+            return plan
+        end
+        function Up.wish()
+            return table.concat({ tostring(Rush.wished), tostring(cfg.rushGoal), tostring(cfg.rushMost), tostring(cfg.rushBuy), tostring(cfg.snipeKeep) }, "|")
+        end
+        -- The estimate on the page. Prices are asked for at most every ten minutes
+        function Up.preview()
+            if Up.on or Up.running or Rush.thinking or not Rush.plan or not Rush.plan.view or not Game.Exchange then return end
+            if Rush.wished ~= Rush.wish() then return end
+            local wish = Up.wish()
+            if Up.plan and Up.wished == wish and os.clock() - Up.planned < 90 then return end
+            if os.clock() - (Up.priced or -900) > 600 then
+                Up.priced = os.clock()
+                pcall(Snipe.preview)
+            end
+            Up.thinking = true
+            local ok, plan = pcall(Up.think, Rush.plan)
+            Up.thinking, Up.planned = false, os.clock()
+            if ok then
+                if not Up.on then Up.plan, Up.wished = plan, wish end
+            else
+                warn("[QBX] smart improve: " .. tostring(plan))
+            end
+            ui.dirty = true
+        end
+
+        -- ---- doing it
+        function Up.stop(text, tone)
+            Up.on = false
+            Up.token = Up.token + 1
+            Up.final = { text or "Off", tone or "muted" }
+            Up.say(Up.final[1], Up.final[2])
+        end
+        -- One copy into one piece. Everything is looked at again right before
+        function Up.breakOne(active, job)
+            local data = rawData()
+            local piece = data.gear[job.id]
+            local level = piece and tonumber(piece.l) or 0
+            if not piece or level < Game.Meta.GearMaxLevel or level >= job.to then return false end
+            local copy = Up.spares(data, job.t, Up.keeping)[1]
+            if not copy then return false end
+            local wearer, place = Game.Meta.Wearer(data, copy)
+            if wearer then
+                if not Rush.act(active, "Gear", "unequip", wearer, place) then return nil end
+                Rush.settle(function() return Game.Meta.Wearer(rawData(), copy) == nil end, 3)
+            end
+            if not Rush.act(active, "Gear", "limit", job.id, { copy }) then return nil end
+            Rush.settle(function() return rawData().gear[copy] == nil end, 3)
+            return true
+        end
+        function Up.raise(active, id, limit)
+            while active() do
+                local piece = rawData().gear[id]
+                local level = piece and tonumber(piece.l) or 99
+                if level >= Game.Meta.GearMaxLevel then return true end
+                local cost = Game.Meta.UpgradeCost(piece)
+                if Up.spent + cost > limit or Work.gems() - cost < cfg.rushGems then return false end
+                if Rush.act(active, "Gear", "upgrade", id) then
+                    Work.spend(cost)
+                    Up.spent = Up.spent + cost
+                    Rush.settle(function() return tonumber((rawData().gear[id] or {}).l) ~= level end, 2)
+                    Up.slow = 0
+                else
+                    Up.slow = (Up.slow or 0) + 1
+                    if Up.slow > 5 then return false end
+                    task.wait(1)
+                end
+            end
+        end
+        -- Buys one piece with the Snipe engine: never more than 2% over the usual price
+        function Up.buy(active, job, limit)
+            local item, before = job.item, {}
+            if Up.spent + job.cost > limit or cfg.snipe[item.id] then return false end
+            for id, piece in pairs(rawData().gear) do if piece.t == job.t then before[id] = true end end
+            local function new() for id, piece in pairs(rawData().gear) do if piece.t == job.t and not before[id] then return id end end end
+            local own, gems = not Snipe.on, Snipe.spent
+            cfg.snipe[item.id] = { want = 1, grade = 0 }
+            save()
+            if own then
+                Snipe.only = item.id -- other targets on the list are not bought
+                Snipe.start()
+            end
+            local until_, id = os.clock() + 900, nil
+            while active() and os.clock() < until_ and not id do
+                local note = Snipe.notes[item.id]
+                Up.say("Buying " .. job.name .. (note and ": " .. note[1] or ""))
+                id = new()
+                if not id and not cfg.snipe[item.id] then
+                    Rush.settle(function() id = new() return id ~= nil end, 8)
+                    break
+                end
+                if not Snipe.on then break end
+                task.wait(0.5)
+            end
+            cfg.snipe[item.id] = nil
+            save()
+            if own then
+                if Snipe.on then Snipe.stop("Off") end
+                local wait = os.clock() + 40
+                while (Snipe.running or Snipe.clearing) and os.clock() < wait and STATE.alive() do task.wait(0.2) end
+                Snipe.only = nil
+                id = id or new() -- sold to us at the last moment
+            end
+            if not id then return false end
+            Up.spent = Up.spent + math.max(0, own and Snipe.spent - gems or job.usual)
+            cfg.rushKeep.gear = cfg.rushKeep.gear or {}
+            cfg.rushKeep.gear[id] = true
+            save()
+            refresh()
+            Up.raise(active, id, limit)
+            return true
+        end
+        -- The gear places of the plan become the ones that the next fights use, as far as the pieces are there
+        function Up.finish(plan)
+            local data, learn = rawData(), Rush.learned()
+            local have = {}
+            for _, piece in pairs(data.gear) do have[piece.t] = (have[piece.t] or 0) + 1 end
+            for _, name in ipairs({ "sure", "undo", "recent" }) do if type(learn[name]) ~= "table" then learn[name] = {} end end
+            local done, total = 0, 0
+            for _, job in ipairs(plan.jobs) do done, total = done + job.done, total + job.total end
+            if done == 0 then return end
+            for id, info in pairs(plan.bosses) do
+                local team, left, full = Rush.teams(id), table.clone(have), true
+                local mark = Logic.teamKey(plan.teams[id])
+                for _, kinds in pairs(plan.outfit[id]) do
+                    for _, t in ipairs(kinds) do
+                        left[t] = (left[t] or 0) - 1
+                        if left[t] < 0 then full = false end
+                    end
+                end
+                local entry = team[mark] or { n = 0, won = 0, left = 0.3 }
+                if full then
+                    if Logic.proven(entry) then
+                        learn.undo[id] = { team = mark, gear = entry.gear, rate = info.before }
+                    else
+                        entry.n, entry.won, entry.best, entry.left = 0, 0, nil, math.min(entry.left, 0.3)
+                    end
+                    entry.gear, entry.at = plan.outfit[id], os.time()
+                    team[mark] = entry
+                end
+                -- Older fights were fought by a weaker line-up. The win rate is counted again from here
+                learn.sure[id] = info.before + (info.after - info.before) * (full and done / total or 0.5 * done / total)
+                learn.recent[id] = ""
+                Rush.streak[id], Rush.rest[id] = nil, nil
+            end
+            save()
+        end
+        function Up.run(active, plan)
+            local limit = plan.gems
+            Up.spent = 0
+            -- The pieces of the plan must not be sold or sent while it runs
+            local keep = cfg.rushKeep
+            keep.gear, keep.pet, keep.egg = keep.gear or {}, keep.pet or {}, keep.egg or {}
+            keep.gear, Up.keeping = {}, {}
+            for _, id in ipairs(plan.keep) do keep.gear[id], Up.keeping[id] = true, true end
+            save()
+            refresh()
+            -- Takes the script's own locks off what the new line-up does not need
+            Rush.lock(active, keep)
+            Rush.steps = {}
+            for _, job in ipairs(plan.jobs) do
+                local fails = 0
+                if job.kind == "break" then Up.raise(active, job.id, limit) end
+                while active() and job.done < job.total and fails < 3 do
+                    local ok = false
+                    if job.kind == "break" then
+                        Up.say(job.name .. " to +" .. job.from + job.done + 1)
+                        ok = Up.breakOne(active, job)
+                    elseif job.kind == "grade" then
+                        Up.say(job.name .. " to grade +" .. job.from + job.done + 1)
+                        local before = tonumber(rawData().owned[job.key])
+                        ok = Game.inv.items[job.item.id].free > 0 and Rush.act(active, "Level", "secret", job.key) ~= nil
+                        if ok then Rush.settle(function() return tonumber(rawData().owned[job.key]) ~= before end, 4) end
+                    else
+                        ok = Up.buy(active, job, limit)
+                        fails = 3
+                    end
+                    if ok then
+                        job.done = job.done + 1
+                        ui.dirty = true
+                    else
+                        fails = ok == false and 3 or fails + 1
+                        if fails < 3 then task.wait(1) end
+                    end
+                end
+                job.ended = true
+            end
+        end
+        function Up.start(plan)
+            Up.token = Up.token + 1
+            Up.on, Up.jobs = true, plan.jobs
+            local token, resume = Up.token, Rush.on
+            local function active() return Up.on and Up.token == token and STATE.alive() end
+            if resume then Rush.stop("Improving the line-up first") end
+            Up.say("Starting")
+            STATE.spawn(function()
+                while (Rush.running or Rush.thinking or Up.running) and STATE.alive() do task.wait(0.1) end
+                if not active() then return end
+                Up.running = true
+                local ok, err = pcall(Up.run, active, plan)
+                if not ok then warn("[QBX] smart improve: " .. tostring(err)) end
+                pcall(Up.finish, plan)
+                local done, total = 0, 0
+                for _, job in ipairs(plan.jobs) do done, total = done + job.done, total + job.total end
+                Up.running = false
+                local stopped = not active()
+                if not stopped then
+                    Up.stop(not ok and "Stopped by an error" or done == total and "Done. The line-up is stronger now" or done .. " of " .. total .. " steps done. The rest was not possible now", (not ok or done < total) and "warn" or "good")
+                end
+                Up.say(Up.final[1], Up.final[2])
+                Rush.planned, Up.planned, Up.plan = -60, -60, nil
+                Rush.ready = false
+                refresh()
+                if resume and STATE.alive() and not stopped then Rush.start() end
+            end)
+        end
+    end
+
+    -- ---------------------------------------------------------------- fighting
+    function Rush.remote(name) return ReplicatedStorage.Remotes:FindFirstChild(name) end
+    -- The line-up is stored in a team slot that is not in use, so the own team is never changed.
+    -- An empty slot is taken first. What was in the slot is written down and put back at the end
+    function Rush.slot(data)
+        local active = tonumber(data.teamSlot) or 1
+        local teams = type(data.teams) == "table" and data.teams or {}
+        local saved = cfg.rushSlot
+        if saved.n and saved.n ~= active then return saved.n end
+        local pick = nil
+        for slot = Game.Defs.TeamSlots, 1, -1 do
+            if slot ~= active then
+                pick = pick or slot
+                if type(teams[slot]) ~= "table" or #teams[slot] == 0 then
+                    pick = slot
+                    break
+                end
+            end
+        end
+        cfg.rushSlot = { n = pick, team = type(teams[pick]) == "table" and table.clone(teams[pick]) or {}, er = {} }
+        save()
+        return pick
+    end
+    local function sameTeam(a, b)
+        return type(a) == "table" and type(b) == "table" and table.concat(a, ",") == table.concat(b, ",")
+    end
+    -- Puts the line-up in the borrowed team slot and opens that slot. The game keeps the gear of every slot apart and
+    -- puts it on when a fight starts, so gear only counts when it is changed while its slot is open
+    function Rush.openSlot(keys)
+        local data = rawData()
+        local slot = Rush.slot(data)
+        if not sameTeam(data.teams and data.teams[slot], keys) then
+            Rush.remote("TeamSave"):FireServer(slot, table.clone(keys))
+            if not Rush.settle(function() return sameTeam(rawData().teams[slot], keys) end, 5) then return false end
+        end
+        Rush.remote("TeamView"):FireServer(slot)
+        Rush.viewing = true
+        task.wait(0.7)
+        return true
+    end
+    function Rush.enter(id, keys)
+        local data = rawData()
+        local slot = Rush.slot(data)
+        if not sameTeam(data.teams and data.teams[slot], keys) then return false, "The line-up could not be saved" end
+        local was = type(data.erTeams) == "table" and tonumber(data.erTeams[id]) or nil
+        if was ~= slot then
+            if cfg.rushSlot.er[id] == nil then
+                cfg.rushSlot.er[id] = was or tonumber(data.teamSlot) or 1
+                save()
+            end
+            local reply = Work.invoke("Elem", "slot", id, slot)
+            if type(reply) ~= "table" or not reply.ok then
+                return false, type(reply) == "table" and tostring(reply.msg or "The team was refused") or "No answer from the server"
+            end
+        end
+        -- Specials by themselves: nobody is there to press them
+        if data.auto ~= true then
+            cfg.rushAuto = true
+            save()
+            Rush.remote("Setting"):FireServer("auto", true)
+        end
+        Rush.ended, Rush.fight, Rush.stats, Rush.fell = nil, nil, nil, {}
+        local reply = Work.invoke("Elem", "start", id)
+        if type(reply) == "table" and reply.ok then return true end
+        return false, type(reply) == "table" and tostring(reply.msg or "The fight was refused") or "No answer from the server"
+    end
+    -- Leaves the fight and gives back the team slot and the setting that were borrowed
+    function Rush.quit()
+        if Rush.fight then
+            Work.invoke("Elem", "giveup")
+            task.wait(0.5)
+        end
+        if Rush.inside then
+            Work.invoke("Elem", "leave")
+            Rush.inside, Rush.fight = nil, nil
+        end
+        local saved = cfg.rushSlot
+        if saved.n then
+            for id, slot in pairs(saved.er or {}) do Work.invoke("Elem", "slot", id, slot) end
+            if #(saved.team or {}) > 0 and (tonumber(rawData().teamSlot) or 1) ~= saved.n then
+                -- The game drops this message when it comes too soon after another one, so make sure it arrived
+                local function back()
+                    local now = rawData().teams
+                    return type(now) == "table" and type(now[saved.n]) == "table" and table.concat(now[saved.n], ",") == table.concat(saved.team, ",")
+                end
+                for _ = 1, 5 do
+                    if back() then break end
+                    Rush.remote("TeamSave"):FireServer(saved.n, saved.team)
+                    Rush.settle(back, 1.5)
+                end
+            end
+            cfg.rushSlot = {}
+        end
+        if Rush.viewing then
+            -- Back to the player's own team and its gear
+            Rush.remote("TeamView"):FireServer(tonumber(rawData().teamSlot) or 1)
+            Rush.viewing = nil
+        end
+        if cfg.rushAuto then
+            Rush.remote("Setting"):FireServer("auto", false)
+            cfg.rushAuto = false
+        end
+        save()
+    end
+    function Rush.guard(id)
+        local trait = Rush.boss(id).trait
+        return trait and trait.stats and tonumber(trait.stats.dr) or 0
+    end
+    -- After every fight: what each fighter really dealt and how long it stood
+    function Rush.study(id, info)
+        local stats, fell, time = Rush.stats, Rush.fell, tonumber(info.time) or 0
+        if not stats or time <= 0 then return end
+        local rows, units, data, keys = {}, {}, rawData(), {}
+        for _, entry in ipairs(stats.list or {}) do
+            if not entry.pet and Game.Defs.Chars[entry.key] and data.owned[entry.key] ~= nil then table.insert(keys, entry.key) end
+        end
+        local bonus = Rush.bonuses(data, keys)
+        for _, entry in ipairs(stats.list or {}) do
+            if not entry.pet and Game.Defs.Chars[entry.key] and data.owned[entry.key] ~= nil then
+                local unit = Rush.unit(data, entry.key, bonus[entry.key])
+                table.insert(rows, {
+                    key = entry.key, hit = unit.plain, life = unit.life, dealt = tonumber(entry.d) or 0,
+                    time = math.clamp(fell[entry.id] or time, 1, time), fell = fell[entry.id] ~= nil,
+                })
+                rows[#rows].burst = unit.burst
+                table.insert(units, unit)
+            end
+        end
+        local longer, more = Logic.bond(units)
+        local front = Logic.front(units)
+        for index, row in ipairs(rows) do
+            row.hit, row.life, row.burst, row.front = row.hit * more, row.life * longer, row.burst * more, units[index] == front
+        end
+        Logic.study(Rush.learned(), id, rows, Rush.guard(id), time)
+        save()
+    end
+    function Rush.onBattle(key, info)
+        if key == "state" and type(info) == "table" then
+            if type(info.erush) == "table" then
+                Rush.inside = true
+                if info.state == "fight" then
+                    Rush.fight = { id = info.erush.key, at = os.clock() - (tonumber(info.erush.elapsed) or 0) }
+                end
+            else
+                Rush.inside, Rush.fight = nil, nil
+            end
+        elseif key == "bstats" and Rush.fight and type(info) == "table" then
+            Rush.stats = info
+        elseif key == "die" and Rush.fight and type(info) == "table" and info.id then
+            Rush.fell[info.id] = Rush.stats and tonumber(Rush.stats.t) or nil
+        elseif key == "erushend" then
+            Rush.ended, Rush.fight = type(info) == "table" and info or {}, nil
+        end
+    end
+    function Rush.note(id, text, tone, value)
+        local boss = Rush.boss(id)
+        Work.list(Rush.log, { boss = id, name = boss.name, text = text, tone = tone, value = value })
+    end
+    -- The types of gear every fighter of this line-up wears now
+    function Rush.outfit(id)
+        local data, worn = rawData(), {}
+        for _, key in ipairs(Rush.plan.teams[id] or {}) do
+            worn[key] = {}
+            for _, piece in ipairs(data.equip and data.equip[key] or {}) do
+                if data.gear[piece] then table.insert(worn[key], data.gear[piece].t) end
+            end
+        end
+        return worn
+    end
+    function Rush.won(id, info)
+        Rush.won_, Rush.streak[id], Rush.rest[id] = Rush.won_ + 1, nil, nil
+        Rush.score(id, true)
+        Logic.record(Rush.teams(id), Rush.plan.teams[id], true, 0, Rush.outfit(id)).at = os.time()
+        save()
+        local item = type(info.item) == "table" and info.item.t or info.item
+        local name = type(item) == "string" and (Game.names["gear:" .. item] or nice(item)) or nil
+        Rush.note(id, name or "Beaten", "good", "Win")
+    end
+    function Rush.lost(id, info)
+        Rush.lost_ = Rush.lost_ + 1
+        local rest = math.clamp((tonumber(info.hp) or 1) / math.max(1, tonumber(info.maxHp) or 1), 0, 1)
+        Rush.score(id, false)
+        local known = Rush.teams(id)
+        local entry = Logic.record(known, Rush.plan.teams[id], false, rest, Rush.outfit(id))
+        entry.at = os.time()
+        -- Smart Improve changed the gear places, but the old ones won more often: take those back
+        local learn = Rush.learned()
+        local undo, rate = type(learn.undo) == "table" and learn.undo[id], Rush.rate(id)
+        if undo and rate.n >= 6 then
+            if rate.value < undo.rate and known[undo.team] then
+                known[undo.team].gear = undo.gear
+                Rush.replan = true
+            end
+            learn.undo[id] = nil
+        end
+        save()
+        Rush.streak[id] = (Rush.streak[id] or 0) + 1
+        Rush.note(id, "Boss had " .. math.ceil(rest * 100) .. "% HP left", "bad", "Loss")
+        Rush.crestGoal = 4
+        -- A loss costs nothing, so another team gets its chance at once. A team that usually wins stays
+        if not Logic.proven(entry) then
+            Rush.replan = true
+            -- All good teams were tried. Go on with the best of them, but slower each time
+            if Logic.searched(known) >= Logic.SEARCH and (entry.best or 1) >= 0.1 then Rush.rest[id] = os.clock() + math.min(600, 30 * Rush.streak[id] / 2) end
+        end
+    end
+    -- The next boss of the mix that can be fought now: id, or nil and why not
+    function Rush.next(plan)
+        local data, list = rawData(), Rush.chosen()
+        local open, resting = false, nil
+        for offset = 1, #list do
+            local id = list[(Rush.turn + offset - 1) % #list + 1]
+            local _, can = Rush.wins(id, data)
+            if can and plan.teams[id] and #plan.teams[id] > 0 then
+                local wait = (Rush.rest[id] or 0) - os.clock()
+                if wait <= 0 then
+                    Rush.turn = (Rush.turn + offset) % #list
+                    return id
+                end
+                open, resting = true, math.min(resting or math.huge, wait)
+            end
+        end
+        return nil, open and resting or nil
+    end
+    function Rush.step(active)
+        local bosses = Rush.chosen()
+        if #bosses == 0 then
+            Rush.stop("Choose at least one boss", "warn")
+            return 0
+        end
+        if Rush.replan or not Rush.ready or Rush.readyFor ~= Rush.wish() then
+            Rush.phase = "prepare"
+            Rush.say("Finding the best line-up")
+            local wish = Rush.wish()
+            local plan = Rush.think(bosses)
+            if not active() then return 0 end
+            Rush.dress(plan)
+            Rush.plan, Rush.wished, Rush.planned = plan, wish, os.clock()
+            if not Rush.prepare(active, plan) then return 0.2 end
+            Rush.ready, Rush.readyFor, Rush.replan = true, wish, nil
+            -- What is really owned now, for teams that could not be completed
+            for id, keys in pairs(plan.teams) do
+                for index = #keys, 1, -1 do
+                    if rawData().owned[keys[index]] == nil then table.remove(keys, index) end
+                end
+            end
+        end
+        local id, wait = Rush.next(Rush.plan)
+        if not id then
+            Rush.phase = "wait"
+            if Rush.inside then Work.invoke("Elem", "leave") end
+            if wait then
+                Rush.say("Every line-up was tried. Next try in " .. math.ceil(wait / 60) .. " min", "warn")
+                return 5
+            end
+            local empty = true
+            for _, keys in pairs(Rush.plan.teams) do if #keys > 0 then empty = false end end
+            Rush.say(empty and "No fighter of the right element" or cfg.rushKeys and "No wins and no Elemental Keys left. Waiting for the daily reset"
+                or "All free wins are used. Waiting for the daily reset", "warn")
+            return 10
+        end
+        local boss = Rush.boss(id)
+        Rush.feed(active) -- the last meal may be over
+        if not active() then return 0 end
+        if Rush.last and Rush.last ~= id and Rush.inside then
+            Work.invoke("Elem", "leave")
+            task.wait(0.6)
+        end
+        if Rush.openSlot(Rush.plan.teams[id]) then Rush.wear(active, Rush.plan, Rush.plan.teams[id]) end
+        if not active() then return 0 end
+        Rush.phase = "fight"
+        Rush.last = id
+        Rush.say("Entering: " .. boss.name)
+        local ok, why = Rush.enter(id, Rush.plan.teams[id])
+        if not ok then
+            Rush.fails = Rush.fails + 1
+            Rush.say(boss.name .. ": " .. tostring(why), "warn")
+            if Rush.fails >= 8 then
+                Rush.stop("Stopped: " .. tostring(why), "bad")
+                return 0
+            end
+            return math.min(30, 3 * Rush.fails)
+        end
+        local began = os.clock()
+        while active() and not Rush.ended do
+            local now = os.clock()
+            if Rush.fight then
+                local passed = math.max(0, math.floor(now - Rush.fight.at))
+                Rush.say(string.format("Fighting %s, %d:%02d", boss.name, passed // 60, passed % 60))
+            elseif now - began > 20 then
+                break -- the fight never began, or something else took its place
+            end
+            if now - began > 1200 then break end
+            if Rush.fight then Rush.hunt() end
+            task.wait(0.25)
+        end
+        if not active() then return 0 end
+        local result = Rush.ended
+        if not result then
+            Rush.fails = Rush.fails + 1
+            if Rush.fails >= 8 then
+                Rush.stop("Stopped: the fight did not begin", "bad")
+                return 0
+            end
+            Rush.say("The fight was interrupted. Trying again", "warn")
+            return 5
+        end
+        Rush.fails = 0
+        pcall(Rush.study, id, result)
+        if result.result == "win" then Rush.won(id, result) else Rush.lost(id, result) end
+        task.wait(1.2) -- the rewards arrive a moment later
+        refresh()
+        return 0.8
+    end
+    function Rush.start()
+        Rush.token = Rush.token + 1
+        Rush.on, Rush.fails, Rush.ready, Rush.replan = true, 0, false, nil
+        Rush.streak, Rush.rest, Rush.last, Rush.crestGoal = {}, {}, nil, nil
+        local token = Rush.token
+        local function active() return Rush.on and Rush.token == token and STATE.alive() end
+        Rush.say("Starting")
+        STATE.spawn(function()
+            while (Rush.running or Rush.thinking) and STATE.alive() do task.wait(0.1) end
+            if not active() then return end
+            Rush.running = true
+            while active() do
+                local ok, pause = pcall(Rush.step, active)
+                if not ok then
+                    warn("[QBX] elemental rush: " .. tostring(pause))
+                    Rush.stop("Stopped by an error. Turn it on to try again", "bad")
+                end
+                Work.pause(active, ok and pause or 1)
+            end
+            if STATE.alive() then pcall(Rush.quit) end
+            Rush.running = false
+            -- A step that was still going may have written over the last words
+            if not Rush.on and Rush.final then Rush.say(Rush.final[1], Rush.final[2]) end
+            ui.dirty = true
+        end)
+    end
+
+    -- =========================================================================
     -- Receive: accept and ready. This side never adds an item.
     -- =========================================================================
     local function indexOf(list, name)
@@ -2563,15 +5111,15 @@ function M.init(ctx)
         closeText = "Sending and auto accept stop, and the window closes. Use the minus button to hide the window instead.",
     })
     Shell.profile(LocalPlayer)
-    local TONES = { Divine = "accent", Secret = "bad" }
+    local TONES = { Divine = "accent", Secret = "bad", Mythic = "#FF7AC6", Legendary = "warn", Epic = "#B78CFF", Rare = "#6FB6FF", Skin = "#6EEBBE" }
 
     -- Item icon in a rounded frame with a rarity edge
     local function itemIcon(parent, item, size)
         local badge = Kit.make("Frame", { Size = UDim2.fromOffset(size, size), BackgroundColor3 = Kit.color("raised") }, parent)
         Kit.corner(badge, size < 30 and 7 or 9)
-        Kit.stroke(badge, TONES[item.rarity], 0.45)
+        Kit.stroke(badge, TONES[item.rarity] or "line", 0.45)
         if not item.icon then
-            Kit.icon(badge, "package", 18, "muted", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+            Kit.icon(badge, item.mark or "package", 18, "muted", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
             return badge
         end
         local inset = item.face and 2 or size < 30 and 4 or 6
@@ -2583,50 +5131,138 @@ function M.init(ctx)
             image.ImageRectOffset = Vector2.new(item.face[1], item.face[2])
             image.ImageRectSize = Vector2.new(item.face[3], item.face[3])
             Kit.corner(image, size < 30 and 6 or 8)
+        elseif item.cut then
+            image.ImageRectOffset = Vector2.new(item.cut[1], item.cut[2])
+            image.ImageRectSize = Vector2.new(item.cut[3], item.cut[4])
         end
         return badge
     end
     ui.itemIcon = itemIcon
-    -- Checker row: icon, name with rarity, amount on the right. Returns set(slot), row
-    local function itemRow(parent, item)
-        local row = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 40), BackgroundTransparency = 1 }, parent)
-        itemIcon(row, item, 40)
-        local name = Kit.label(row, item.name, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(52, 1), Size = UDim2.new(1, -152, 0, 19) })
-        Kit.label(row, item.rarity, 13, TONES[item.rarity], nil, { Position = UDim2.fromOffset(52, 21), Size = UDim2.new(1, -152, 0, 17) })
-        local right = { AnchorPoint = Vector2.new(1, 0), TextXAlignment = Enum.TextXAlignment.Right }
-        local amount = Kit.label(row, "x0", 18, "text", Enum.FontWeight.Bold, right)
-        local locked = Kit.label(row, "", 13, "muted", nil, right)
-        return function(slot)
+    -- Base of a picture tile on the Checker, Exchange and Snipe page: edge, picture and name
+    function ui.pictureTile(cell, item)
+        cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("back")
+        Kit.corner(cell, 12)
+        local edge = Kit.stroke(cell, TONES[item.rarity] or "line", 0.75)
+        itemIcon(cell, item, 44).Position = UDim2.fromOffset(10, 10)
+        local name = Kit.label(cell, item.name, 14, "text", Enum.FontWeight.SemiBold, {
+            Position = UDim2.fromOffset(63, 10), Size = UDim2.new(1, -71, 0, 44), TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Center,
+        })
+        return name, edge
+    end
+
+    -- Page 1: Checker. Every Secret and Divine unit, how many are locked and about what they are worth
+    local Check = { kind = "all", find = "", most = 24, rows = {}, cells = {} }
+    Check.page = Shell.page("checker", "Checker", "layers")
+    Check.tile = Kit.tiles(Check.page, { { "Divine", "Divine", TONES.Divine }, { "Secret", "Secret", TONES.Secret }, { "worth", "Estimated Value", "good" } })
+    Check.overview = Kit.card(Check.page, "Overview", "layers")
+    do
+        local cells = Kit.columns(Check.overview.body, 3, 104)
+        for index, group in ipairs(GROUPS) do
+            local cell, lines = cells[index], {}
+            cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("back")
+            Kit.corner(cell, 12)
+            Kit.icon(cell, group.icon, 16, "accent", { Position = UDim2.fromOffset(12, 13) })
+            Kit.label(cell, group.short, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(36, 11), Size = UDim2.new(1, -90, 0, 20) })
+            local right = { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 10), Size = UDim2.fromOffset(60, 22), TextXAlignment = Enum.TextXAlignment.Right }
+            lines.total = Kit.label(cell, "-", 18, "text", Enum.FontWeight.Bold, right)
+            for place, name in ipairs({ "Divine", "Secret", "Locked" }) do
+                local y = 21 + place * 19
+                Kit.label(cell, name, 13, "muted", nil, { Position = UDim2.fromOffset(12, y), Size = UDim2.new(1, -80, 0, 17) })
+                right.Position, right.Size = UDim2.new(1, -12, 0, y), UDim2.fromOffset(60, 17)
+                lines[name] = Kit.label(cell, "-", 14, TONES[name] or "muted", Enum.FontWeight.SemiBold, right)
+            end
+            Check.cells[group.id] = lines
+        end
+    end
+    Check.card = Kit.card(Check.page, "Inventory", "package")
+    Check.search = Kit.field(Check.card.body, "", "Search your inventory", function() end)
+    Check.paintKinds = Kit.chips(Check.card.body, {
+        { value = "all", label = "All" }, { value = "egg", label = "Fighters" }, { value = "gear", label = "Gear" }, { value = "scythe", label = "Scythes" }, { value = "pet", label = "Pets" },
+    }, function(value) return Check.kind == value end, function(value)
+        Check.kind, Check.most = value, 24
+        ui.dirty = true
+    end)
+    STATE.connect(Check.search:GetPropertyChangedSignal("Text"), function()
+        Check.find, Check.most = string.lower(Check.search.Text):match("^%s*(.-)%s*$"), 24
+        ui.dirty = true
+    end)
+    Kit.segment(Check.card.body, nil, nil, { { value = true, label = "Owned Only" }, { value = false, label = "Show All" } }, cfg.ownedOnly, function(value)
+        cfg.ownedOnly, Check.most = value, 24
+        save()
+        ui.dirty = true
+    end)
+    Check.empty = Kit.label(Check.card.body, "Reading your inventory...", 14, "muted")
+    Check.slot = Kit.group(Check.card.body, 8)
+    Check.more = Kit.button(Check.card.body, "Show More", "down", function()
+        Check.most = Check.most + 24
+        ui.dirty = true
+    end)
+    Check.more.frame.Visible = false
+    -- One tile: how many on the left, price and locked copies on the right. Returns set(slot, price)
+    function Check.build(cell, item)
+        local name, edge = ui.pictureTile(cell, item)
+        local amount = Kit.label(cell, "x0", 18, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(11, 59), Size = UDim2.new(0.5, -11, 0, 21) })
+        Kit.label(cell, item.rarity, 13, TONES[item.rarity] or "muted", nil, { Position = UDim2.fromOffset(11, 80), Size = UDim2.new(0.5, -11, 0, 17) })
+        local right = { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -11, 0, 61), Size = UDim2.new(0.5, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Right }
+        local value = Kit.label(cell, "", 14, "muted", Enum.FontWeight.SemiBold, right)
+        right.Position = UDim2.new(1, -11, 0, 80)
+        local locked = Kit.label(cell, "", 13, "warn", nil, right)
+        return function(slot, price)
             local held, some = slot.total - slot.free, slot.total > 0
             Kit.set(amount, "Text", "x" .. slot.total)
             Kit.set(amount, "TextColor3", Kit.color(some and "text" or "faint"))
             Kit.set(name, "TextColor3", Kit.color(some and "text" or "muted"))
-            Kit.set(amount, "Position", UDim2.new(1, 0, 0, held > 0 and 0 or 9))
-            Kit.set(amount, "Size", UDim2.fromOffset(92, 22))
-            Kit.set(locked, "Position", UDim2.new(1, 0, 0, 22))
-            Kit.set(locked, "Size", UDim2.fromOffset(92, 16))
+            Kit.set(edge, "Transparency", some and 0.45 or 0.85)
+            Kit.set(value, "Text", price and Logic.short(price) or "")
             Kit.set(locked, "Text", held > 0 and held .. " locked" or "")
-        end, row
-    end
-
-    -- Page 1: Checker
-    local checkPage = Shell.page("checker", "Checker", "layers")
-    local tileDefs = {}
-    for _, rarity in ipairs({ "Divine", "Secret" }) do
-        for _, group in ipairs(GROUPS) do
-            table.insert(tileDefs, { rarity .. group.id, rarity .. " " .. group.short, TONES[rarity] })
         end
     end
-    local setTotal = Kit.tiles(checkPage, tileDefs, 3)
-    Kit.segment(checkPage, nil, nil, { { value = true, label = "Owned Only" }, { value = false, label = "Show All" } }, cfg.ownedOnly, function(value)
-        cfg.ownedOnly = value
-        save()
-        ui.dirty = true
-    end)
-    local checkCards = {}
-    for _, group in ipairs(GROUPS) do
-        local card = Kit.card(checkPage, group.title, group.icon)
-        checkCards[group.id] = { card = card, empty = Kit.label(card.body, "Reading your inventory...", 14, "muted"), rows = {} }
+    function Check.paint()
+        if Shell.current() ~= "checker" then return end
+        local sums, worth, scythes, priced = { Divine = 0, Secret = 0 }, 0, 0, false
+        local groups, list, view = {}, {}, {}
+        for _, group in ipairs(GROUPS) do groups[group.id] = { total = 0, Divine = 0, Secret = 0, Locked = 0 } end
+        for _, item in ipairs(Game.catalog) do
+            local slot, group, price = Game.inv.items[item.id], groups[item.kind], Snipe.last[item.buy or ""]
+            sums[item.rarity] = sums[item.rarity] + slot.total
+            group[item.rarity], group.total = group[item.rarity] + slot.total, group.total + slot.total
+            group.Locked = group.Locked + slot.total - slot.free
+            if item.scythe then scythes = scythes + slot.total end
+            if price and slot.total > 0 then worth, priced = worth + price * slot.total, true end
+            local fits = Check.kind == "all" or Check.kind == item.kind or Check.kind == "scythe" and item.scythe == true
+            -- A search and the Scythes filter also show what is not owned
+            local shown = slot.total > 0 or not cfg.ownedOnly or Check.find ~= "" or Check.kind == "scythe"
+            if fits and shown and (Check.find == "" or string.find(string.lower(item.name), Check.find, 1, true)) then
+                table.insert(list, item)
+                if #list <= Check.most then table.insert(view, item.id) end
+            end
+        end
+        Check.tile("Divine", sums.Divine)
+        Check.tile("Secret", sums.Secret)
+        Check.tile("worth", priced and Logic.short(worth) or "-")
+        Kit.set(Check.overview.note, "Text", scythes .. (scythes == 1 and " scythe" or " scythes"))
+        for id, lines in pairs(Check.cells) do
+            for name, label in pairs(lines) do Kit.set(label, "Text", tostring(groups[id][name])) end
+        end
+        view = table.concat(view, "|")
+        if view ~= Check.view then
+            Check.view = view
+            if Check.holder then Check.holder:Destroy() end
+            Check.holder, Check.rows = Kit.group(Check.slot, 8), {}
+            local cells
+            for index = 1, math.min(Check.most, #list) do
+                local place = (index - 1) % 3 + 1
+                if place == 1 then cells = Kit.columns(Check.holder, 3, 106, 8) end
+                table.insert(Check.rows, { item = list[index], set = Check.build(cells[place], list[index]) })
+            end
+        end
+        for _, row in ipairs(Check.rows) do row.set(Game.inv.items[row.item.id], Snipe.last[row.item.buy or ""]) end
+        Kit.set(Check.slot, "Visible", #list > 0)
+        Kit.set(Check.empty, "Visible", #list == 0)
+        Kit.set(Check.empty, "Text", Check.find ~= "" and "Nothing found." or "You own nothing here yet.")
+        Kit.set(Check.more.frame, "Visible", #list > Check.most)
+        Check.more.text("Show More (" .. math.max(0, #list - Check.most) .. ")")
+        Kit.set(Check.card.note, "Text", #list .. (#list == 1 and " item" or " items"))
     end
 
     -- Page 2: Send
@@ -2892,11 +5528,183 @@ function M.init(ctx)
         if not Game.Exchange then
             return notify("Exchange Not Found", "The game was updated. Selling is off until the script is updated.", 6)
         elseif Market.left() == 0 and not listed then
-            return notify("Nothing to Sell", "Set the amounts in the Items to Sell card first.", 5)
+            return notify("Nothing to Sell", "Add items from Your Bag first.", 5)
         end
         Shell.confirm("Sell " .. Market.left() .. " items for Gems?", "Each offer costs a listing fee that is not given back, and the game keeps 10% of a sale. A sold item cannot be returned.", "Start Selling", function() Market.start() end)
     end)
     Market.tile = Kit.tiles(exchangePage, { { "gems", "Gems" }, { "slots", "Slots Used" }, { "sold", "Items Sold", "good" } })
+    -- What is being sold: one short row per chosen item
+    Market.itemsCard = Kit.card(exchangePage, "Items to Sell", "package")
+    Market.itemsEmpty = Kit.paragraph(Market.itemsCard.body, "Nothing chosen yet. Add items from Your Bag below, then turn on Auto Sell.", 14, "muted")
+    Market.itemsSlot = Kit.group(Market.itemsCard.body, 8)
+    Market.worth_ = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = Kit.color("back") }, Market.itemsCard.body)
+    Kit.corner(Market.worth_, 11)
+    Kit.label(Market.worth_, "You Receive", 14, "muted", nil, { Position = UDim2.fromOffset(13, 0), Size = UDim2.new(0.5, -13, 1, 0) })
+    Market.estimate = Kit.label(Market.worth_, "", 18, "good", Enum.FontWeight.Bold, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -13, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Right })
+    Market.clearAll = Kit.button(Market.itemsCard.body, "Clear All", "close", function()
+        table.clear(cfg.sell)
+        Market.held = {}
+        save()
+        ui.dirty = true
+    end)
+    function Market.set(id, amount)
+        amount = math.clamp(math.floor(tonumber(amount) or 0), 0, Market.free(Game.byId[id]))
+        cfg.sell[id] = amount > 0 and amount or nil
+        Market.held[id] = nil
+        save()
+        ui.dirty = true
+    end
+    function Market.build(parent, item)
+        local box = Kit.box(parent, { BackgroundTransparency = 0, BackgroundColor3 = Kit.color("back") })
+        Kit.corner(box, 12)
+        Kit.stroke(box, TONES[item.rarity] or "line", 0.7)
+        Kit.pad(box, 10, 9, 10, 9)
+        local field, head = Kit.stepper(box, item.name, item.rarity, function(step)
+            Market.set(item.id, math.max(1, (cfg.sell[item.id] or 0) + step))
+        end, function(text) Market.set(item.id, math.max(1, tonumber(text) or 1)) end)
+        field.Parent.BackgroundColor3 = Kit.color("panel")
+        field.Parent.Size, field.Parent.Position = UDim2.fromOffset(118, 34), UDim2.new(1, -90, 0, 2)
+        local texts, note = head:FindFirstChildWhichIsA("Frame"), nil
+        texts.Position, texts.Size = UDim2.fromOffset(50, 0), UDim2.new(1, -266, 0, 0)
+        for _, child in ipairs(texts:GetChildren()) do
+            if child:IsA("TextLabel") and child.Text == item.rarity then note = child end
+        end
+        itemIcon(head, item, 40)
+        local all = Kit.button(head, "All", nil, function() Market.set(item.id, Market.free(item)) end)
+        all.frame.AnchorPoint, all.frame.Position, all.frame.Size = Vector2.new(1, 0), UDim2.new(1, -40, 0, 2), UDim2.fromOffset(44, 34)
+        local remove = Kit.make("TextButton", { Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.fromOffset(34, 34), BackgroundColor3 = Kit.color("panel") }, head)
+        Kit.corner(remove, 9)
+        Kit.icon(remove, "close", 15, "bad", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+        Kit.hover(remove, "panel", "line")
+        Kit.click(remove, function() Market.set(item.id, 0) end)
+        return { item = item, field = field, note = note }
+    end
+
+    -- What can be sold now, as picture tiles
+    Market.bagCard = Kit.card(exchangePage, "Your Bag", "store")
+    Market.kind, Market.find, Market.most = "egg", "", 9
+    Market.search = Kit.field(Market.bagCard.body, "", "Search everything you can sell", function() end)
+    Market.paintKinds = Kit.chips(Market.bagCard.body, { { value = "egg", label = "Fighters" }, { value = "gear", label = "Gear" }, { value = "pet", label = "Pets" } },
+        function(value) return Market.find == "" and Market.kind == value end, function(value)
+            Market.kind, Market.find, Market.most = value, "", 9
+            Market.search.Text = ""
+            ui.dirty = true
+        end)
+    STATE.connect(Market.search:GetPropertyChangedSignal("Text"), function()
+        Market.find, Market.most = string.lower(Market.search.Text):match("^%s*(.-)%s*$"), 9
+        Market.paintKinds()
+        ui.dirty = true
+    end)
+    Market.bagHint = Kit.paragraph(Market.bagCard.body, "", 14, "muted")
+    Market.bagSlot = Kit.group(Market.bagCard.body, 8)
+    Market.more = Kit.button(Market.bagCard.body, "Show More", "down", function()
+        Market.most = Market.most + 9
+        ui.dirty = true
+    end)
+    Market.addAll = Kit.button(Market.bagCard.body, "Add All", "check", function()
+        for _, item in ipairs(Game.catalog) do
+            local free = item.kind == Market.kind and Market.free(item) or 0
+            if free > 0 then cfg.sell[item.id] = free end
+        end
+        Market.held = {}
+        save()
+        ui.dirty = true
+    end)
+    function Market.tileOf(cell, item, free, price)
+        ui.pictureTile(cell, item)
+        Kit.label(cell, price and Logic.short(price) or "No price", 16, price and "text" or "faint", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(11, 61), Size = UDim2.new(1, -80, 0, 20) })
+        Kit.label(cell, free .. " free", 13, "muted", nil, { Position = UDim2.fromOffset(11, 80), Size = UDim2.new(1, -80, 0, 17) })
+        local add = Kit.button(cell, "Add", nil, function() Market.set(item.id, 1) end)
+        add.frame.AnchorPoint, add.frame.Position, add.frame.Size = Vector2.new(1, 1), UDim2.new(1, -9, 1, -9), UDim2.fromOffset(56, 32)
+    end
+    function Market.paintItems(exchange)
+        local worth, count, chosen, parts = 0, 0, {}, {}
+        for _, item in ipairs(Game.catalog) do
+            local n = cfg.sell[item.id] or 0
+            if n > 0 then
+                worth, count = worth + Market.expect(item.id, n, exchange), count + n
+                table.insert(chosen, item)
+                table.insert(parts, item.id)
+            end
+        end
+        Kit.set(Market.itemsCard.note, "Text", count > 0 and count .. " selected" or "")
+        Kit.set(Market.itemsEmpty, "Visible", count == 0)
+        Kit.set(Market.itemsSlot, "Visible", count > 0)
+        Kit.set(Market.worth_, "Visible", worth > 0)
+        Kit.set(Market.clearAll.frame, "Visible", #chosen > 1)
+        Kit.set(Market.estimate, "Text", "about " .. Logic.short(worth))
+        local view = table.concat(parts, "|")
+        if view ~= Market.itemsView then
+            Market.itemsView = view
+            if Market.itemsHolder then Market.itemsHolder:Destroy() end
+            Market.itemsHolder, Market.rows = Kit.group(Market.itemsSlot, 8), {}
+            for _, item in ipairs(chosen) do table.insert(Market.rows, Market.build(Market.itemsHolder, item)) end
+        end
+        for _, row in ipairs(Market.rows) do
+            local item = row.item
+            local n, price, held = cfg.sell[item.id] or 0, Market.prices[item.id], Market.held[item.id]
+            local waits = Market.on and held and os.clock() < held[1]
+            if not row.field:IsFocused() then Kit.set(row.field, "Text", tostring(n)) end
+            if row.note then
+                Kit.set(row.note, "Text", waits and held[2] or Market.free(item) .. " free" .. (price and "  ·  " .. Logic.short(price) .. " each" or ""))
+                Kit.set(row.note, "TextColor3", Kit.color(waits and "warn" or "muted"))
+            end
+        end
+        -- A search looks through every category
+        local list, seen = {}, { Market.kind, Market.find, Market.most }
+        for _, item in ipairs(Game.catalog) do
+            local match = Market.find ~= "" and string.find(string.lower(item.name), Market.find, 1, true) or Market.find == "" and item.kind == Market.kind
+            local free = match and not cfg.sell[item.id] and Market.free(item) or 0
+            if free > 0 then
+                table.insert(list, { item, free })
+                if #list <= Market.most then table.insert(seen, item.id .. free .. Logic.short(Market.prices[item.id])) end
+            end
+        end
+        seen = table.concat(seen, "|") .. #list
+        if seen == Market.bagView then return end
+        Market.bagView = seen
+        if Market.bagHolder then Market.bagHolder:Destroy() end
+        Market.bagHolder = Kit.group(Market.bagSlot, 8)
+        local cells
+        for index = 1, math.min(Market.most, #list) do
+            local place = (index - 1) % 3 + 1
+            if place == 1 then cells = Kit.columns(Market.bagHolder, 3, 106, 8) end
+            Market.tileOf(cells[place], list[index][1], list[index][2], Market.prices[list[index][1].id])
+        end
+        Kit.set(Market.bagSlot, "Visible", #list > 0)
+        Kit.set(Market.bagHint, "Text", #list > 0 and "Equipped and locked items are not shown and never sold. The lowest grade goes first." or Market.find ~= "" and "Nothing found." or "Nothing more here can be sold now.")
+        Kit.set(Market.more.frame, "Visible", #list > Market.most)
+        Market.more.text("Show More (" .. math.max(0, #list - Market.most) .. ")")
+        Kit.set(Market.addAll.frame, "Visible", Market.find == "" and #list > 1)
+        for _, group in ipairs(GROUPS) do
+            if group.id == Market.kind then Market.addAll.text("Add All " .. group.short) end
+        end
+        Kit.set(Market.bagCard.note, "Text", #list .. (#list == 1 and " item" or " items"))
+    end
+
+    Market.priceCard = Kit.card(exchangePage, "How It Sells", "coins")
+    Kit.segment(Market.priceCard.body, nil, nil, { { value = "smart", label = "Smart Price" }, { value = "instant", label = "Sell at Once" } }, cfg.sellMode, function(value)
+        cfg.sellMode = value
+        save()
+        Market.held = {}
+        ui.dirty = true
+    end)
+    Market.hint = Kit.paragraph(Market.priceCard.body, "", 14, "muted")
+    Market.options = Kit.folder(Market.priceCard.body, "Selling Rules", nil, function(body)
+        Kit.toggle(body, "Follow the Market", "Lowers the price step by step when nobody buys for about 10 minutes. Each step costs the listing fee again", cfg.follow, function(on)
+            cfg.follow = on
+            save()
+            ui.dirty = true
+        end)
+        Kit.toggle(body, "Keep the Best Copies", "Never sells S and X gear, A and S pets or shiny pets. They can be worth many times more", cfg.keepTop, function(on)
+            cfg.keepTop = on
+            save()
+            Market.held = {}
+            ui.dirty = true
+        end)
+    end)
+    Market.offersCard = Kit.card(exchangePage, "Your Offers", "store")
+    Market.offersEmpty = Kit.label(Market.offersCard.body, "No offers on the Exchange.", 14, "muted")
     Market.sum = { card = Kit.card(exchangePage, "Sales Summary", "coins"), list = { view = "" } }
     do
         local sum = Market.sum
@@ -2922,56 +5730,6 @@ function M.init(ctx)
             end)
         end } })
     end
-    local priceCard = Kit.card(exchangePage, "Price", "coins")
-    Kit.segment(priceCard.body, nil, nil, { { value = "smart", label = "Smart Price" }, { value = "instant", label = "Sell at Once" } }, cfg.sellMode, function(value)
-        cfg.sellMode = value
-        save()
-        Market.held = {}
-        ui.dirty = true
-    end)
-    Market.hint = Kit.paragraph(priceCard.body, "", 14, "muted")
-    Kit.toggle(priceCard.body, "Follow the Market", "Lowers the price step by step when nobody buys for about 10 minutes. The listing fee is paid again each time, so it waits longer when the fee is a larger part of the price", cfg.follow, function(on)
-        cfg.follow = on
-        save()
-    end)
-    Kit.toggle(priceCard.body, "Keep the Best Copies", "Never sells S and X gear, A and S pets or shiny pets. They can be worth many times more", cfg.keepTop, function(on)
-        cfg.keepTop = on
-        save()
-        Market.held = {}
-        ui.dirty = true
-    end)
-    Market.itemsCard = Kit.card(exchangePage, "Items to Sell", "package")
-    Kit.paragraph(Market.itemsCard.body, "Equipped and locked items are never sold. Copies with the lowest grade go first, each at the price of its own grade.", 14, "muted")
-    Market.estimate = Kit.label(Market.itemsCard.body, "", 14, "good", Enum.FontWeight.SemiBold)
-    function Market.set(id, amount)
-        amount = math.clamp(math.floor(tonumber(amount) or 0), 0, Market.free(Game.byId[id]))
-        cfg.sell[id] = amount > 0 and amount or nil
-        Market.held[id] = nil
-        save()
-        ui.dirty = true
-    end
-    Market.folders = amountFolders(Market.itemsCard.body, {
-        plan = cfg.sell, free = function(id) return Market.free(Game.byId[id]) end, set = Market.set,
-        fill = function(kind, on)
-            for _, item in ipairs(Game.catalog) do
-                if item.kind == kind then
-                    local free = on and Market.free(item) or 0
-                    cfg.sell[item.id] = free > 0 and free or nil
-                end
-            end
-            Market.held = {}
-            save()
-            ui.dirty = true
-        end,
-        empty = "Nothing here can be sold now.",
-        note = function(item, free)
-            local held, price = Market.held[item.id], Market.prices[item.id]
-            if Market.on and held and os.clock() < held[1] and (cfg.sell[item.id] or 0) > 0 then return held[2], "warn" end
-            return free .. " free" .. (price and "  ·  about " .. Logic.short(price) .. " each" or ""), "muted"
-        end,
-    })
-    Market.offersCard = Kit.card(exchangePage, "Your Offers", "store")
-    Market.offersEmpty = Kit.label(Market.offersCard.body, "No offers on the Exchange.", 14, "muted")
     Market.logCard = Kit.card(exchangePage, "This Session", "clock")
     Market.logEmpty = Kit.label(Market.logCard.body, "No sales yet.", 14, "muted")
     Kit.buttons(Market.offersCard.frame, { { "Claim Now", "inbox", function()
@@ -3029,7 +5787,8 @@ function M.init(ctx)
     function Market.paint()
         local exchange = Market.seen
         Market.switch:Set(Market.on, false)
-        Market.switch.status(Market.status, Market.tone)
+        local idle = not Market.on and Market.status == "Off"
+        Market.switch.status(idle and (next(cfg.sell) and "Ready. Turn it on to start selling" or "Choose items from Your Bag to begin") or Market.status, not idle and Market.tone or nil)
         Market.tile("gems", Logic.short(Gacha.gems))
         Market.tile("slots", exchange and tostring(exchange.SlotsUsed) .. " / " .. tostring(exchange.SlotCap) or "-")
         local all, items = Market.totals(exchange)
@@ -3058,14 +5817,8 @@ function M.init(ctx)
         Kit.set(Market.hint, "Text", cfg.sellMode == "smart"
             and "For fighters, gear and pets. Sells to a waiting buyer when the offer is close, else just under the cheapest seller. Fast sales raise the next price, and an item nobody buys comes down step by step. The most valuable items go first."
             or "Sells to the highest waiting buyer. This is the fastest way, for a little less.")
-        local worth, count = 0, 0
-        for id, n in pairs(cfg.sell) do
-            worth, count = worth + Market.expect(id, n, exchange), count + n
-        end
-        Kit.set(Market.itemsCard.note, "Text", count > 0 and count .. " selected" or "Nothing selected")
-        Kit.set(Market.estimate, "Visible", worth > 0)
-        Kit.set(Market.estimate, "Text", "About " .. Logic.short(worth) .. " after tax and listing fees")
-        paintFolders(Market.folders, cfg.sell, Market.free)
+        Market.options.info((cfg.follow and "Follows the market" or "Fixed price") .. "  ·  " .. (cfg.keepTop and "Best copies kept" or "Sells every grade"), "")
+        if ui.page == "exchange" then Market.paintItems(exchange) end
         local offers = {}
         for _, offer in pairs(exchange and exchange.Offers or {}) do
             if offer.Side == "sell" then
@@ -3099,7 +5852,7 @@ function M.init(ctx)
         Shell.navState("exchange", Market.on and "On" or "Off", Market.on)
     end
 
-    -- Page 5: Snipe
+    -- Page 5: Snipe. Everything the Exchange takes: passes, items, fighters, gear, pets, skins and charms
     Snipe.page = Shell.page("snipe", "Snipe", "eye")
     Snipe.switch = Kit.feature(Snipe.page, "Auto Snipe", "eye", false, function(on)
         if not on then return Snipe.stop("Off") end
@@ -3107,13 +5860,11 @@ function M.init(ctx)
         if not Game.Exchange then
             return notify("Exchange Not Found", "The game was updated. Buying is off until the script is updated.", 6)
         elseif Snipe.left() == 0 and not next(cfg.bids) then
-            return notify("No Targets", "Add an item under Add a Target first.", 5)
+            return notify("No Targets", "Add an item from the Market first.", 5)
         end
         Shell.confirm("Buy " .. Snipe.left() .. (Snipe.left() == 1 and " item" or " items") .. " with your Gems?", "It looks for the lowest price, pays at most 2% over the usual price, and always keeps " .. Logic.short(cfg.snipeKeep) .. " Gems. A waiting buy offer holds its Gems until it is filled or you turn this off. A bought item cannot be returned.", "Start Sniping", function() Snipe.start() end)
     end)
     Snipe.tile = Kit.tiles(Snipe.page, { { "use", "Gems to Use" }, { "bought", "Bought", "good" }, { "spent", "Gems Spent", "warn" } })
-    Snipe.modeCard = Kit.card(Snipe.page, "Smart Snipe", "sliders")
-    Kit.paragraph(Snipe.modeCard.body, "No maximum needed. A buy offer goes on the Exchange at once, at a low price. It goes up 1% every 3 minutes until you are first in line, at most 2% over the usual price. A seller far under the usual price is bought right away.", 14, "muted")
     Snipe.digits = Market.digits
     -- A typed amount to keep, never under the least. Without a number the old amount stays
     function Work.keep(text, old)
@@ -3125,17 +5876,15 @@ function M.init(ctx)
         end
         return value and math.max(Logic.KEEP, value) or old
     end
-    Snipe.keep = Kit.input(Snipe.modeCard.body, "Always Keep", "Gems that are never used here, at least 1M. You can type 2.5m or 10m.", "", "1,000,000", function(text)
-        cfg.snipeKeep = Work.keep(text, cfg.snipeKeep)
-        save()
-        ui.dirty = true
-    end)
 
-    Snipe.targets = Kit.card(Snipe.page, "Targets", "flag")
-    Snipe.empty = Kit.label(Snipe.targets.body, "Nothing chosen yet. Add an item below.", 14, "muted")
+    Snipe.targets = Kit.card(Snipe.page, "Your Targets", "flag")
+    Snipe.empty = Kit.paragraph(Snipe.targets.body, "Nothing chosen yet. Add items from the Market below, then turn on Auto Snipe.", 14, "muted")
     Snipe.back = Kit.buttons(Snipe.targets.body, { { "Take Gems Back", "undo", function() if not Snipe.on then Snipe.clear() end end } })
+    -- A pass works once per account. Small items are bought in large numbers
+    function Snipe.most(item) return item.kind == "pass" and 1 or item.kind == "item" and 999 or 99 end
     function Snipe.want(id, amount)
-        amount = math.clamp(math.floor(tonumber(amount) or 0), 0, 99)
+        local item = Game.byId[id]
+        amount = math.clamp(math.floor(tonumber(amount) or 0), 0, item and Snipe.most(item) or 99)
         local target = cfg.snipe[id]
         if amount == 0 then
             cfg.snipe[id] = nil
@@ -3152,18 +5901,28 @@ function M.init(ctx)
         local row = { item = item }
         local box = Kit.box(parent, { BackgroundTransparency = 0, BackgroundColor3 = Kit.color("back") })
         Kit.corner(box, 12)
-        Kit.stroke(box, TONES[item.rarity], 0.7)
+        Kit.stroke(box, TONES[item.rarity] or "line", 0.7)
         Kit.pad(box, 12, 11, 12, 12)
         Kit.stack(box, 10)
+        -- Small items move in tens
+        local size = item.kind == "item" and 10 or 1
         local field, head = Kit.stepper(box, item.name, item.rarity, function(step)
             local target = cfg.snipe[item.id]
-            Snipe.want(item.id, math.max(1, (target and target.want or 0) + step))
+            local now = target and target.want or 0
+            Snipe.want(item.id, math.max(1, step > 0 and (now // size + 1) * size or (math.ceil(now / size) - 1) * size))
         end, function(text) Snipe.want(item.id, math.max(1, tonumber(text) or 1)) end)
         row.field = field
         field.Parent.BackgroundColor3 = Kit.color("panel")
+        field.Parent.Position = UDim2.new(1, -42, 0, 2)
+        field.Parent.Visible = item.kind ~= "pass"
         local texts = head:FindFirstChildWhichIsA("Frame")
-        texts.Position, texts.Size = UDim2.fromOffset(48, 0), UDim2.new(1, -202, 0, 0)
-        ui.itemIcon(head, item, 38)
+        texts.Position, texts.Size = UDim2.fromOffset(50, 0), UDim2.new(1, item.kind == "pass" and -96 or -244, 0, 0)
+        ui.itemIcon(head, item, 40)
+        local remove = Kit.make("TextButton", { Text = "", AutoButtonColor = false, AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, 0, 0, 2), Size = UDim2.fromOffset(34, 34), BackgroundColor3 = Kit.color("panel") }, head)
+        Kit.corner(remove, 9)
+        Kit.icon(remove, "close", 15, "bad", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+        Kit.hover(remove, "panel", "line")
+        Kit.click(remove, function() Snipe.want(item.id, 0) end)
         local cells = Kit.columns(box, 3, 46)
         row.price = {}
         for index, info in ipairs({ { "Ask", "Cheapest" }, { "Bid", "Top Buyer" }, { "Usual", "Usual" } }) do
@@ -3173,11 +5932,7 @@ function M.init(ctx)
             Kit.label(cell, info[2], 13, "muted", nil, { Position = UDim2.fromOffset(10, 5), Size = UDim2.new(1, -16, 0, 16) })
             row.price[info[1]] = Kit.label(cell, "-", 16, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -16, 0, 19) })
         end
-        local line = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1 }, box)
-        row.most = Kit.label(line, "", 14, "text", Enum.FontWeight.SemiBold, { Size = UDim2.new(1, -100, 1, 0) })
-        local remove = Kit.button(line, "Remove", nil, function() Snipe.want(item.id, 0) end, "danger")
-        remove.frame.AnchorPoint, remove.frame.Position, remove.frame.Size = Vector2.new(1, 0), UDim2.fromScale(1, 0), UDim2.fromOffset(90, 36)
-        if item.kind ~= "egg" then
+        if item.kind == "gear" or item.kind == "pet" then
             local grades = {}
             for index, name in ipairs(item.kind == "gear" and { "Any Grade", "C+", "B+", "A+", "S+", "X" } or { "Any Grade", "C+", "B+", "A+", "S" }) do
                 table.insert(grades, { value = index - 1, label = name })
@@ -3192,66 +5947,106 @@ function M.init(ctx)
                 ui.dirty = true
             end)
         end
-        row.note = Kit.paragraph(box, "", 14, "muted")
+        local lines = Kit.group(box, 2)
+        row.most = Kit.label(lines, "", 14, "text", Enum.FontWeight.SemiBold)
+        row.note = Kit.paragraph(lines, "", 14, "muted")
         return row
     end
 
-    Snipe.addCard = Kit.card(Snipe.page, "Add a Target", "plus")
-    Snipe.kind, Snipe.find = "egg", ""
-    Kit.segment(Snipe.addCard.body, nil, nil, { { value = "egg", label = "Fighters" }, { value = "gear", label = "Gear" }, { value = "pet", label = "Pets" } }, "egg", function(value)
-        Snipe.kind = value
+    Snipe.addCard = Kit.card(Snipe.page, "Market", "store")
+    Snipe.kind, Snipe.find, Snipe.count_ = "pass", "", 9
+    Snipe.search = Kit.field(Snipe.addCard.body, "", "Search everything, for example Elemental Key", function() end)
+    Snipe.paintKinds = Kit.chips(Snipe.addCard.body, {
+        { value = "pass", label = "Passes" }, { value = "item", label = "Items" }, { value = "egg", label = "Fighters" }, { value = "gear", label = "Gear" },
+        { value = "pet", label = "Pets" }, { value = "skin", label = "Skins" }, { value = "charm", label = "Charms" },
+    }, function(value) return Snipe.find == "" and Snipe.kind == value end, function(value)
+        Snipe.kind, Snipe.find, Snipe.count_ = value, "", 9
+        Snipe.search.Text = ""
         ui.dirty = true
     end)
-    Snipe.search = Kit.field(Snipe.addCard.body, "", "Search by name, for example Soul King", function() end)
     STATE.connect(Snipe.search:GetPropertyChangedSignal("Text"), function()
         Snipe.find = string.lower(Snipe.search.Text):match("^%s*(.-)%s*$")
+        Snipe.count_ = 9
+        Snipe.paintKinds()
         ui.dirty = true
     end)
-    Snipe.more = Kit.label(Snipe.addCard.body, "", 14, "muted", nil, { LayoutOrder = 100000 })
+    Snipe.hint = Kit.paragraph(Snipe.addCard.body, "", 14, "muted")
+    Snipe.gridSlot = Kit.group(Snipe.addCard.body, 8)
+    Snipe.more = Kit.button(Snipe.addCard.body, "Show More", "down", function()
+        Snipe.count_ = Snipe.count_ + 9
+        ui.dirty = true
+    end)
+    Snipe.HINTS = {
+        pass = "A bought pass is a voucher. Open your Bag in the game to use it.",
+        item = "Keys, eggs, tokens and chests. They are bought in large numbers.",
+        skin = "Skins change how a fighter looks.", charm = "Worn by a pet, a Charm gives more HP and ATK.",
+    }
+
+    Snipe.modeCard = Kit.card(Snipe.page)
+    Snipe.modeFolder = Kit.folder(Snipe.modeCard.body, "How It Buys", "Smart price, never more than 2% over the usual one", function(body)
+        Kit.paragraph(body, "No maximum needed. A buy offer goes on the Exchange at once, at a low price. It goes up 1% every 3 minutes until you are first in line, at most 2% over the usual price. A seller far under the usual price is bought right away, and so are small items like Elemental Keys.", 14, "muted")
+        Snipe.keep = Kit.input(body, "Always Keep", "Gems that are never used here, at least 1M. You can type 2.5m or 10m.", "", "1,000,000", function(text)
+            cfg.snipeKeep = Work.keep(text, cfg.snipeKeep)
+            save()
+            ui.dirty = true
+        end)
+        ui.dirty = true
+    end)
     Snipe.logCard = Kit.card(Snipe.page, "This Session", "clock")
     Snipe.logEmpty = Kit.label(Snipe.logCard.body, "Nothing bought yet.", 14, "muted")
     Snipe.logList = { view = "" }
+    -- One tile of the Market: picture, name, price and the button to add it
+    function Snipe.tileOf(cell, item, price, owned)
+        ui.pictureTile(cell, item)
+        Kit.label(cell, price and Logic.short(price) or "No price", 16, price and "text" or "faint", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(11, 61), Size = UDim2.new(1, -80, 0, 20) })
+        Kit.label(cell, item.rarity, 13, TONES[item.rarity] or "muted", nil, { Position = UDim2.fromOffset(11, 80), Size = UDim2.new(1, -80, 0, 17) })
+        if owned then
+            Kit.label(cell, "Owned", 14, "good", Enum.FontWeight.SemiBold, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 69), Size = UDim2.fromOffset(60, 18), TextXAlignment = Enum.TextXAlignment.Right })
+        else
+            local add = Kit.button(cell, "Add", nil, function() Snipe.want(item.id, item.kind == "item" and 10 or 1) end)
+            add.frame.AnchorPoint, add.frame.Position, add.frame.Size = Vector2.new(1, 1), UDim2.new(1, -9, 1, -9), UDim2.fromOffset(56, 32)
+        end
+    end
     -- A search looks through every category
     function Snipe.paintChoices()
-        local list, view = {}, { Snipe.kind, Snipe.find }
-        for _, item in ipairs(Game.catalog) do
+        local list, view = {}, { Snipe.kind, Snipe.find, Snipe.count_ }
+        for _, item in ipairs(Game.shop) do
             local match = Snipe.find ~= "" and string.find(string.lower(item.name), Snipe.find, 1, true) or Snipe.find == "" and item.kind == Snipe.kind
-            if match and item.buy and not cfg.snipe[item.id] then
+            if match and item.buy and not item.closed and not cfg.snipe[item.id] then
                 table.insert(list, item)
-                if #list <= 8 then table.insert(view, item.id .. Logic.short(Snipe.usual[item.buy])) end
+                if #list <= Snipe.count_ then table.insert(view, item.id .. Logic.short(Snipe.last[item.buy]) .. tostring(Snipe.owned(item))) end
             end
         end
         view = table.concat(view, "|") .. #list
         if view == Snipe.view then return end
         Snipe.view = view
         if Snipe.holder then Snipe.holder:Destroy() end
-        Snipe.holder = Kit.group(Snipe.addCard.body, 8)
-        for index = 1, math.min(8, #list) do
-            local item = list[index]
-            local usual = Snipe.usual[item.buy]
-            local row = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Kit.color("back") }, Snipe.holder)
-            Kit.corner(row, 11)
-            Kit.pad(row, 10, 7, 10, 7)
-            ui.itemIcon(row, item, 38)
-            Kit.label(row, item.name, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -140, 0, 19) })
-            Kit.label(row, item.rarity .. (usual and "  ·  about " .. Logic.short(usual) or "  ·  no price yet"), 14, "muted", nil, { Position = UDim2.fromOffset(50, 20), Size = UDim2.new(1, -140, 0, 17) })
-            local add = Kit.button(row, "Add", "plus", function() Snipe.want(item.id, 1) end)
-            add.frame.AnchorPoint, add.frame.Position, add.frame.Size = Vector2.new(1, 0.5), UDim2.fromScale(1, 0.5), UDim2.fromOffset(78, 34)
+        Snipe.holder = Kit.group(Snipe.gridSlot, 8)
+        local cells
+        for index = 1, math.min(Snipe.count_, #list) do
+            local place = (index - 1) % 3 + 1
+            if place == 1 then cells = Kit.columns(Snipe.holder, 3, 106, 8) end
+            Snipe.tileOf(cells[place], list[index], Snipe.last[list[index].buy], Snipe.owned(list[index]))
         end
-        Kit.set(Snipe.more, "Text", #list == 0 and "Nothing found." or #list > 8 and "Showing 8 of " .. #list .. ". Type a name to find the rest." or "")
-        Kit.set(Snipe.more, "Visible", #list == 0 or #list > 8)
+        local hint = #list == 0 and "Nothing found." or Snipe.find == "" and Snipe.HINTS[Snipe.kind] or ""
+        Kit.set(Snipe.hint, "Text", hint)
+        Kit.set(Snipe.hint, "Visible", hint ~= "")
+        Kit.set(Snipe.more.frame, "Visible", #list > Snipe.count_)
+        Snipe.more.text("Show More (" .. math.max(0, #list - Snipe.count_) .. ")")
+        Kit.set(Snipe.addCard.note, "Text", #list .. (#list == 1 and " item" or " items"))
     end
     function Snipe.paint()
         Snipe.switch:Set(Snipe.on, false)
-        Snipe.switch.status(Snipe.status, Snipe.tone)
+        local idle = not Snipe.on and Snipe.status == "Off"
+        Snipe.switch.status(idle and (next(cfg.snipe) and "Ready. Turn it on to start buying" or "Choose items from the Market to begin") or Snipe.status, not idle and Snipe.tone or nil)
         Snipe.tile("use", Logic.short(math.max(0, Gacha.gems - cfg.snipeKeep)))
         Snipe.tile("bought", Snipe.bought)
         Snipe.tile("spent", Logic.short(Snipe.spent))
         Shell.navState("snipe", Snipe.on and "On" or "Off", Snipe.on)
         if ui.page ~= "snipe" then return end
-        if not Snipe.keep:IsFocused() then Kit.set(Snipe.keep, "Text", Snipe.digits(cfg.snipeKeep)) end
+        if Snipe.keep and not Snipe.keep:IsFocused() then Kit.set(Snipe.keep, "Text", Snipe.digits(cfg.snipeKeep)) end
         local ids, count = {}, 0
-        for _, item in ipairs(Game.catalog) do
+        for _, item in ipairs(Game.shop) do
             if cfg.snipe[item.id] then
                 table.insert(ids, item)
                 count = count + cfg.snipe[item.id].want
@@ -3266,6 +6061,8 @@ function M.init(ctx)
             Snipe.rowsHolder, Snipe.rows = Kit.group(Snipe.targets.body, 10), {}
             for _, item in ipairs(ids) do table.insert(Snipe.rows, Snipe.build(Snipe.rowsHolder, item)) end
         end
+        Kit.set(Snipe.rowsHolder, "Visible", #ids > 0)
+        Snipe.modeFolder.info("Keeps " .. Logic.short(cfg.snipeKeep) .. " Gems", "")
         Kit.set(Snipe.empty, "Visible", #ids == 0)
         Kit.set(Snipe.back, "Visible", not Snipe.on and next(cfg.bids) ~= nil)
         Kit.set(Snipe.targets.note, "Text", count > 0 and count .. " to buy" or "")
@@ -3285,13 +6082,16 @@ function M.init(ctx)
                 local mine = cfg.bids[offer.OfferId]
                 if mine and mine.item == row.item.id then live = offer end
             end
-            Kit.set(row.most, "Text", live and "Buy offer: " .. Logic.short(live.Price) .. (live.Status == "open" and "  ·  on the market" or live.Status == "closed" and "  ·  closed" or "  ·  starting")
-                or Snipe.on and "No buy offer yet" or most and "Starts at " .. Logic.short(most) .. " or less" or "Smart price")
+            local each = Logic.deep(book) and usual or most
+            Kit.set(row.most, "Text", live and "Buy offer: " .. Logic.short(live.Price) .. (target.want > 1 and " each" or "") .. (live.Status == "open" and "  ·  on the market" or live.Status == "closed" and "  ·  closed" or "  ·  starting")
+                or Snipe.on and "No buy offer yet" or each and (Logic.deep(book) and "Buys at " or "Starts at ") .. Logic.short(each) .. (target.want > 1 and " each, about " .. Logic.short(each * target.want) .. " in total" or " or less") or "Looking up the price")
             Kit.set(row.most, "TextColor3", Kit.color(live and live.Status == "open" and "good" or "text"))
             local full = Snipe.on and not live and Market.seen and Market.seen.SlotsUsed >= Market.seen.SlotCap
+            local limit = row.item.group and Market.seen and Market.seen.GroupLimits and tonumber(Market.seen.GroupLimits[row.item.group])
             Kit.set(row.note, "Text", full and "All Exchange slots are in use. Cancel one offer, or wait until one is sold"
-                or Snipe.on and note and note[1] or Snipe.on and "Waiting for its turn" or "Ready")
-            Kit.set(row.note, "TextColor3", Kit.color(full and "warn" or Snipe.on and note and note[2] or "muted"))
+                or Snipe.on and note and note[1] or Snipe.on and "Waiting for its turn" or Snipe.owned(row.item) and "You already own this pass"
+                or limit and target.want > limit and "The game allows " .. limit .. " every " .. tostring(Market.seen.LimitHours or 12) .. " hours, so this takes longer" or "Ready")
+            Kit.set(row.note, "TextColor3", Kit.color((full or Snipe.owned(row.item)) and "warn" or Snipe.on and note and note[2] or "muted"))
         end
         Snipe.paintChoices()
         local lines = {}
@@ -3364,7 +6164,474 @@ function M.init(ctx)
         Shell.navState("summon", Gacha.on and "On" or "Off", Gacha.on)
     end
 
-    -- Page 7: Orders, only when the PC app left its key here
+    -- Page 7: Elemental Rush. Choose bosses, look at the line-up, turn it on. Everything else is automatic
+    Rush.page = Shell.page("rush", "Elem Rush", "swords")
+    -- From the switch or, when the line-up was not ready yet, from the painter a moment later
+    function Rush.begin()
+        Rush.wanted = nil
+        local uses, allowed, plan = {}, {}, Rush.plan
+        for _, id in ipairs(Rush.chosen()) do
+            for _, unit in ipairs(plan.view[id] and plan.view[id].units or {}) do
+                if unit.use > 0 and not allowed[unit.key] then
+                    table.insert(uses, unit.use .. "x " .. unit.name)
+                    allowed[unit.key] = unit.use
+                end
+            end
+        end
+        if plan.breaks > 0 then allowed.breaks = plan.breaks end
+        local function go()
+            Rush.allowed = allowed
+            Rush.start()
+        end
+        -- Only what can never be undone needs a question. All other costs are shown on the page
+        if #uses == 0 and plan.breaks == 0 then return go() end
+        local text = ""
+        if #uses > 0 then text = "From your Bag it uses " .. table.concat(uses, ", ") .. ". A used copy joins your fighters and can never be sold or traded again." end
+        if plan.breaks > 0 then text = text .. (text ~= "" and " " or "") .. "Limit breaks use up " .. plan.breaks .. " spare copies of gear, they are gone for good." end
+        Shell.confirm("Use these units?", text, "Start Fighting", go)
+    end
+    Rush.switch = Kit.feature(Rush.page, "Auto Elemental Rush", "swords", false, function(on)
+        if not on then
+            Rush.wanted = nil
+            return Rush.stop("Off")
+        end
+        Rush.switch:Set(false, false)
+        if not Game.Elem then
+            return notify("Not Ready", "Elemental Rush is not loaded yet. Try again in a moment.", 5)
+        elseif #Rush.chosen() == 0 then
+            return notify("No Boss Chosen", "Choose one or more bosses first.", 5)
+        end
+        Rush.wanted = not Rush.wanted or nil
+        ui.dirty = true
+    end)
+    Rush.tile = Kit.tiles(Rush.page, { { "rate", "Win Rate", "good" }, { "wins", "Wins This Session" }, { "keys", "Elemental Keys", "accent" } })
+
+    Rush.bossCard = Kit.card(Rush.page, "Choose Bosses", "flag")
+    Rush.bossRows = {}
+    function Rush.changed()
+        save()
+        Rush.planned = -60
+        ui.dirty = true
+    end
+    local function rateTone(rate)
+        return not rate and "muted" or rate >= 0.6 and "good" or rate >= 0.25 and "warn" or "bad"
+    end
+    local function percent(rate) return math.floor(rate * 100 + 0.5) .. "%" end
+    -- A few fights say little, so they are shown as they are: "2 of 3"
+    local function score(rate)
+        return not rate.value and "New" or rate.n < 5 and rate.won .. " of " .. rate.n or percent(rate.value)
+    end
+    local center = Enum.TextXAlignment.Center
+    function Rush.buildBosses()
+        local cells = Kit.columns(Rush.bossCard.body, #Game.Elem.List, 142, 8)
+        for index, id in ipairs(Game.Elem.List) do
+            local boss, item = Rush.boss(id), Rush.pictures[id] or {}
+            local cell = Kit.make("TextButton", { Text = "", AutoButtonColor = false, Size = UDim2.fromScale(1, 1), BackgroundColor3 = Kit.color("back") }, cells[index])
+            Kit.corner(cell, 12)
+            local edge = Kit.stroke(cell, "line")
+            local face = itemIcon(cell, item, 52)
+            face.AnchorPoint, face.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 12)
+            local function text(value, size, tone, y, weight)
+                return Kit.label(cell, value, size, tone, weight, { Position = UDim2.fromOffset(4, y), Size = UDim2.new(1, -8, 0, size + 4), TextXAlignment = center })
+            end
+            text(boss.name, 14, "text", 71, Enum.FontWeight.SemiBold)
+            local rate = text("", 17, "muted", 91, Enum.FontWeight.Bold)
+            local wins = text("", 13, "muted", 115)
+            local box = Kit.make("Frame", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -7, 0, 7), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = Kit.color("accent") }, cell)
+            Kit.corner(box, 10)
+            Kit.icon(box, "check", 13, "ink", { AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5) })
+            Kit.click(cell, function()
+                cfg.rushBosses[id] = not cfg.rushBosses[id] or nil
+                if cfg.rushBosses[id] then Rush.focus = id end
+                Rush.changed()
+            end)
+            Rush.bossRows[id] = { cell = cell, edge = edge, wins = wins, rate = rate, box = box }
+        end
+        Rush.all = Kit.button(Rush.bossCard.body, "Choose All", nil, function()
+            local full = #Rush.chosen() == #Game.Elem.List
+            for _, id in ipairs(Game.Elem.List) do cfg.rushBosses[id] = not full or nil end
+            Rush.changed()
+        end)
+    end
+
+    Rush.teamCard = Kit.card(Rush.page, "Line-up Preview", "users")
+    Rush.teamEmpty = Kit.label(Rush.teamCard.body, "Choose a boss to see its line-up.", 14, "muted")
+    Rush.tabHolder = Kit.group(Rush.teamCard.body, 8)
+    Rush.teamSlot = Kit.group(Rush.teamCard.body, 12)
+
+    -- Smart Improve: what would make the line-up win more, and everything it costs, before anything is used
+    do
+        local Up = Rush.up
+        Up.card = Kit.card(Rush.page, "Smart Improve", "sparkles")
+        Kit.paragraph(Up.card.body, "Makes the chosen line-ups stronger: limit breaks with your spare gear, grades from your Bag, and only the purchases that help most. Nothing is used before you confirm.", 14, "muted")
+        Up.goals = Kit.segment(Up.card.body, nil, nil, { { value = 0.8, label = "80% Goal" }, { value = 0.9, label = "90% Goal" }, { value = 0.98, label = "Highest" } }, cfg.rushGoal, function(value)
+            cfg.rushGoal = value
+            if not Up.running then Up.status = "Off" end
+            save()
+            ui.dirty = true
+        end)
+        Up.bossSlot = Kit.group(Up.card.body, 8)
+        Up.tile = Kit.tiles(Up.card.body, { { "gems", "Gems to Spend", "warn" }, { "copies", "Copies Used" }, { "total", "Total Value Used", "accent" } }, 3, "back")
+        Up.listBox = { body = Kit.group(Up.card.body, 8) }
+        Up.empty = Kit.paragraph(Up.listBox.body, "", 14, "muted")
+        Up.list = { view = "" }
+        Up.hint = Kit.paragraph(Up.card.body, "", 14, "muted")
+        Up.button = Kit.button(Up.card.body, "Improve Line-up", "sparkles", function()
+            if Up.on then return Up.stop("Stopped. What is done stays", "warn") end
+            local plan = Up.plan
+            if Up.running or Up.thinking or not plan or #plan.jobs == 0 or Up.wished ~= Up.wish() then return end
+            local text = {}
+            if plan.gems > 0 then table.insert(text, "Spends up to " .. Logic.short(plan.gems) .. " Gems.") end
+            if plan.copies > 0 then table.insert(text, "Uses up " .. plan.copies .. " of your copies, worth about " .. Logic.short(plan.worth) .. " Gems. They are gone for good.") end
+            table.insert(text, "The win rate is an estimate, not a promise." .. (Rush.on and " The fights pause until it is done." or ""))
+            Shell.confirm("Improve the line-up?", table.concat(text, " "), "Improve", function()
+                if Up.on or Up.running or os.clock() - plan.at > 300 or Up.wished ~= Up.wish() then return notify("Estimate Changed", "Look at the new estimate, then confirm again.", 5) end
+                Up.start(plan)
+            end)
+        end, "primary")
+        Up.folder = Kit.folder(Up.card.body, "Improve Limits", nil, function(body)
+            Kit.toggle(body, "Buy Missing Gear", "Looks for one to three pieces on the Exchange, at most 2% over the usual price. The game sells only a few every some hours", cfg.rushBuy, function(on)
+                cfg.rushBuy = on
+                save()
+                ui.dirty = true
+            end)
+            Up.field = Kit.input(body, "Most Gems to Spend", "For all purchases together. You can type 2.5m or 10m.", "", "25,000,000", function(text)
+                local value = Logic.number(text)
+                if not value then notify("Not a Number", "Type an amount like 1000000, 2.5m or 10m.", 5) end
+                cfg.rushMost = value and math.max(0, math.floor(value)) or cfg.rushMost
+                save()
+                ui.dirty = true
+            end)
+            ui.dirty = true
+        end)
+        -- One boss: picture, name, and the win rate now and after
+        function Up.drawBoss(parent, id, info)
+            local row = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundColor3 = Kit.color("back") }, parent)
+            Kit.corner(row, 12)
+            itemIcon(row, Rush.pictures[id] or {}, 38).Position = UDim2.fromOffset(10, 10)
+            Kit.label(row, Rush.boss(id).name, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(60, 9), Size = UDim2.new(0.5, -60, 0, 20) })
+            local right = { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -13, 0, 8), Size = UDim2.fromOffset(54, 22), TextXAlignment = Enum.TextXAlignment.Right }
+            Kit.label(row, percent(info.after), 18, rateTone(info.after), Enum.FontWeight.Bold, right)
+            right.Position, right.Size = UDim2.new(1, -72, 0, 10), UDim2.fromOffset(120, 19)
+            Kit.label(row, percent(info.before) .. " now, then", 14, "muted", nil, right)
+            local track = Kit.make("Frame", { Position = UDim2.fromOffset(60, 38), Size = UDim2.new(1, -73, 0, 6), BackgroundColor3 = Kit.color("line") }, row)
+            Kit.corner(track, 3)
+            for _, part in ipairs({ { info.after, 0.45 }, { info.before, 0 } }) do
+                local fill = Kit.make("Frame", { Size = UDim2.fromScale(part[1], 1), BackgroundColor3 = Kit.color(rateTone(info.after)), BackgroundTransparency = part[2] }, track)
+                Kit.corner(fill, 3)
+            end
+        end
+        function Up.paint(chosen)
+            local plan, busy = Up.plan, Up.on or Up.running
+            local fresh = busy or plan and Up.wished == Up.wish()
+            if not busy and not fresh then plan = nil end
+            local parts = {}
+            for _, id in ipairs(plan and chosen or {}) do
+                local info = plan.bosses[id]
+                if info then table.insert(parts, id .. percent(info.before) .. percent(info.after)) end
+            end
+            local view = table.concat(parts, "|")
+            if view ~= Up.bossView then
+                Up.bossView = view
+                if Up.bossHolder then Up.bossHolder:Destroy() end
+                Up.bossHolder = nil
+                if view ~= "" then
+                    Up.bossHolder = Kit.group(Up.bossSlot, 8)
+                    for _, id in ipairs(chosen) do if plan.bosses[id] then Up.drawBoss(Up.bossHolder, id, plan.bosses[id]) end end
+                end
+            end
+            Kit.set(Up.bossSlot, "Visible", view ~= "")
+            Up.tile("gems", plan and (plan.gems > 0 and "up to " .. Logic.short(plan.gems) or "0") or "-")
+            Up.tile("copies", plan and plan.copies or "-")
+            Up.tile("total", plan and Logic.short(plan.gems + plan.worth) or "-")
+            local rows = {}
+            for _, job in ipairs(busy and Up.jobs or plan and plan.jobs or {}) do
+                local cost = job.kind == "buy" and "up to " .. Logic.short(job.cost) or job.worth > 0 and "worth " .. Logic.short(job.worth) or "No price"
+                local live = busy and (job.done >= job.total and "Done" or job.ended and "Not possible" or job.total > 1 and job.done .. " of " .. job.total or "Waiting") or nil
+                table.insert(rows, {
+                    item = job.item, title = job.name,
+                    text = job.kind == "buy" and "Bought on the Exchange" or (job.kind == "break" and "Limit break +" or "Grade +") .. job.from .. " to +" .. job.to,
+                    value = live or (job.kind == "buy" and "1 piece" or job.total .. (job.total == 1 and " copy" or " copies")),
+                    valueTone = live == "Done" and "good" or live == "Not possible" and "warn" or job.kind == "buy" and "warn" or "text",
+                    note = cost .. (job.kind ~= "buy" and not busy and "  ·  you have " .. job.have or ""), noteTone = "muted", side = 210,
+                })
+            end
+            Work.rows(Up.list, Up.listBox, Up.empty, rows)
+            Kit.set(Up.empty, "Text", #chosen == 0 and "Choose a boss to see what would help." or not plan and "Calculating what helps most..." or "Nothing more can be improved with these limits.")
+            -- What keeps a boss under the goal, said plainly
+            local short = {}
+            for _, id in ipairs(plan and chosen or {}) do
+                local info = plan.bosses[id]
+                if info and info.after < math.min(cfg.rushGoal, 0.9) - 0.005 then table.insert(short, Rush.boss(id).name) end
+            end
+            local idle = Up.status == "Off"
+            Kit.set(Up.hint, "Text", not idle and Up.status .. "." or #short > 0 and table.concat(short, ", ") .. " cannot reach the goal with what is available now. A loss is free, so it is fought again until it wins."
+                or plan and "Estimated from your fights and the strength of the line-up." or "")
+            Kit.set(Up.hint, "TextColor3", Kit.color(not idle and Up.tone or #short > 0 and "warn" or "muted"))
+            Kit.set(Up.hint, "Visible", Up.hint.Text ~= "")
+            Up.button.text(Up.on and "Stop" or Up.running and "Stopping" or "Improve Line-up")
+            Kit.set(Up.button.frame, "Visible", busy or plan ~= nil and #plan.jobs > 0)
+            Kit.set(Up.card.note, "Text", busy and "Working" or plan and "Estimate" or "")
+            Up.folder.info((cfg.rushBuy and "Buys for up to " .. Logic.short(cfg.rushMost) .. " Gems" or "Buys nothing") .. "  ·  Keeps " .. Logic.short(math.max(cfg.rushGems, cfg.snipeKeep)) .. " Gems", "")
+            if Up.field and not Up.field:IsFocused() then Kit.set(Up.field, "Text", Market.digits(cfg.rushMost)) end
+        end
+    end
+
+    -- What is done before the first fight. The names on the left come from Rush.STEPS
+    Rush.stepCard = Kit.card(Rush.page, "Preparation", "activity")
+    Rush.GROUPS = {
+        { "Fighters", { "join", "level", "awaken", "grade" } }, { "Gear", { "wear", "gear", "limit" } }, { "Reforge", { "forge" } },
+        { "Crests", { "crest" } }, { "Pet", { "pet" } }, { "Meal", { "food" } },
+    }
+    Rush.stepCells = {}
+    do
+        local cells
+        for index, group in ipairs(Rush.GROUPS) do
+            local place = (index - 1) % 3 + 1
+            if place == 1 then cells = Kit.columns(Rush.stepCard.body, 3, 52) end
+            local cell = cells[place]
+            cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("back")
+            Kit.corner(cell, 11)
+            local dot = Kit.make("Frame", { AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 13, 0.5, 0), Size = UDim2.fromOffset(9, 9), BackgroundColor3 = Kit.color("faint") }, cell)
+            Kit.corner(dot, 5)
+            Kit.label(cell, group[1], 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(33, 7), Size = UDim2.new(1, -40, 0, 19) })
+            Rush.stepCells[index] = { dot = dot, text = Kit.label(cell, "", 14, "muted", nil, { Position = UDim2.fromOffset(33, 27), Size = UDim2.new(1, -40, 0, 17) }) }
+        end
+    end
+    Rush.cost = Kit.paragraph(Rush.stepCard.body, "", 14, "muted")
+
+    Rush.logCard = Kit.card(Rush.page, "This Session", "clock")
+    Rush.logEmpty = Kit.label(Rush.logCard.body, "No fights yet.", 14, "muted")
+    Rush.unitList, Rush.logList = { view = "" }, { view = "" }
+
+    -- Closed at first: nothing in here is needed to start
+    Rush.moreCard = Kit.card(Rush.page)
+    Rush.limitFolder = Kit.folder(Rush.moreCard.body, "Spending Limits", "What the line-up may use", function(body)
+        Kit.toggle(body, "Use Elemental Keys", "After the 3 free wins a day, each win costs one key. A loss costs nothing", cfg.rushKeys, function(on)
+            cfg.rushKeys = on
+            Rush.changed()
+        end)
+        Kit.segment(body, "Fighters from the Bag", "A used copy joins your fighters for good. Raise Grade uses more copies, up to +5",
+            { { value = "off", label = "Never" }, { value = "join", label = "Use 1 Copy" }, { value = "max", label = "Raise Grade" } }, cfg.rushBag, function(value)
+            cfg.rushBag = value
+            Rush.changed()
+        end)
+        Kit.toggle(body, "Limit Break Gear", "From +5 up to +10. Every level uses up one spare copy of the same gear for good. S and X copies are kept", cfg.rushBreak, function(on)
+            cfg.rushBreak = on
+            Rush.changed()
+        end)
+        Rush.field = Kit.input(body, "Always Keep", "Gems that upgrades never touch, at least 1M. You can type 2.5m or 10m.", "", "1,000,000", function(text)
+            cfg.rushGems = Work.keep(text, cfg.rushGems)
+            Rush.changed()
+        end)
+        ui.dirty = true
+    end)
+    Rush.unitFolder = Kit.folder(Rush.moreCard.body, "Protected Units", "Exchange, Send and Orders leave them alone", function(body)
+        Rush.unitCard = { body = Kit.group(body, 8) }
+        Rush.unitEmpty = Kit.label(Rush.unitCard.body, "Nothing is protected yet.", 14, "muted")
+        Kit.buttons(body, { { "Release Units", "undo", function()
+            if not Rush.guarded() then return notify("Nothing Protected", "No unit is protected now.", 4) end
+            Shell.confirm("Release the line-up?", "Its gear, pet and Bag fighters can be sold and sent again. Locks that you set yourself stay.", "Release", function() STATE.spawn(Rush.release) end)
+        end } })
+        ui.dirty = true
+    end)
+
+    function Rush.guarded()
+        local count = 0
+        for _, kind in ipairs({ "gear", "pet", "egg" }) do
+            for _, amount in pairs(type(cfg.rushKeep[kind]) == "table" and cfg.rushKeep[kind] or {}) do count = count + (kind == "egg" and amount or 1) end
+        end
+        return count > 0 and count or nil
+    end
+    -- One boss: head with the win rate, four fighters with Crest and gear, then pet and meal
+    function Rush.drawTeam(parent, id, team, rate)
+        local boss = Rush.boss(id)
+        local head = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1 }, parent)
+        itemIcon(head, Rush.pictures[id] or {}, 44)
+        Kit.label(head, boss.name, 17, "text", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(56, 2), Size = UDim2.new(0.6, -56, 0, 21) })
+        Kit.label(head, nice(boss.weak) .. " fighters  ·  " .. Logic.short(team.power) .. " power", 14, "muted", nil, { Position = UDim2.fromOffset(56, 24), Size = UDim2.new(0.6, -56, 0, 18) })
+        local right = { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.4, 0, 0, 25), TextXAlignment = Enum.TextXAlignment.Right }
+        Kit.label(head, score(rate), 21, rateTone(rate.value), Enum.FontWeight.Bold, right)
+        right.Position, right.Size = UDim2.new(1, 0, 0, 25), UDim2.new(0.4, 0, 0, 17)
+        Kit.label(head, not rate.value and "Not fought yet" or rate.n < 5 and "fights won" or "Won " .. rate.won .. " of the last " .. rate.n, 13, "muted", nil, right)
+        local track = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 5), BackgroundColor3 = Kit.color("line") }, parent)
+        Kit.corner(track, 3)
+        local fill = Kit.make("Frame", { Size = UDim2.fromScale(rate.value or 0, 1), BackgroundColor3 = Kit.color(rateTone(rate.value)) }, track)
+        Kit.corner(fill, 3)
+        if #team.units == 0 then
+            Kit.label(parent, "You have no " .. nice(boss.weak) .. " fighter for this boss.", 14, "warn")
+            return
+        end
+        local cells = Kit.columns(parent, 4, 176, 8)
+        for index, cell in ipairs(cells) do
+            local unit = team.units[index]
+            cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("back")
+            Kit.corner(cell, 12)
+            if unit then
+                Kit.stroke(cell, TONES[unit.item.rarity] or "line", 0.72)
+                local face = itemIcon(cell, unit.item, 52)
+                face.AnchorPoint, face.Position = Vector2.new(0.5, 0), UDim2.new(0.5, 0, 0, 11)
+                local function text(value, size, tone, y, weight)
+                    Kit.label(cell, value, size, tone, weight, { Position = UDim2.fromOffset(6, y), Size = UDim2.new(1, -12, 0, size + 4), TextXAlignment = center })
+                end
+                text(unit.name, 14, "text", 69, Enum.FontWeight.SemiBold)
+                text(unit.use > 0 and "From your Bag" or (unit.from < unit.level and "Lv " .. unit.from .. " to " or "Lv ") .. unit.level, 13, (unit.use > 0 or unit.from < unit.level) and "good" or "muted", 88)
+                text(unit.crest or "No Crest yet", 13, unit.crest and "accent" or "faint", 106)
+                for slot, item in ipairs(unit.gear) do
+                    local icon = itemIcon(cell, item, 32)
+                    icon.AnchorPoint = Vector2.new(0.5, 0)
+                    icon.Position = UDim2.new(0.5, #unit.gear == 1 and 0 or slot == 1 and -19 or 19, 0, 132)
+                end
+            end
+        end
+        local extras = Kit.columns(parent, 2, 50, 8)
+        for index, info in ipairs({ { team.pet or {}, team.pet and team.pet.name or "No pet", "Pet for every line-up" }, { { mark = "leaf" }, team.meal or "No ingredients", "Meal, renewed every hour" } }) do
+            local cell = extras[index]
+            cell.BackgroundTransparency, cell.BackgroundColor3 = 0, Kit.color("back")
+            Kit.corner(cell, 11)
+            local icon = itemIcon(cell, info[1], 34)
+            icon.Position = UDim2.fromOffset(8, 8)
+            Kit.label(cell, info[2], 14, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(52, 7), Size = UDim2.new(1, -58, 0, 18) })
+            Kit.label(cell, info[3], 13, "muted", nil, { Position = UDim2.fromOffset(52, 26), Size = UDim2.new(1, -58, 0, 17) })
+        end
+    end
+    -- Before the start: what the plan will do. During it: how far it is
+    function Rush.paintSteps(plan)
+        local live, todo = next(Rush.steps) ~= nil, plan and plan.todo or {}
+        for index, group in ipairs(Rush.GROUPS) do
+            local cell, done, total, warn, seen = Rush.stepCells[index], 0, 0, false, false
+            for _, name in ipairs(group[2]) do
+                local info = Rush.steps[name]
+                if info then
+                    seen, done, total = true, done + math.min(info.done, info.total), total + info.total
+                    warn = warn or info.tone == "warn"
+                end
+            end
+            local text, tone = "-", "faint"
+            if live then
+                text, tone = "Waiting", "faint"
+                if seen then
+                    text = (total == 0 or done >= total) and "Ready" or warn and done .. " of " .. total .. " possible" or done .. " of " .. total
+                    tone = (total == 0 or done >= total) and "good" or warn and "warn" or "accent"
+                end
+            elseif plan and plan.todo then
+                local job = todo[group[1]]
+                text, tone = job or "Ready", job and "accent" or "good"
+            end
+            Kit.set(cell.text, "Text", text)
+            Kit.set(cell.dot, "BackgroundColor3", Kit.color(tone))
+        end
+        Kit.set(Rush.stepCard.note, "Text", Rush.phase == "prepare" and "Working" or Rush.phase and "Done" or plan and plan.todo and (next(todo) and "Runs by itself" or "All ready") or "")
+        local costs = {}
+        if not live and plan then
+            if plan.gems > 0 then table.insert(costs, "up to " .. Logic.short(plan.gems) .. " Gems") end
+            if plan.stones > 0 then table.insert(costs, Logic.short(plan.stones) .. " Awakening Stones") end
+            if todo.Crests then table.insert(costs, "Crest Tokens") end
+            if todo.Reforge then table.insert(costs, "ore") end
+        end
+        local text = #costs > 0 and "Uses " .. table.concat(costs, ", ") .. ". " or ""
+        Kit.set(Rush.cost, "Text", text .. (cfg.rushKeys and "Free wins go first, then one Elemental Key per win. A loss is free." or "Only the free wins are used. A loss is free."))
+    end
+    function Rush.paint()
+        if not Game.Elem or not Rush.pictures then return end
+        if not Rush.built then
+            Rush.built = true
+            Rush.buildBosses()
+        end
+        local data, chosen, plan = Rush.seen or {}, Rush.chosen(), Rush.plan
+        local ready = plan and plan.view and #chosen > 0
+        if Rush.wanted and #chosen == 0 then Rush.wanted = nil end
+        if Rush.wanted and ready and Rush.wished == Rush.wish() and not Rush.thinking and not Rush.up.on and not Rush.up.running then Rush.begin() end
+        Rush.switch:Set(Rush.on or Rush.wanted == true, false)
+        if Rush.wanted then
+            Rush.switch.status(Rush.up.running and "Starts when Smart Improve is done" or "Finding the best line-up, then it starts by itself", "good")
+        elseif Rush.on or Rush.status ~= "Off" then
+            Rush.switch.status(Rush.status, Rush.tone)
+        else
+            Rush.switch.status(#chosen == 0 and "Choose a boss to begin" or "Ready. Turn it on to start")
+        end
+        Shell.navState("rush", Rush.on and "On" or "Off", Rush.on)
+        if ui.page ~= "rush" then return end
+        local rates, won, fought = data.rates or {}, 0, 0
+        for _, id in ipairs(chosen) do
+            local rate = rates[id]
+            if rate then won, fought = won + rate.won, fought + rate.n end
+        end
+        Rush.tile("rate", fought > 0 and score({ won = won, n = fought, value = won / fought }) or "-", rateTone(fought > 0 and won / fought or nil))
+        Rush.tile("wins", Rush.won_ .. (Rush.won_ + Rush.lost_ > 0 and " / " .. Rush.won_ + Rush.lost_ or ""))
+        Rush.tile("keys", data.keys or "-")
+        for id, row in pairs(Rush.bossRows) do
+            local on, left, rate = cfg.rushBosses[id] == true, data[id], rates[id]
+            Kit.set(row.edge, "Color", Kit.color(on and "accent" or "line"))
+            Kit.set(row.cell, "BackgroundColor3", Kit.color(on and "raised" or "back"))
+            Kit.set(row.box, "Visible", on)
+            Kit.set(row.rate, "Text", rate and score(rate) or "New")
+            Kit.set(row.rate, "TextColor3", Kit.color(rateTone(rate and rate.value)))
+            Kit.set(row.wins, "Text", left and (left > 0 and left .. " free wins" or cfg.rushKeys and "Uses keys" or "Done today") or "")
+            Kit.set(row.wins, "TextColor3", Kit.color(left and left > 0 and "good" or "muted"))
+        end
+        Kit.set(Rush.bossCard.note, "Text", #chosen == 0 and "None chosen" or #chosen == 1 and "1 chosen" or #chosen .. " chosen, in turn")
+        Rush.all.text(#chosen == #Game.Elem.List and "Clear All" or "Choose All")
+        if Rush.field and not Rush.field:IsFocused() then Kit.set(Rush.field, "Text", Market.digits(cfg.rushGems)) end
+
+        -- The boss that is shown: the one in the fight, else the one that was tapped last
+        if Rush.on and Rush.last ~= Rush.followed then Rush.focus, Rush.followed = Rush.last, Rush.last end
+        local focus = nil
+        for _, id in ipairs(chosen) do if id == Rush.focus then focus = id end end
+        focus = focus or chosen[1]
+        local tabs = #chosen > 1 and table.concat(chosen, "|") or ""
+        if tabs ~= Rush.tabView then
+            Rush.tabView, Rush.tabPaint = tabs, nil
+            if Rush.tabRow then Rush.tabRow:Destroy() end
+            Rush.tabRow = nil
+            if tabs ~= "" then
+                local options = {}
+                for _, id in ipairs(chosen) do table.insert(options, { value = id, label = Rush.boss(id).name }) end
+                Rush.tabPaint, Rush.tabRow = Kit.chips(Rush.tabHolder, options, function(value) return value == Rush.shown end, function(value)
+                    Rush.focus, Rush.shown, ui.dirty = value, value, true
+                end)
+            end
+        end
+        Rush.shown = focus
+        if Rush.tabPaint then Rush.tabPaint() end
+        Kit.set(Rush.tabHolder, "Visible", tabs ~= "")
+        -- Rebuilt only when something in it changed
+        local team, rate, parts = ready and plan.view[focus] or nil, rates[focus] or {}, {}
+        if team then
+            parts = { focus, tostring(team.power), tostring(rate.won), tostring(rate.n), team.pet and team.pet.name or "", team.meal or "" }
+            for _, unit in ipairs(team.units) do
+                table.insert(parts, unit.key .. unit.from .. unit.level .. unit.use .. tostring(unit.crest))
+                for _, item in ipairs(unit.gear) do table.insert(parts, tostring(item.name)) end
+            end
+        end
+        local view = table.concat(parts, "|")
+        if view ~= Rush.teamView then
+            Rush.teamView = view
+            if Rush.teamHolder then Rush.teamHolder:Destroy() end
+            Rush.teamHolder = nil
+            if team then
+                Rush.teamHolder = Kit.group(Rush.teamSlot, 10)
+                Rush.drawTeam(Rush.teamHolder, focus, team, rate)
+            end
+        end
+        Kit.set(Rush.teamEmpty, "Visible", not team)
+        Kit.set(Rush.teamEmpty, "Text", #chosen == 0 and "Choose a boss to see its line-up." or "Finding the best line-up...")
+        Kit.set(Rush.teamCard.note, "Text", team and (Rush.phase == "fight" and Rush.last == focus and "Fighting now" or "Chosen automatically") or "")
+        Rush.up.paint(chosen)
+        Rush.paintSteps(ready and plan or nil)
+
+        local guarded = Rush.guarded()
+        Rush.unitFolder.info(guarded and "Gear, pet and fighters of the line-up" or "Nothing yet", guarded and tostring(guarded) or "", not guarded and "muted" or nil)
+        Rush.limitFolder.info((cfg.rushKeys and "Uses keys" or "No keys") .. "  ·  " .. (cfg.rushBag == "off" and "Bag untouched" or cfg.rushBag == "join" and "1 copy from the Bag" or "Raises grades from the Bag")
+            .. (cfg.rushBreak and "  ·  Limit breaks" or "") .. "  ·  Keeps " .. Logic.short(cfg.rushGems) .. " Gems", "")
+        if Rush.unitCard then Work.rows(Rush.unitList, Rush.unitCard, Rush.unitEmpty, guarded and Rush.guards or {}) end
+        local lines = {}
+        for _, entry in ipairs(Rush.log) do
+            table.insert(lines, { item = Rush.pictures[entry.boss], title = entry.name, text = entry.text, value = entry.value, valueTone = entry.tone, note = entry.time })
+        end
+        Work.rows(Rush.logList, Rush.logCard, Rush.logEmpty, lines)
+    end
+    -- Page 8: Orders, only when the PC app left its key here
     if Orders.key then
         local page = Shell.page("orders", "Orders", "package")
         Orders.switch = Kit.feature(page, "Auto Delivery", "send", false, function(on)
@@ -3521,35 +6788,6 @@ function M.init(ctx)
     Kit.paragraph(moreCard.body, "Right Shift hides or shows this window.", 14, "faint")
     Shell.select("checker")
 
-    -- Rows are built once, on the executor thread, when the item list is known
-    local function buildRows()
-        for _, item in ipairs(Game.catalog) do
-            local group = checkCards[item.kind]
-            local set, row = itemRow(group.card.body, item)
-            table.insert(group.rows, { item = item, set = set, row = row })
-        end
-    end
-    local function paintChecker()
-        local inv = Game.inv
-        for _, group in ipairs(GROUPS) do
-            local block = checkCards[group.id]
-            local sums, shown, scythes = { Divine = 0, Secret = 0 }, 0, 0
-            for _, line in ipairs(block.rows) do
-                local slot = inv.items[line.item.id]
-                sums[line.item.rarity] = sums[line.item.rarity] + slot.total
-                if line.item.scythe then scythes = scythes + slot.total end
-                local visible = slot.total > 0 or not cfg.ownedOnly or line.item.scythe == true
-                Kit.set(line.row, "Visible", visible)
-                if visible then shown = shown + 1 end
-                line.set(slot)
-            end
-            setTotal("Divine" .. group.id, sums.Divine)
-            setTotal("Secret" .. group.id, sums.Secret)
-            Kit.set(block.empty, "Visible", shown == 0)
-            Kit.set(block.empty, "Text", "You own no Secret or Divine " .. string.lower(group.short) .. ".")
-            Kit.set(block.card.note, "Text", group.id == "gear" and scythes .. " scythes" or (sums.Divine + sums.Secret) .. " total")
-        end
-    end
     STATE.connect(Players.PlayerAdded, function() ui.lists = true end)
     STATE.connect(Players.PlayerRemoving, function() task.defer(function() ui.lists = true end) end)
     Shell.onOpen(function() ui.dirty = true end)
@@ -3560,7 +6798,6 @@ function M.init(ctx)
         if note then Shell.toast(note[1], note[2], note[3]) end
         if Game.ready and not built then
             built = true
-            buildRows()
             ui.dirty = true
         end
         local now = os.clock()
@@ -3571,6 +6808,7 @@ function M.init(ctx)
         if not Shell.open then
             ui.page = nil
             local worker = Market.on and { "Exchange: " .. Market.status, Market.sold .. " sold" } or Snipe.on and { "Snipe: " .. Snipe.status, Snipe.bought .. " bought" } or Gacha.on and { "Summon: " .. Gacha.status, tostring(Gacha.pulls) }
+                or Rush.up.on and { "Improve: " .. Rush.up.status, "" } or Rush.on and { "Rush: " .. Rush.status, Rush.won_ .. " wins" }
             if Orders.short and not Orders.job then
                 return Shell.bar("Orders: " .. Orders.short, "warn", Orders.waiting .. " waiting")
             elseif worker and not sending then
@@ -3588,12 +6826,13 @@ function M.init(ctx)
             playerChips(fromSlot, fromCard, cfg.from, function(name) return indexOf(cfg.from, name) ~= nil end, toggleFrom)
         end
         if built and Game.inv then
-            paintChecker()
+            Check.paint()
             paintFolders(sendFolders, cfg.plan, function(item) return Game.inv.items[item.id].free end)
             ui.page = Shell.current()
             Market.paint()
             Gacha.paint()
             Snipe.paint()
+            Rush.paint()
         end
         sendSwitch:Set(sending and not Orders.on, false)
         sendSwitch.status(Orders.on and "Off while Auto Delivery is on" or sendStatus, Orders.on and "muted" or sendTone)
@@ -3666,10 +6905,31 @@ function M.init(ctx)
             end
         end)
         if Orders.key then STATE.spawn(Orders.background) end
+        -- Elemental Rush: what the fight reports, and the line-up that is shown before the start
+        if Game.Elem and Game.Elements and Game.Balance and Game.Crests and Game.Status and Game.Ramen and Game.Passives then
+            local battle = folder:WaitForChild("Battle", 10)
+            if battle then STATE.connect(battle.OnClientEvent, Rush.onBattle) end
+            Rush.pictures = {}
+            for _, id in ipairs(Game.Elem.List) do Rush.pictures[id] = Game.picture({}, id, true) end
+            STATE.spawn(function()
+                -- A team slot that was still borrowed when the last run ended
+                if cfg.rushSlot.n or cfg.rushAuto then pcall(Rush.quit) end
+                while STATE.alive() do
+                    pcall(Rush.look)
+                    if ui.page == "rush" and #Rush.chosen() > 0 then
+                        Rush.preview()
+                        Rush.up.preview()
+                    end
+                    task.wait(0.5)
+                end
+            end)
+        else
+            Game.Elem = nil
+        end
         -- Gems, offers and prices for the two pages
         if Game.Exchange and Game.Banner then
             STATE.spawn(function()
-                local priced, usual = -600, -600
+                local priced, usual = -600, -600 -- last look at the sell prices and at the usual prices
                 while STATE.alive() do
                     pcall(Gacha.look)
                     Market.seen = Market.data()
@@ -3679,11 +6939,11 @@ function M.init(ctx)
                         priced = os.clock()
                         pcall(Market.preview)
                     end
+                    if (ui.page == "snipe" or ui.page == "checker") and os.clock() - usual > (ui.page == "snipe" and 180 or 600) then
+                        usual = os.clock()
+                        pcall(Snipe.preview)
+                    end
                     if ui.page == "snipe" then
-                        if os.clock() - usual > 180 then
-                            usual = os.clock()
-                            pcall(Snipe.preview)
-                        end
                         -- Live prices of the targets, also while Auto Snipe is off
                         for id, target in pairs(not Snipe.on and table.clone(cfg.snipe) or {}) do
                             if Game.byId[id] and ui.page == "snipe" then pcall(Snipe.look, Game.byId[id], target, 20) end
@@ -3704,7 +6964,8 @@ function M.init(ctx)
     STATE.onCleanup(function()
         sending = false
         sendToken = sendToken + 1
-        Market.on, Gacha.on, Snipe.on = false, false, false
+        Market.on, Gacha.on, Snipe.on, Rush.on, Rush.up.on = false, false, false, false, false
+        if Rush.inside or cfg.rushSlot.n or cfg.rushAuto then task.spawn(function() pcall(Rush.quit) end) end
         -- An open send trade is cancelled; the saved batch is checked on the next start
         if live() and session.role == "send" and remotes.call then
             task.spawn(function() pcall(function() remotes.call:InvokeServer("cancel") end) end)
