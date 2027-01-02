@@ -40,7 +40,7 @@ local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local BASE_URL = "https://raw.githubusercontent.com/Raihannn02/QUANTUMBLOXHUB/main"
-local MODULE_VERSION = "v1.5.0"
+local MODULE_VERSION = "v1.6.0"
 local TARGET_PLACE_ID = 127888232241302
 local TARGET_GAME_ID = 10774764208
 local MAX_THINGS = 8 -- server limit: "Up to 8 things per trade"
@@ -59,9 +59,9 @@ local function amount(value)
 end
 -- book: Ask = cheapest seller, Bid = highest buyer, Recent = last sales, Guide = the game's own guide,
 -- all for the same grade and level or better. know = what earlier sales taught (see Logic.learn).
--- fee = the listing fee of one copy. Returns price and "instant" or "listed", or nil and the reason not
--- to sell now.
-function Logic.price(book, speed, know, fee)
+-- fee = the listing fee of one copy, more = more copies wait for a slot. Returns price and "instant" or
+-- "listed", or nil and the reason not to sell now.
+function Logic.price(book, speed, know, fee, more)
     local ask, bid = amount(book.Ask), amount(book.Bid)
     local usual = amount(book.Recent) or amount(book.Guide)
     if not usual then
@@ -93,7 +93,12 @@ function Logic.price(book, speed, know, fee)
     end
     -- A copy that does not sell pays its fee again. So with a large fee a buyer may be a little further away
     local near = quick and 0.99 or 0.97
-    if fee and fee > price * 0.01 then near = near - math.min(0.04, fee / price) end
+    if fee and fee > price * 0.01 then
+        near = near - math.min(0.04, fee / price)
+    elseif more and know and not quick then
+        -- Small fee, but this item is known to sell slowly and others wait: a slot is worth more than the last 3%
+        near = near - 0.03
+    end
     if bid and bid >= price * near then
         return bid, "instant"
     end
@@ -115,6 +120,15 @@ function Logic.learn(know, waited, sold)
         step = -0.01
     end
     return { over = math.clamp(math.floor((over + step) * 1000 + 0.5) / 1000, Logic.LEAST, Logic.MOST), quick = sold and waited <= 300 }
+end
+-- One collected sale: what the buyers paid and what the game kept of it. gems = what arrived.
+-- A copy can go for a little more than asked, then the price is worked out from the Gems
+function Logic.split(price, count, gems, taxBps)
+    local rate = (tonumber(taxBps) or 1000) / 10000
+    local gross = price * count
+    if math.abs(gross - gross * rate - gems) > count + 1 then gross = math.floor(gems / (1 - rate) + 0.5) end
+    gross = math.max(gross, gems)
+    return gross, gross - gems
 end
 -- Gems left after the sale tax and the listing fee
 function Logic.net(price, count, taxBps, fee)
@@ -386,6 +400,7 @@ function M.init(ctx)
         learn = {},           -- [item key # grade] = { over, quick, at }: what earlier sales taught
         keepTop = true,       -- never sell S and X gear, A and S pets, shiny pets
         offers = {},          -- [offer id] = what this script placed
+        batch = {},           -- sales summary: { at, done, items = { [item id] = { sold, gross, tax, fee } } }
         moves = {},           -- [item id] = how often its price was lowered since the last sale
         placing = nil,        -- offer that was sent and is not seen yet
         summonMode = "standard", -- "standard", "limited" or "mix"
@@ -1596,12 +1611,68 @@ function M.init(ctx)
             if mine.key == key and mine.price == book.Ask and not mine.moving and cfg.sellMode == "smart" then
                 local alone = table.clone(book)
                 alone.Ask = nil
-                local price, how = Logic.price(alone, "smart", know, fee)
+                local price, how = Logic.price(alone, "smart", know, fee, Market.left() >= 3)
                 if how == "listed" and not (know and know.quick) then price = math.min(price, mine.price) end
                 return price, how
             end
         end
-        return Logic.price(book, cfg.sellMode, know, fee)
+        return Logic.price(book, cfg.sellMode, know, fee, Market.left() >= 3)
+    end
+
+    -- The summary of a batch: everything that is sold until the list is empty or a new one is started.
+    -- A listing fee is paid when an offer is placed, the tax when a copy is sold
+    function Market.batch(fresh)
+        if fresh or type(cfg.batch.items) ~= "table" then
+            cfg.batch = { at = os.time(), items = {} }
+            for _, mine in pairs(cfg.offers) do Market.tally(mine.item, "fee", tonumber(mine.fee) or 0) end
+        end
+        return cfg.batch
+    end
+    function Market.tally(id, what, value)
+        local items = Market.batch().items
+        items[id] = items[id] or { sold = 0, gross = 0, tax = 0, fee = 0 }
+        items[id][what] = math.max(0, items[id][what] + value)
+    end
+    function Market.count(mine, copies, gems)
+        local exchange = Market.data()
+        local gross, tax = Logic.split(mine.price, copies, gems, exchange and exchange.TaxBps)
+        Market.tally(mine.item, "sold", copies)
+        Market.tally(mine.item, "gross", gross)
+        Market.tally(mine.item, "tax", tax)
+        return tax
+    end
+    -- Totals, and one row per item: sold and total copies, gross, tax, fee and net
+    function Market.totals(exchange)
+        local all, rows, waiting = { sold = 0, total = 0, gross = 0, tax = 0, fee = 0, net = 0 }, {}, {}
+        for _, offer in pairs(exchange and exchange.Offers or {}) do
+            local mine = cfg.offers[offer.OfferId]
+            if mine then waiting[mine.item] = (waiting[mine.item] or 0) + math.max(0, (tonumber(offer.Qty) or 1) - (mine.done or 0)) end
+        end
+        local items = type(cfg.batch.items) == "table" and cfg.batch.items or {}
+        for index, item in ipairs(Game.catalog) do
+            local own, left = items[item.id], (cfg.sell[item.id] or 0) + (waiting[item.id] or 0)
+            if own or left > 0 then
+                own = own or { sold = 0, gross = 0, tax = 0, fee = 0 }
+                local row = { item = item, index = index, sold = own.sold, total = own.sold + left, gross = own.gross, tax = own.tax, fee = own.fee, net = own.gross - own.tax - own.fee }
+                for key in pairs(all) do all[key] = all[key] + row[key] end
+                table.insert(rows, row)
+            end
+        end
+        table.sort(rows, function(a, b)
+            if a.net ~= b.net then return a.net > b.net end
+            return a.index < b.index
+        end)
+        return all, rows
+    end
+    -- What n copies bring after tax and listing fee, at the usual price
+    function Market.expect(id, n, exchange)
+        local item, price = Game.byId[id], Market.prices[id]
+        if not item or not price or n < 1 then return 0 end
+        local unit = item.kind ~= "egg" and Game.inv and Game.inv.items[id] and Game.inv.items[id].units[1]
+        local key = unit and unit.market or item.market
+        local info = key and Game.Exchange and Game.Exchange.Parse(key)
+        local rate = info and exchange and exchange.Fees and exchange.Fees[info.FeeClass]
+        return math.max(0, price * n * (1 - (exchange and tonumber(exchange.TaxBps) or 1000) / 10000) - (rate and rate.Amount or 0) * n)
     end
 
     -- Finds the offer that belongs to the saved intent. Only a new offer with the same item and price counts
@@ -1609,6 +1680,8 @@ function M.init(ctx)
         local plan, exchange = cfg.placing, Market.data()
         for _, offer in pairs(plan and exchange and exchange.Offers or {}) do
             if offer.Side == "sell" and offer.ItemKey == plan.key and offer.Price == plan.price and not plan.known[offer.OfferId] then
+                Market.batch()
+                Market.tally(plan.item, "fee", tonumber(plan.fee) or 0)
                 cfg.offers[offer.OfferId] = { item = plan.item, key = plan.key, price = plan.price, grade = plan.grade, level = plan.level, fee = plan.fee, how = plan.how, usual = plan.usual, at = os.time(), moves = cfg.moves[plan.item] or 0 }
                 local left = (cfg.sell[plan.item] or 0) - plan.count
                 cfg.sell[plan.item] = left > 0 and left or nil
@@ -1676,13 +1749,14 @@ function M.init(ctx)
                     local item = mine and mine.item or Market.itemOf(offer.ItemKey)
                     if gems > 0 and filled == 0 then
                         -- Cancelled before it was on the market: this is the listing fee, not a sale
+                        if mine then Market.tally(mine.item, "fee", -gems) end
                         Work.list(Market.log, { item = item, text = "Listing fee returned", gems = gems, tone = "muted" })
                     elseif gems > 0 then
                         Market.earned = Market.earned + gems
                         local copies = math.max(1, filled - (mine and mine.done or 0))
                         if mine then mine.done = filled end
                         Market.sold = Market.sold + copies
-                        local text = "Sold"
+                        local text, tax = "Sold", mine and Market.count(mine, copies, gems) or nil
                         if mine then
                             cfg.moves[mine.item] = nil
                             -- Only a sale that happened while the script was watching has a known time
@@ -1697,7 +1771,7 @@ function M.init(ctx)
                                 Market.paid, Market.worth = Market.paid + mine.price * copies, Market.worth + mine.usual * copies
                             end
                         end
-                        Work.list(Market.log, { item = item, text = text, gems = gems, tone = "good" })
+                        Work.list(Market.log, { item = item, text = text, count = copies, tax = tax, gems = gems, tone = "good" })
                     end
                     if items > 0 then
                         if mine and (mine.moving or expired) then
@@ -1831,6 +1905,7 @@ function M.init(ctx)
         -- When an offer was last seen open tells how long it took to sell
         for _, offer in pairs(Market.data().Offers) do
             if offer.Status ~= "closed" then Market.open[offer.OfferId] = workspace:GetServerTimeNow() end
+            if cfg.offers[offer.OfferId] then cfg.offers[offer.OfferId].filled = tonumber(offer.Filled) or 0 end
         end
         Market.claim()
         Market.watched = os.clock()
@@ -1850,7 +1925,15 @@ function M.init(ctx)
             if cfg.offers[offer.OfferId] then mine = mine + 1 end
         end
         for id, own in pairs(cfg.offers) do -- claimed in the game's own window
-            if not there[id] and os.time() - own.at > 60 then cfg.offers[id] = nil end
+            if not there[id] and os.time() - own.at > 60 then
+                local copies = (own.filled or 0) - (own.done or 0)
+                if copies > 0 then
+                    Market.sold = Market.sold + copies
+                    Market.count(own, copies, own.price * copies * (1 - (tonumber(exchange.TaxBps) or 1000) / 10000))
+                end
+                cfg.offers[id] = nil
+                save()
+            end
         end
         -- Selling would fill every slot again at once, so one is left for a buyer that needs it
         if Snipe.wantsSlot() and (tonumber(exchange.SlotCap) or 0) > 1 then free = free - 1 end
@@ -1859,7 +1942,10 @@ function M.init(ctx)
             Market.sell(active, exchange, data, item)
             return 0.5
         elseif Market.left() == 0 and mine == 0 then
-            notify("All Sold", "Everything on your Exchange list is sold.", 6)
+            local all = Market.totals(exchange)
+            Market.batch().done = true
+            save()
+            notify("All Sold", all.sold .. " sold. " .. Logic.short(all.net) .. " Gems received after tax and fees.", 8)
             Market.stop("Done, everything was sold", "good")
             return 0
         end
@@ -1876,6 +1962,8 @@ function M.init(ctx)
         Market.token = Market.token + 1
         Market.on = true
         Market.held = {}
+        Market.batch(cfg.batch.done)
+        save()
         local token = Market.token
         local function active() return Market.on and Market.token == token and STATE.alive() end
         Market.say("Starting")
@@ -2808,7 +2896,32 @@ function M.init(ctx)
         end
         Shell.confirm("Sell " .. Market.left() .. " items for Gems?", "Each offer costs a listing fee that is not given back, and the game keeps 10% of a sale. A sold item cannot be returned.", "Start Selling", function() Market.start() end)
     end)
-    Market.tile = Kit.tiles(exchangePage, { { "gems", "Gems" }, { "slots", "Slots Used" }, { "earned", "Earned", "good" } })
+    Market.tile = Kit.tiles(exchangePage, { { "gems", "Gems" }, { "slots", "Slots Used" }, { "sold", "Items Sold", "good" } })
+    Market.sum = { card = Kit.card(exchangePage, "Sales Summary", "coins"), list = { view = "" } }
+    do
+        local sum = Market.sum
+        local hero = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1 }, sum.card.body)
+        Kit.label(hero, "Net Received", 14, "muted", nil, { Size = UDim2.new(0.6, 0, 0, 18) })
+        sum.net = Kit.label(hero, "0", 30, "good", Enum.FontWeight.Bold, { Position = UDim2.fromOffset(0, 20), Size = UDim2.new(0.6, 0, 0, 36) })
+        local right = { AnchorPoint = Vector2.new(1, 0), Position = UDim2.fromScale(1, 0), Size = UDim2.new(0.4, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Right }
+        sum.coming = Kit.label(hero, "", 14, "muted", nil, right)
+        right.Position, right.Size = UDim2.new(1, 0, 0, 27), UDim2.new(0.4, 0, 0, 24)
+        sum.next = Kit.label(hero, "", 18, "text", Enum.FontWeight.SemiBold, right)
+        local track = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 6), BackgroundColor3 = Kit.color("back") }, sum.card.body)
+        Kit.corner(track, 3)
+        sum.bar = Kit.make("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = Kit.color("good") }, track)
+        Kit.corner(sum.bar, 3)
+        sum.tile = Kit.tiles(sum.card.body, { { "gross", "Gross Sales" }, { "tax", "Tax", "warn" }, { "fee", "Listing Fees", "warn" } }, 3, "back")
+        sum.empty = Kit.label(sum.card.body, "No sales in this batch yet.", 14, "muted")
+        sum.rows = { body = Kit.group(sum.card.body, 8) }
+        Kit.buttons(sum.card.frame, { { "Start New Batch", "reset", function()
+            Shell.confirm("Start a new batch?", "The summary goes back to zero. Your items, offers and Gems are not touched.", "Start New Batch", function()
+                Market.batch(true)
+                save()
+                ui.dirty = true
+            end)
+        end } })
+    end
     local priceCard = Kit.card(exchangePage, "Price", "coins")
     Kit.segment(priceCard.body, nil, nil, { { value = "smart", label = "Smart Price" }, { value = "instant", label = "Sell at Once" } }, cfg.sellMode, function(value)
         cfg.sellMode = value
@@ -2829,6 +2942,7 @@ function M.init(ctx)
     end)
     Market.itemsCard = Kit.card(exchangePage, "Items to Sell", "package")
     Kit.paragraph(Market.itemsCard.body, "Equipped and locked items are never sold. Copies with the lowest grade go first, each at the price of its own grade.", 14, "muted")
+    Market.estimate = Kit.label(Market.itemsCard.body, "", 14, "good", Enum.FontWeight.SemiBold)
     function Market.set(id, amount)
         amount = math.clamp(math.floor(tonumber(amount) or 0), 0, Market.free(Game.byId[id]))
         cfg.sell[id] = amount > 0 and amount or nil
@@ -2878,12 +2992,13 @@ function M.init(ctx)
         local row = Kit.make("Frame", { Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = Kit.color("back") }, parent)
         Kit.corner(row, 11)
         Kit.pad(row, 10, 7, 12, 7)
+        local side = info.side or 116
         ui.itemIcon(row, info.item or {}, 38)
-        Kit.label(row, info.title, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -170, 0, 19) })
-        Kit.label(row, info.text, 14, "muted", nil, { Position = UDim2.fromOffset(50, 20), Size = UDim2.new(1, -170, 0, 17) })
-        local right = { AnchorPoint = Vector2.new(1, 0), TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(116, 19) }
+        Kit.label(row, info.title, 15, "text", Enum.FontWeight.SemiBold, { Position = UDim2.fromOffset(50, 0), Size = UDim2.new(1, -54 - side, 0, 19) })
+        Kit.label(row, info.text, 14, "muted", nil, { Position = UDim2.fromOffset(50, 20), Size = UDim2.new(1, -54 - side, 0, 17) })
+        local right = { AnchorPoint = Vector2.new(1, 0), TextXAlignment = Enum.TextXAlignment.Right, Position = UDim2.fromScale(1, 0), Size = UDim2.fromOffset(side, 19) }
         Kit.label(row, info.value or "", 15, info.valueTone or "text", Enum.FontWeight.Bold, right)
-        right.Position, right.Size = UDim2.new(1, 0, 0, 20), UDim2.fromOffset(116, 17)
+        right.Position, right.Size = UDim2.new(1, 0, 0, 20), UDim2.fromOffset(side, 17)
         Kit.label(row, info.note or "", 13, info.noteTone or "faint", nil, right)
     end
     -- Rebuilds a list only when something in it changed
@@ -2906,6 +3021,10 @@ function M.init(ctx)
         pending = { "Joining the market", "warn" }, placing = { "Placing", "muted" }, open = { "On the market", "good" }, closing = { "Closing", "warn" },
         hold = { "Held by the game", "warn" }, closed = { "Ready to claim", "accent" },
     }
+    -- 1,250,000
+    function Market.digits(value)
+        return (string.format("%d", value):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
+    end
     Market.offerList, Market.logList = { view = "" }, { view = "" }
     function Market.paint()
         local exchange = Market.seen
@@ -2913,15 +3032,39 @@ function M.init(ctx)
         Market.switch.status(Market.status, Market.tone)
         Market.tile("gems", Logic.short(Gacha.gems))
         Market.tile("slots", exchange and tostring(exchange.SlotsUsed) .. " / " .. tostring(exchange.SlotCap) or "-")
-        Market.tile("earned", Logic.short(Market.earned))
+        local all, items = Market.totals(exchange)
+        Market.tile("sold", all.total > 0 and all.sold .. " / " .. all.total or "-")
+        local sum, coming, rows = Market.sum, 0, {}
+        for _, row in ipairs(items) do
+            coming = coming + Market.expect(row.item.id, row.total - row.sold, exchange)
+            if row.sold > 0 or row.fee > 0 then
+                table.insert(rows, {
+                    item = row.item, title = row.item.name, text = row.sold .. " of " .. row.total .. " sold" .. (row.sold > 0 and ", " .. Logic.short(row.gross / row.sold) .. " each" or ""),
+                    value = (row.net < 0 and "-" or "") .. Logic.short(math.abs(row.net)), valueTone = row.net < 0 and "warn" or "good",
+                    note = "Tax " .. Logic.short(row.tax) .. "  ·  Fee " .. Logic.short(row.fee), noteTone = "muted", side = 176,
+                })
+            end
+        end
+        Kit.set(sum.card.note, "Text", cfg.batch.at and "Since " .. os.date(os.time() - cfg.batch.at < 72000 and "%H:%M" or "%d %b, %H:%M", cfg.batch.at) or "")
+        Kit.set(sum.net, "Text", (all.net < 0 and "-" or "") .. Market.digits(math.abs(all.net)))
+        Kit.set(sum.net, "TextColor3", Kit.color(all.net < 0 and "warn" or "good"))
+        Kit.set(sum.coming, "Text", coming > 0 and "Still to come" or "")
+        Kit.set(sum.next, "Text", coming > 0 and "about " .. Logic.short(coming) or "")
+        Kit.set(sum.bar, "Size", UDim2.fromScale(all.total > 0 and all.sold / all.total or 0, 1))
+        sum.tile("gross", Logic.short(all.gross))
+        sum.tile("tax", (all.tax > 0 and "-" or "") .. Logic.short(all.tax))
+        sum.tile("fee", (all.fee > 0 and "-" or "") .. Logic.short(all.fee))
+        Work.rows(sum.list, sum.rows, sum.empty, rows)
         Kit.set(Market.hint, "Text", cfg.sellMode == "smart"
-            and "Learns from your own sales. When a copy sells at once, the next one starts higher. When nobody buys, the price comes down step by step. The most valuable items go first."
+            and "For fighters, gear and pets. Sells to a waiting buyer when the offer is close, else just under the cheapest seller. Fast sales raise the next price, and an item nobody buys comes down step by step. The most valuable items go first."
             or "Sells to the highest waiting buyer. This is the fastest way, for a little less.")
         local worth, count = 0, 0
         for id, n in pairs(cfg.sell) do
-            worth, count = worth + (Market.prices[id] or 0) * n, count + n
+            worth, count = worth + Market.expect(id, n, exchange), count + n
         end
-        Kit.set(Market.itemsCard.note, "Text", count > 0 and "About " .. Logic.short(worth * 0.9) .. " after tax" or "Nothing selected")
+        Kit.set(Market.itemsCard.note, "Text", count > 0 and count .. " selected" or "Nothing selected")
+        Kit.set(Market.estimate, "Visible", worth > 0)
+        Kit.set(Market.estimate, "Text", "About " .. Logic.short(worth) .. " after tax and listing fees")
         paintFolders(Market.folders, cfg.sell, Market.free)
         local offers = {}
         for _, offer in pairs(exchange and exchange.Offers or {}) do
@@ -2929,9 +3072,14 @@ function M.init(ctx)
                 local id, state = Market.itemOf(offer.ItemKey), OFFER[offer.Status] or { "Checking", "muted" }
                 local sold = tonumber(offer.Filled) or 0
                 if offer.Status == "closed" and sold > 0 then state = { "Sold", "good" } end
+                -- What this offer brings when all of it sells at its price
+                local many, own = tonumber(offer.Qty) or 1, cfg.offers[offer.OfferId]
+                local gross = offer.Price * many
+                local tax, fee = math.floor(gross * (tonumber(exchange.TaxBps) or 1000) / 10000), own and tonumber(own.fee) or 0
                 table.insert(offers, {
-                    item = Game.byId[id], title = nameOf(id), text = state[1], order = tostring(offer.OfferId), valueTone = state[2],
-                    value = Logic.short(offer.Price), note = (tonumber(offer.Qty) or 1) > 1 and sold .. " of " .. offer.Qty .. " sold" or cfg.offers[offer.OfferId] and "Auto Sell" or "By you",
+                    item = Game.byId[id], title = nameOf(id) .. (many > 1 and "  x" .. many or ""), order = tostring(offer.OfferId), valueTone = state[2],
+                    text = state[1] .. (many > 1 and ", " .. sold .. " of " .. many .. " sold" or own and "" or ", by you") .. ", " .. Logic.short(offer.Price) .. (many > 1 and " each" or ""),
+                    value = Logic.short(gross - tax - fee) .. " net", note = "Tax " .. Logic.short(tax) .. (own and "  ·  Fee " .. Logic.short(fee) or ""), noteTone = "muted", side = 160,
                 })
             end
         end
@@ -2939,7 +3087,10 @@ function M.init(ctx)
         Work.rows(Market.offerList, Market.offersCard, Market.offersEmpty, offers)
         local lines = {}
         for _, entry in ipairs(Market.log) do
-            table.insert(lines, { item = Game.byId[entry.item], title = nameOf(entry.item), text = entry.text, value = entry.gems and "+" .. Logic.short(entry.gems) or "", valueTone = "good", note = entry.time })
+            table.insert(lines, {
+                item = Game.byId[entry.item], title = nameOf(entry.item) .. ((entry.count or 1) > 1 and "  x" .. entry.count or ""), text = entry.text, valueTone = "good", side = 130,
+                value = entry.gems and "+" .. Logic.short(entry.gems) or "", note = (entry.tax and "Tax " .. Logic.short(entry.tax) .. "  ·  " or "") .. entry.time,
+            })
         end
         Work.rows(Market.logList, Market.logCard, Market.logEmpty, lines)
         if Market.logCard.note then
@@ -2963,10 +3114,7 @@ function M.init(ctx)
     Snipe.tile = Kit.tiles(Snipe.page, { { "use", "Gems to Use" }, { "bought", "Bought", "good" }, { "spent", "Gems Spent", "warn" } })
     Snipe.modeCard = Kit.card(Snipe.page, "Smart Snipe", "sliders")
     Kit.paragraph(Snipe.modeCard.body, "No maximum needed. A buy offer goes on the Exchange at once, at a low price. It goes up 1% every 3 minutes until you are first in line, at most 2% over the usual price. A seller far under the usual price is bought right away.", 14, "muted")
-    -- 1,250,000
-    function Snipe.digits(value)
-        return (string.format("%d", value):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", ""))
-    end
+    Snipe.digits = Market.digits
     -- A typed amount to keep, never under the least. Without a number the old amount stays
     function Work.keep(text, old)
         local value = Logic.number(text)
@@ -3422,7 +3570,7 @@ function M.init(ctx)
         local left = planLeft()
         if not Shell.open then
             ui.page = nil
-            local worker = Market.on and { "Exchange: " .. Market.status, "+" .. Logic.short(Market.earned) } or Snipe.on and { "Snipe: " .. Snipe.status, Snipe.bought .. " bought" } or Gacha.on and { "Summon: " .. Gacha.status, tostring(Gacha.pulls) }
+            local worker = Market.on and { "Exchange: " .. Market.status, Market.sold .. " sold" } or Snipe.on and { "Snipe: " .. Snipe.status, Snipe.bought .. " bought" } or Gacha.on and { "Summon: " .. Gacha.status, tostring(Gacha.pulls) }
             if Orders.short and not Orders.job then
                 return Shell.bar("Orders: " .. Orders.short, "warn", Orders.waiting .. " waiting")
             elseif worker and not sending then
